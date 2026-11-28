@@ -39,7 +39,7 @@ Examples:
 - `fix(api): handle null response from upstream service`
 - `chore(deps): bump dependency versions`
 
-<!-- comment-policy:begin - managed by the stallions comment-policy skill, edit it there -->
+<!-- comment-policy:begin - managed by the comment-policy skill, edit it there -->
 
 ## Code comments
 

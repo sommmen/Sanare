@@ -3,8 +3,7 @@
 Migrates all five test projects from xUnit v2 on VSTest to xUnit v3 on Microsoft
 Testing Platform v2, aligning this repository with the estate-wide test standard.
 
-The shared standard, target recipe and CI command reference live in the `stallions`
-repository at `docs/guides/Testing/xunit-v3-mtp-v2-standard.md`.
+This follows the estate-wide xUnit v3 on Microsoft Testing Platform v2 standard.
 
 This repository has the **oldest test pins in the estate** (`xunit` 2.9.2,
 `xunit.runner.visualstudio` 2.8.2, `Microsoft.NET.Test.Sdk` 17.12.0) and two
