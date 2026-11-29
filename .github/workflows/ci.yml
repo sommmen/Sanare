@@ -46,8 +46,7 @@ jobs:
         # on this runner (see docs/features/browser-tier.md). They run in a dedicated job/step instead.
         run: dotnet test --no-build --no-restore --configuration Release --verbosity normal --report-gh -- --filter-not-trait "Category=Browser"
 
-  # The single required check once the ruleset switches from `Build and Test (.NET)` to `ci`;
-  # both contexts exist meanwhile so the rename never blocks a pull request.
+  # The single required check in the branch ruleset; it rolls up the build-and-test job.
   ci:
     name: ci
     needs: [build-and-test]
