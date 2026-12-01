@@ -224,8 +224,7 @@ public sealed class PaginationDriver : IPaginationDriver
                 }
 
                 // Page content is untrusted: following an off-origin link would hand the source identity to another host.
-                if (!Uri.Compare(next.Url, request.StartUrl, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase).Equals(0)
-                    && !Uri.Compare(next.Url, content!.FinalUrl, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase).Equals(0))
+                if (!Uri.Compare(next.Url, request.StartUrl, UriComponents.SchemeAndServer, UriFormat.UriEscaped, StringComparison.OrdinalIgnoreCase).Equals(0))
                 {
                     state.Reason = PaginationTerminationReason.PageFailed;
                     state.Diagnostics.Add(new ScrapeDiagnostic("SNR-PAG-001", DiagnosticSeverity.Error, "The next page URL is outside the origin of the start URL."));
