@@ -78,7 +78,7 @@ proven against a real captured page before it is ever allowed near production tr
 
 ### Dependencies
 
-- **`Microsoft.Agents.AI`** / **`.Workflows`** 1.20.0 — executors, `WorkflowBuilder`,
+- **`Microsoft.Agents.AI`** / **`.Workflows`** 1.28.0 (packages, configuration and failure behaviour: [agent-framework-integration](agent-framework-integration.md)) — executors, `WorkflowBuilder`,
   `InProcessExecution`, `RequestPort`, `CheckpointManager`.
 - **`Microsoft.Extensions.AI`** `IChatClient` → `AsAIAgent(...)`, resolved from `hosting-configuration`'s
   named `"Authoring"` model profile (DR-010) — this component asks for a role, never a concrete model name
@@ -129,7 +129,7 @@ public interface IAuthoringWorkflow
 }
 ```
 
-### Agent Framework mapping (verified at 1.20.0)
+### Agent Framework mapping (verified at 1.20.0, re-verified at 1.28.0)
 
 | Step | Node type | Detail |
 |------|-----------|--------|
@@ -147,7 +147,7 @@ and `.Build(validateOrphans: true)`. Execution is `InProcessExecution.RunStreami
 `run.TrySendMessageAsync(new TurnToken(emitEvents: true))` and consumed via `run.WatchStreamAsync()`.
 Outputs leave the graph through `YieldOutputAsync` and are read with `WorkflowOutputEvent.As<T>()`.
 
-There are no `AddSwitch*` / `AddMultiSelection*` builder methods in 1.20.0; conditional routing uses
+There are no `AddSwitch*` / `AddMultiSelection*` builder methods in 1.20.0 or 1.28.0; conditional routing uses
 `AddEdge<T>(…, condition:)` and fan-out uses `AddFanOutEdge<T>(…, targetSelector:)`.
 
 **One session for the loop.** The refinement loop reuses a single `AgentSession` created with
