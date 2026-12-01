@@ -36,7 +36,7 @@ internal static class PayloadReader
         {
             using var document = JsonDocument.Parse(body);
             var current = document.RootElement;
-            foreach (var raw in pointer.Split('/', StringSplitOptions.None).Skip(1))
+            foreach (var raw in pointer.Split('/').Skip(1))
             {
                 var segment = raw.Replace("~1", "/", StringComparison.Ordinal).Replace("~0", "~", StringComparison.Ordinal);
                 if (current.ValueKind == JsonValueKind.Object && current.TryGetProperty(segment, out var property))
