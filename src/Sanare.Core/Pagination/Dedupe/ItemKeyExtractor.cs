@@ -18,7 +18,7 @@ public static class ItemKeyExtractor
         if (pointer.StartsWith('$'))
         {
             // A JSON-path style key ("$.products[*].sku") names the item property by its last segment.
-            pointer = "/" + pointer[(pointer.LastIndexOf('.') + 1)..].Trim(']', '[', '*');
+            pointer = "/" + pointer.TrimStart('$', '.').Replace("[*]", "/*", StringComparison.Ordinal).Replace('.', '/').Trim('/');
         }
 
         if (!pointer.StartsWith('/'))
@@ -30,6 +30,11 @@ public static class ItemKeyExtractor
         {
             // Item values are keyed relative to the collection, so a collection-qualified pointer is trimmed to its item part.
             outcome.Values.TryGetValue(pointer[(pointer.LastIndexOf("/*/", StringComparison.Ordinal) + 2)..], out value);
+        }
+
+        if (value is null && itemKey.TrimStart().StartsWith('$'))
+        {
+            outcome.Values.TryGetValue("/" + pointer[(pointer.LastIndexOf('/') + 1)..], out value);
         }
 
         var text = (value switch

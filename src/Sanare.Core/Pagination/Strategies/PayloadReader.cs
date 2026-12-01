@@ -43,7 +43,7 @@ internal static class PayloadReader
                 {
                     current = property;
                 }
-                else if (current.ValueKind == JsonValueKind.Array && int.TryParse(segment, out var index) && index >= 0 && index < current.GetArrayLength())
+                else if (current.ValueKind == JsonValueKind.Array && int.TryParse(segment, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index) && index >= 0 && index < current.GetArrayLength())
                 {
                     current = current[index];
                 }
