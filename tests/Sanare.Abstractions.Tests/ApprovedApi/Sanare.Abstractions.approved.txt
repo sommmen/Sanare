@@ -25,10 +25,25 @@ namespace Sanare.Abstractions
     }
     public sealed class PaginationPolicy : System.IEquatable<Sanare.Abstractions.PaginationPolicy>
     {
+        public const int MaxMaxItems = 1000000;
+        public const int MaxMaxPages = 10000;
+        public const int MinMaxItems = 1;
+        public const int MinMaxPages = 1;
         public PaginationPolicy() { }
+        public bool CapWasCallerRequested { get; init; }
+        public int? ClampedMaxItems { get; }
+        public int ClampedMaxPages { get; }
         public System.TimeSpan InterPageDelay { get; init; }
+        public int? MaxItems { get; init; }
         public int MaxPages { get; init; }
         public required Sanare.Abstractions.PaginationStrategy Strategy { get; init; }
+        public static Sanare.Abstractions.PaginationPolicy Cursor(int maxPages = 100, int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy InfiniteScroll(int maxPages = 100, int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy LoadMoreButton(int maxPages = 100, int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy NextLink(int maxPages = 100, int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy None(int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy Offset(int maxPages = 100, int? maxItems = default) { }
+        public static Sanare.Abstractions.PaginationPolicy PageNumber(int maxPages = 100, int? maxItems = default) { }
     }
     public enum PaginationStrategy
     {
@@ -271,12 +286,16 @@ namespace Sanare.Abstractions.Plans
     }
     public sealed class PaginationSpec : System.IEquatable<Sanare.Abstractions.Plans.PaginationSpec>
     {
-        public PaginationSpec(Sanare.Abstractions.PaginationStrategy Strategy, string? NextSelector = null, int MaxPages = 1, string? ItemKey = null, int? MaxItems = default) { }
+        public PaginationSpec(Sanare.Abstractions.PaginationStrategy Strategy, string? NextSelector = null, int MaxPages = 1, string? ItemKey = null, int? MaxItems = default, string? UrlTemplate = null, string? CursorPointer = null, string? TotalPagesLocator = null, int? Limit = default) { }
+        public string? CursorPointer { get; init; }
         public string? ItemKey { get; init; }
+        public int? Limit { get; init; }
         public int? MaxItems { get; init; }
         public int MaxPages { get; init; }
         public string? NextSelector { get; init; }
         public Sanare.Abstractions.PaginationStrategy Strategy { get; init; }
+        public string? TotalPagesLocator { get; init; }
+        public string? UrlTemplate { get; init; }
         public static Sanare.Abstractions.Plans.PaginationSpec None { get; }
     }
     public enum PlanArgumentKind

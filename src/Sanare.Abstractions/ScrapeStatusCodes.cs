@@ -23,7 +23,7 @@ public static class ScrapeStatusCodes
         ScrapeStatus.PlanInvalid => ["SNR-PLAN-001", "SNR-PLAN-002", "SNR-PLAN-003"],
         ScrapeStatus.ExtractionFailed => ["SNR-SCH-002"],
         ScrapeStatus.PaginationCapReached => ["SNR-PAG-005"],
-        ScrapeStatus.PartialPagination => ["SNR-PAG-005"],
+        ScrapeStatus.PartialPagination => ["SNR-PAG-001", "SNR-PAG-002", "SNR-PAG-005", "SNR-PAG-006"],
         ScrapeStatus.RateLimited => ["SNR-ACQ-002"],
         ScrapeStatus.Blocked => ["SNR-ACQ-003"],
         ScrapeStatus.ChallengePaused => ["SNR-ACQ-011"],

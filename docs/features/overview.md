@@ -24,7 +24,7 @@ must not be used to renumber or reorder work.
 | 7 | Browsing Identity | `browsing-identity` | L2 | 6 | P0 | partial | [browsing-identity.md](browsing-identity.md) |
 | 8 | Browser Tier | `browser-tier` | L2 | 6, 7 | P0 | implemented | [browser-tier.md](browser-tier.md) |
 | 9 | Plan Runtime | `plan-runtime` | L3 | 2, 3, 6 | P0 | partial | [plan-runtime.md](plan-runtime.md) |
-| 10 | Pagination Engine | `pagination-engine` | L3 | 9 | P0 | draft | [pagination-engine.md](pagination-engine.md) |
+| 10 | Pagination Engine | `pagination-engine` | L3 | 9 | P0 | partial | [pagination-engine.md](pagination-engine.md) |
 | 11 | Plan Resolver | `plan-resolver` | L3 | 3, 4 | P0 | partial | [plan-resolver.md](plan-resolver.md) |
 | 12 | Authoring Workflow | `authoring-workflow` | L4 | 2, 3, 4, 5, 9, 13 | P0 | draft | [authoring-workflow.md](authoring-workflow.md) |
 | 13 | Agent Toolset | `agent-toolset` | L4 | 5, 9 | P0 | draft | [agent-toolset.md](agent-toolset.md) |
@@ -47,6 +47,15 @@ must not be used to renumber or reorder work.
 > complete: policy model, per-host pacing, `robots.txt`, retries and `Retry-After`, the block/challenge
 > breaker, and conditional caching, composed by `GovernedContentAcquirer`. See the component's
 > [Implementation Plan](acquisition-pipeline.md#implementation-plan).
+
+> Row 10 is `partial`: `PaginationDriver` streams the `None`, `NextLink`, `PageNumber`, `Offset`, and `Cursor`
+> strategies lazily with de-duplication, loop detection, caps, partial-result reporting, and an injectable clock,
+> and both runners' `StreamAsync` now run through it (`FixtureScrapeRunner` over fixtures, `AcquisitionScrapeRunner`
+> over `IContentAcquirer`). Row 9 gained `ExecuteMany` for item collections. Deferred: `LoadMoreButton` and
+> `InfiniteScroll` execution (AC-PAG-015, declared and validated but not driven), WireMock integration tests for
+> retry and pacing across pages, a byte-level memory measurement for AC-PAG-011 (verified structurally), and
+> durable `PaginationSummary` persistence. See the component's
+> [Implementation Plan](pagination-engine.md#implementation-plan).
 
 > Row 8 is `implemented`: `BrowserContentAcquirer` (T11) composes the gate, breaker, robots check,
 > host limiter, pool, page scope, wait strategy, interactions, and fixture capture; `TieredContentAcquirer`
@@ -71,8 +80,7 @@ must not be used to renumber or reorder work.
 > file-backed zero-socket fixture provider, and `tests/Sanare.Samples.Lenovo.Tests/ArchitectureGuardTests.cs`
 > enforcing that no Lenovo selector/XPath/JSON-path logic lives outside plan JSON. The spec's `--live`,
 > `capture`, and `approve` modes are not implemented because they depend on #6/#9's acquisition wiring and
-> #12/#13's authoring workflow, both still `partial`/`draft`; pagination's `StreamAsync<TabletListing>` is
-> likewise out, consistent with row 10 being `draft`. See
+> #12/#13's authoring workflow, both still `partial`/`draft`. See
 > [sample-app-lenovo.md](sample-app-lenovo.md) and the sample's own
 > [README](../../samples/Sanare.Samples.Lenovo/README.md).
 

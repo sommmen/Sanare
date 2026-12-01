@@ -134,18 +134,42 @@ public sealed class AcquisitionScrapeRunnerTests
     }
 
     [Fact]
-    public async Task StreamAsync_throws_not_supported()
+    public async Task StreamAsync_yields_items_from_acquired_pages_and_stops_after_a_single_page_plan()
     {
-        var runner = CreateRunner(PlanFor<Product>(), new RecordingContentAcquirer([Content("<html></html>")]));
-
-        await Assert.ThrowsAsync<NotSupportedException>(async () =>
+        var acquirer = new RecordingContentAcquirer([Content("<ul><li class='row'><span class='name'>Yoga Tab</span><span class='price'>$499.99</span></li><li class='row'><span class='name'>Tab M9</span><span class='price'>$149.00</span></li></ul>")]);
+        var plan = PlanFor<Product>() with
         {
-            await foreach (var _ in runner.StreamAsync<Product>(Request()))
+            Root = ".row",
+            Pagination = new PaginationSpec(PaginationStrategy.None, ItemKey: "/Name"),
+        };
+        var runner = CreateRunner(plan, acquirer);
+
+        var items = new List<ScrapeItem<Product>>();
+        await foreach (var item in runner.StreamAsync<Product>(Request()))
+        {
+            items.Add(item);
+        }
+
+        Assert.Equal(["Yoga Tab", "Tab M9"], items.Select(static item => item.Value.Name));
+        Assert.All(items, item => Assert.Equal(1, item.PageNumber));
+        var issued = Assert.Single(acquirer.Requests);
+        Assert.Equal("AssistantBrowser", issued.Identity?.ProfileId);
+    }
+
+    [Fact]
+    public async Task StreamAsync_throws_a_stream_exception_for_an_invalid_request()
+    {
+        var runner = CreateRunner(PlanFor<Product>(), new RecordingContentAcquirer([]));
+
+        var exception = await Assert.ThrowsAsync<ScrapeStreamException>(async () =>
+        {
+            await foreach (var _ in runner.StreamAsync<Product>(new ScrapeRequest { Url = new Uri("/relative", UriKind.Relative) }))
             {
             }
         });
-    }
 
+        Assert.Equal(ScrapeStatus.InvalidRequest, exception.Status);
+    }
     private static ScrapeRequest Request() => new() { Url = ProductUrl, SourceId = SourceId };
 
     private static AcquisitionScrapeRunner CreateRunner(ExtractionPlan plan, RecordingContentAcquirer acquirer) =>

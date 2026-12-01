@@ -23,12 +23,8 @@ public interface IScrapeRunner
     /// Yields items as pages are enumerated; stopping enumeration stops fetching. This is the
     /// memory-bounded path for large listers. Terminal failures are surfaced by throwing
     /// <see cref="ScrapeStreamException"/>, since an <see cref="IAsyncEnumerable{T}"/> has no envelope
-    /// to carry a status in.
+    /// to carry a status in. A run that fails after yielding items ends quietly so the delivered items stay usable.
     /// </summary>
-    /// <remarks>
-    /// Not implemented in v0.1: streaming requires the pagination engine (M2 scope). The v0.1 engine's
-    /// implementation throws <see cref="NotSupportedException"/>.
-    /// </remarks>
     IAsyncEnumerable<ScrapeItem<TItem>> StreamAsync<TItem>(
         ScrapeRequest request,
         CancellationToken cancellationToken = default)

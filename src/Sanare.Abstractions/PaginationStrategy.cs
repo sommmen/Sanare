@@ -3,8 +3,8 @@ namespace Sanare.Abstractions;
 /// <summary>
 /// Strategy used to discover the next page of a paginated listing. See
 /// docs/features/pagination-engine.md ("Strategy semantics") for full behaviour of each value.
-/// Only the type shape is owned by v0.1; the pagination engine that interprets these values is
-/// M2 scope (feature: pagination-engine) and is not implemented yet.
+/// <c>LoadMoreButton</c> and <c>InfiniteScroll</c> are declared and validated, but their browser
+/// execution is not implemented yet.
 /// </summary>
 public enum PaginationStrategy
 {

@@ -18,6 +18,7 @@ namespace Sanare.Core.Plans;
 public sealed class PlanValidator : IPlanValidator
 {
     private const string StructuralDefectCode = "SNR-PLAN-001";
+    private const string BrowserStrategyTierConflictCode = "SNR-PAG-003";
     private const int MinPages = 1;
     private const int MaxPages = 10_000;
     private const int MinItems = 1;
@@ -205,8 +206,65 @@ public sealed class PlanValidator : IPlanValidator
         var requiresBrowser = pagination.Strategy is PaginationStrategy.LoadMoreButton or PaginationStrategy.InfiniteScroll;
         if (requiresBrowser && plan.Tier != AcquisitionTier.Browser)
         {
-            defects.Add(new PlanDefect("/pagination/strategy", StructuralDefectCode,
+            defects.Add(new PlanDefect("/pagination/strategy", BrowserStrategyTierConflictCode,
                 $"Strategy '{pagination.Strategy}' requires tier '{AcquisitionTier.Browser}', but the plan targets '{plan.Tier}'."));
+        }
+
+        if (pagination.Strategy != PaginationStrategy.None && string.IsNullOrWhiteSpace(plan.Root))
+        {
+            defects.Add(new PlanDefect("/root", StructuralDefectCode,
+                $"Strategy '{pagination.Strategy}' requires a root locator selecting each item on a page."));
+        }
+
+        ValidatePaginationMembers(pagination, defects);
+    }
+
+    private static void ValidatePaginationMembers(PaginationSpec pagination, List<PlanDefect> defects)
+    {
+        switch (pagination.Strategy)
+        {
+            case PaginationStrategy.NextLink when string.IsNullOrWhiteSpace(pagination.NextSelector):
+                defects.Add(new PlanDefect("/pagination/nextSelector", StructuralDefectCode,
+                    "Strategy 'NextLink' requires a nextSelector."));
+                break;
+            case PaginationStrategy.PageNumber:
+                RequirePlaceholders(pagination, defects, "{page}");
+                break;
+            case PaginationStrategy.Offset:
+                RequirePlaceholders(pagination, defects, "{offset}", "{limit}");
+                if (pagination.Limit is not > 0)
+                {
+                    defects.Add(new PlanDefect("/pagination/limit", StructuralDefectCode,
+                        "Strategy 'Offset' requires a positive limit."));
+                }
+
+                break;
+            case PaginationStrategy.Cursor:
+                RequirePlaceholders(pagination, defects, "{cursor}");
+                if (string.IsNullOrWhiteSpace(pagination.CursorPointer))
+                {
+                    defects.Add(new PlanDefect("/pagination/cursorPointer", StructuralDefectCode,
+                        "Strategy 'Cursor' requires a cursorPointer."));
+                }
+                else if (!IsValidJsonPointer(pagination.CursorPointer))
+                {
+                    defects.Add(new PlanDefect("/pagination/cursorPointer", StructuralDefectCode,
+                        $"'{pagination.CursorPointer}' is not a valid JSON pointer."));
+                }
+
+                break;
+        }
+    }
+
+    private static void RequirePlaceholders(PaginationSpec pagination, List<PlanDefect> defects, params string[] placeholders)
+    {
+        foreach (var placeholder in placeholders)
+        {
+            if (pagination.UrlTemplate is null || !pagination.UrlTemplate.Contains(placeholder, StringComparison.Ordinal))
+            {
+                defects.Add(new PlanDefect("/pagination/urlTemplate", StructuralDefectCode,
+                    $"Strategy '{pagination.Strategy}' requires a urlTemplate containing '{placeholder}'."));
+            }
         }
     }
 
