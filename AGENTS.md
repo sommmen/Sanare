@@ -2,43 +2,35 @@
 
 ## Overview
 
-Sanare is a schema-driven, self-healing .NET scraping library. It uses the Microsoft Agent Framework to generate and repair versioned extraction plans, favoring normal HTTP and structured-data acquisition before browser automation. A v0.1 foundation is implemented (Abstractions, Core, Http, Browser, and the Lenovo sample); pagination streaming is implemented for HTTP strategies; plan authoring/healing, hosting, and browser-driven pagination remain design-only. See [README.md](README.md) for the documentation index and current status, and [docs/sanare/tech-design.md](docs/sanare/tech-design.md) for the canonical design. Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
+Sanare is a schema-driven .NET scraping library, being rebuilt incrementally
+from simple features rather than from an up-front specification. Today it is a
+baseline: an empty `Sanare.Core` library, a sample console app consuming it,
+and unit and integration test projects. [docs/draft.md](docs/draft.md) holds
+the original product idea for background only; do not treat it as a spec.
+Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Project structure
 
-- `src/` — library projects: `Sanare.Abstractions` (contracts), `Sanare.Core` (engine and local infrastructure), `Sanare.Http` (governed HTTP acquisition), `Sanare.Browser` (Playwright browser tier).
-- `tests/` — one test project per `src/` project plus `Sanare.Samples.Lenovo.Tests`.
-- `samples/` — `Sanare.Samples.Lenovo` console sample and its `.State` fixtures, golden output, and plan scripts.
-- `docs/sanare/` — canonical technical design.
-- `docs/features/` — implementation-ordered component feature specifications.
-- `ideas/sanare/` — graduated product idea, discovery research, and trace state.
+- `src/Sanare.Core/` — the library.
+- `samples/Sanare.Sample/` — console app consuming `Sanare.Core`.
+- `tests/Sanare.Core.Tests.Unit/` — fast, isolated unit tests.
+- `tests/Sanare.Core.Tests.Integration/` — tests with real I/O and wiring.
+- `Sanare.slnx` — the solution; `Sanare.Tests.Unit.slnf` and
+  `Sanare.Tests.Integration.slnf` filter it per test kind.
+- `Directory.Build.props` / `Directory.Packages.props` — shared build settings
+  and central package versions.
+- `docs/` — the original draft and Renovate notes.
 
-Build output goes to the git-ignored `.a/` folder (`UseArtifactsOutput`); delete it for a clean build.
+Build output goes to the git-ignored `.a/` folder (`UseArtifactsOutput`);
+delete it for a clean build.
 
 ## Commit conventions
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for
-every commit message and pull request title:
-
-```
-<type>[optional scope]: <description>
-
-[optional body]
-
-[optional footer(s)]
-```
-
-- `type` — one of `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `build`,
-  `ci`, `perf`, `style`
-- `scope` — optional; the module, package, or area the change touches
-- `description` — a short, imperative summary of the change
-
-Examples:
-
-- `feat(auth): add refresh token rotation`
-- `fix(api): handle null response from upstream service`
-- `chore(deps): bump dependency versions`
-
+every commit message and pull request title: `<type>[optional scope]: <description>`.
+Types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`,
+`revert`, `style`, `test`. Mark a breaking change with `!` after the type or
+scope, or a `BREAKING CHANGE:` footer.
 <!-- comment-policy:begin - managed by the comment-policy skill, edit it there -->
 
 ## Code comments

@@ -12,16 +12,24 @@ on:
   merge_group:
   workflow_dispatch:
 
+# Cancels superseded pull request runs, never a push to the default branch or a merge_group run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-and-test:
-    name: Build and Test (.NET)
+  # The job name is the branch ruleset's single required check.
+  ci:
+    name: ci
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup .NET SDK
         uses: actions/setup-dotnet@v6
@@ -33,32 +41,16 @@ jobs:
         run: dotnet tool restore
 
       - name: Restore dependencies
-        run: dotnet restore
+        run: dotnet restore Sanare.slnx
 
       - name: Verify formatting
         run: dotnet format Sanare.slnx --verify-no-changes --no-restore
 
       - name: Build
-        run: dotnet build --no-restore --configuration Release
+        run: dotnet build Sanare.slnx --no-restore --configuration Release
 
-      - name: Run tests
-        # Category=Browser tests launch a real Chromium instance via Playwright, which is not installed
-        # on this runner (see docs/features/browser-tier.md). They run in a dedicated job/step instead.
-        run: dotnet test --no-build --no-restore --configuration Release --verbosity normal --report-gh -- --filter-not-trait "Category=Browser"
+      - name: Run unit tests
+        run: dotnet test --solution Sanare.Tests.Unit.slnf --no-build --no-restore --configuration Release --report-gh
 
-  # The single required check in the branch ruleset; it rolls up the build-and-test job.
-  ci:
-    name: ci
-    needs: [build-and-test]
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Report CI result
-        run: |
-          if [[ "${{ needs.build-and-test.result }}" != "success" ]]; then
-            echo "CI checks failed"
-            exit 1
-          fi
-          echo "All required CI checks passed."
-
+      - name: Run integration tests
+        run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh
