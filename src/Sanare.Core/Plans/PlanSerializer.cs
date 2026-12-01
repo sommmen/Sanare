@@ -216,7 +216,11 @@ public sealed class PlanSerializer : IPlanSerializer
             element.TryGetProperty("nextSelector", out var next) && next.ValueKind != JsonValueKind.Null ? next.GetString() : null,
             element.TryGetProperty("maxPages", out var maxPages) ? maxPages.GetInt32() : 1,
             element.TryGetProperty("itemKey", out var itemKey) && itemKey.ValueKind != JsonValueKind.Null ? itemKey.GetString() : null,
-            element.TryGetProperty("maxItems", out var maxItems) && maxItems.ValueKind != JsonValueKind.Null ? maxItems.GetInt32() : null);
+            element.TryGetProperty("maxItems", out var maxItems) && maxItems.ValueKind != JsonValueKind.Null ? maxItems.GetInt32() : null,
+            element.TryGetProperty("urlTemplate", out var template) && template.ValueKind != JsonValueKind.Null ? template.GetString() : null,
+            element.TryGetProperty("cursorPointer", out var cursor) && cursor.ValueKind != JsonValueKind.Null ? cursor.GetString() : null,
+            element.TryGetProperty("totalPagesLocator", out var total) && total.ValueKind != JsonValueKind.Null ? total.GetString() : null,
+            element.TryGetProperty("limit", out var limit) && limit.ValueKind != JsonValueKind.Null ? limit.GetInt32() : null);
 
     private static void WritePagination(Utf8JsonWriter writer, PaginationSpec pagination)
     {
@@ -244,6 +248,26 @@ public sealed class PlanSerializer : IPlanSerializer
         if (pagination.MaxItems is { } maxItems)
         {
             writer.WriteNumber("maxItems", maxItems);
+        }
+
+        if (pagination.UrlTemplate is not null)
+        {
+            writer.WriteString("urlTemplate", pagination.UrlTemplate);
+        }
+
+        if (pagination.CursorPointer is not null)
+        {
+            writer.WriteString("cursorPointer", pagination.CursorPointer);
+        }
+
+        if (pagination.TotalPagesLocator is not null)
+        {
+            writer.WriteString("totalPagesLocator", pagination.TotalPagesLocator);
+        }
+
+        if (pagination.Limit is { } limit)
+        {
+            writer.WriteNumber("limit", limit);
         }
 
         writer.WriteEndObject();

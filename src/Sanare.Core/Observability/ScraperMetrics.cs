@@ -14,6 +14,9 @@ public sealed class ScraperMetrics
     private static readonly Histogram<long> RunItemsInstrument = Meter.CreateHistogram<long>("sanare.run.items");
     private static readonly Histogram<double> CompletenessInstrument = Meter.CreateHistogram<double>("sanare.quality.completeness");
     private static readonly Counter<long> CoercionFailuresInstrument = Meter.CreateCounter<long>("sanare.quality.coercion_failures");
+    private static readonly Counter<long> PaginationPagesInstrument = Meter.CreateCounter<long>("sanare.pagination.pages");
+    private static readonly Counter<long> PaginationDedupedInstrument = Meter.CreateCounter<long>("sanare.pagination.items_deduped");
+    private static readonly Counter<long> PaginationRunsInstrument = Meter.CreateCounter<long>("sanare.pagination.runs");
     private static readonly Counter<long> RequestsInstrument = Meter.CreateCounter<long>("sanare.acquisition.requests");
     private static readonly Histogram<double> DelayInstrument = Meter.CreateHistogram<double>("sanare.acquisition.delay", "ms");
     private static readonly Counter<long> BlockedInstrument = Meter.CreateCounter<long>("sanare.acquisition.blocked");
@@ -79,6 +82,24 @@ public sealed class ScraperMetrics
     {
         if (!CoercionFailuresInstrument.Enabled) return;
         Add(CoercionFailuresInstrument, Tags((TagNames.Source, source), (TagNames.Field, field)));
+    }
+
+    public void RecordPaginationPage(string source)
+    {
+        if (!PaginationPagesInstrument.Enabled) return;
+        Add(PaginationPagesInstrument, Tags((TagNames.Source, source)));
+    }
+
+    public void RecordPaginationDeduped(long items, string source)
+    {
+        if (!PaginationDedupedInstrument.Enabled || items <= 0) return;
+        Add(PaginationDedupedInstrument, Tags((TagNames.Source, source)), items);
+    }
+
+    public void RecordPaginationRun(string source, string terminationReason)
+    {
+        if (!PaginationRunsInstrument.Enabled) return;
+        Add(PaginationRunsInstrument, Tags((TagNames.Source, source), (TagNames.Outcome, terminationReason)));
     }
 
     public void RecordRequest(string host, string statusClass, string tier)

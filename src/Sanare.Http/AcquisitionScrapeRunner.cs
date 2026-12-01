@@ -1,11 +1,11 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using Sanare.Abstractions;
 using Sanare.Abstractions.Diagnostics;
 using Sanare.Abstractions.Internal;
 using Sanare.Abstractions.Quality;
 using Sanare.Core;
 using Sanare.Core.Acquisition;
+using Sanare.Core.Pagination;
 using Sanare.Core.Runtime;
 using Sanare.Core.Schema;
 using Sanare.Core.Schema.Materialization;
@@ -37,6 +37,9 @@ public sealed class AcquisitionScrapeRunner(
     ISchemaValidator validator,
     IDocumentMaterializer materializer) : IScrapeRunner
 {
+    private readonly PaginationDriver _driver = new(executor);
+
+
     public async Task<ScrapeResult<TSchema>> RunAsync<TSchema>(ScrapeRequest request, CancellationToken cancellationToken = default)
         where TSchema : class
     {
@@ -130,15 +133,19 @@ public sealed class AcquisitionScrapeRunner(
         return CreateResult(status, payload, fields, diagnostics, sourceId, schema, started, requestsIssued, MapOrigin(content.Origin), identityProfileId);
     }
 
-    public async IAsyncEnumerable<ScrapeItem<TItem>> StreamAsync<TItem>(ScrapeRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public IAsyncEnumerable<ScrapeItem<TItem>> StreamAsync<TItem>(ScrapeRequest request, CancellationToken cancellationToken = default)
+        where TItem : class =>
+        ScrapeItemStream.StreamAsync<TItem>(
+            request, plans, schemas, validator, materializer, _driver, sourceId => CreatePageSource<TItem>(request, sourceId), cancellationToken: cancellationToken);
+
+    private ContentAcquirerPageSource CreatePageSource<TItem>(ScrapeRequest request, string sourceId)
         where TItem : class
     {
-        ArgumentNullException.ThrowIfNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
-        yield return await Task.FromException<ScrapeItem<TItem>>(
-            new NotSupportedException("Streaming requires the M2 pagination engine and is not available in v0.1.")).ConfigureAwait(false);
+        var culture = request.Culture ?? "en-US";
+        plans.TryGet(sourceId, typeof(TItem), out var plan, out var planCommitId);
+        var identity = identityProvider.GetIdentity(new IdentityRequest(sourceId, request.Url, CultureInfo.GetCultureInfo(culture), NavigationContext.TopLevel, plan.Tier));
+        return new ContentAcquirerPageSource(acquirer, new AcquisitionRequest(request.Url, sourceId, Tier: plan.Tier, Identity: identity.ToRequestIdentity(), Acquisition: plan.Acquisition, PlanCommitId: planCommitId));
     }
-
     private static ResultOrigin MapOrigin(ContentOrigin origin) => origin switch
     {
         ContentOrigin.Network => ResultOrigin.Network,

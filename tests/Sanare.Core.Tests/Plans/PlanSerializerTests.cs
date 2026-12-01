@@ -151,6 +151,22 @@ public sealed class PlanSerializerTests
         Assert.Equal(250, serializer.Read(serializer.WriteCanonical(withCap)).Pagination.MaxItems);
     }
 
+    [Fact]
+    public void WriteCanonical_omits_unset_pagination_members_and_round_trips_set_ones()
+    {
+        var serializer = new PlanSerializer();
+        var plain = serializer.WriteCanonical(SamplePlan());
+        var spec = new PaginationSpec(PaginationStrategy.Cursor, MaxPages: 5, UrlTemplate: "https://x.example/?c={cursor}", CursorPointer: "/next", TotalPagesLocator: ".total", Limit: 24);
+        var paged = serializer.Read(serializer.WriteCanonical(SamplePlan() with { Pagination = spec })).Pagination;
+
+        var paginationBlock = plain[plain.IndexOf("\"pagination\"", StringComparison.Ordinal)..plain.IndexOf("\"root\"", StringComparison.Ordinal)];
+        Assert.DoesNotContain("urlTemplate", paginationBlock, StringComparison.Ordinal);
+        Assert.DoesNotContain("cursorPointer", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("totalPagesLocator", plain, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"limit\"", plain, StringComparison.Ordinal);
+        Assert.Equal(spec, paged);
+    }
+
     private static ExtractionPlan SamplePlan() => new()
     {
         PlanVersion = ExtractionPlan.CurrentPlanVersion,

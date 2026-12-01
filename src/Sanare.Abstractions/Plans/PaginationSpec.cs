@@ -20,17 +20,30 @@ namespace Sanare.Abstractions.Plans;
 /// Optional upper bound on total items collected across all pages; validated into 1–1,000,000 by
 /// <c>IPlanValidator</c> when set. <see langword="null"/> means no item-count cap.
 /// </param>
+/// <param name="UrlTemplate">
+/// URL template for the <see cref="PaginationStrategy.PageNumber"/>, <see cref="PaginationStrategy.Offset"/>
+/// and <see cref="PaginationStrategy.Cursor"/> strategies, containing <c>{page}</c>, <c>{offset}</c>/<c>{limit}</c>
+/// or <c>{cursor}</c> respectively. Resolved against the current page URL when relative.
+/// </param>
+/// <param name="CursorPointer">RFC 6901 JSON pointer to the next-page token in a JSON payload (<see cref="PaginationStrategy.Cursor"/>).</param>
+/// <param name="TotalPagesLocator">
+/// Optional CSS selector (HTML) or JSON pointer (JSON) whose value is the total page count
+/// (<see cref="PaginationStrategy.PageNumber"/>).
+/// </param>
+/// <param name="Limit">Page size substituted for <c>{limit}</c> and used to detect a short final page (<see cref="PaginationStrategy.Offset"/>).</param>
 /// <remarks>
-/// No behaviour lives here; interpreting a pagination spec against a live run is <c>pagination-engine</c>
-/// scope (M2) and not implemented in v0.1 — only the plan-time shape and its static
-/// <see cref="None"/> default exist.
+/// Pure plan-time shape; interpreting it is the job of <c>Sanare.Core.Pagination.PaginationDriver</c>.
 /// </remarks>
 public sealed record PaginationSpec(
     PaginationStrategy Strategy,
     string? NextSelector = null,
     int MaxPages = 1,
     string? ItemKey = null,
-    int? MaxItems = null)
+    int? MaxItems = null,
+    string? UrlTemplate = null,
+    string? CursorPointer = null,
+    string? TotalPagesLocator = null,
+    int? Limit = null)
 {
     /// <summary>The default: only the first page is fetched.</summary>
     public static PaginationSpec None { get; } = new(PaginationStrategy.None);

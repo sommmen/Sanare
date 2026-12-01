@@ -1,0 +1,6 @@
+{
+  "items": [
+    { "sku": "BOL-003", "name": "Cursor Item Three" }
+  ],
+  "nextCursor": null
+}

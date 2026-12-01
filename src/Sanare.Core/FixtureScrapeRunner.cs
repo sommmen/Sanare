@@ -1,9 +1,9 @@
-using System.Runtime.CompilerServices;
 using Sanare.Abstractions;
 using Sanare.Abstractions.Diagnostics;
 using Sanare.Abstractions.Internal;
 using Sanare.Abstractions.Quality;
 using Sanare.Core.Fixtures;
+using Sanare.Core.Pagination;
 using Sanare.Core.Runtime;
 using Sanare.Core.Schema;
 using Sanare.Core.Schema.Materialization;
@@ -23,6 +23,9 @@ public sealed class FixtureScrapeRunner(
     ISchemaValidator validator,
     IDocumentMaterializer materializer) : IScrapeRunner
 {
+    private readonly PaginationDriver _driver = new(executor);
+
+
     public Task<ScrapeResult<TSchema>> RunAsync<TSchema>(ScrapeRequest request, CancellationToken cancellationToken = default)
         where TSchema : class
     {
@@ -83,15 +86,10 @@ public sealed class FixtureScrapeRunner(
         return Task.FromResult(CreateResult(status, payload, fields, diagnostics, sourceId, schema, started));
     }
 
-    public async IAsyncEnumerable<ScrapeItem<TItem>> StreamAsync<TItem>(ScrapeRequest request, [EnumeratorCancellation] CancellationToken cancellationToken = default)
-        where TItem : class
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        cancellationToken.ThrowIfCancellationRequested();
-        yield return await Task.FromException<ScrapeItem<TItem>>(
-            new NotSupportedException("Streaming requires the M2 pagination engine and is not available in v0.1.")).ConfigureAwait(false);
-    }
-
+    public IAsyncEnumerable<ScrapeItem<TItem>> StreamAsync<TItem>(ScrapeRequest request, CancellationToken cancellationToken = default)
+        where TItem : class =>
+        ScrapeItemStream.StreamAsync<TItem>(
+            request, plans, schemas, validator, materializer, _driver, sourceId => new FixturePageSource(fixtures, sourceId), TimeSpan.Zero, cancellationToken);
     private static ScrapeResult<T> CreateResult<T>(ScrapeStatus status, T? payload, IReadOnlyList<FieldHealth> fields, IReadOnlyList<ScrapeDiagnostic> diagnostics, string sourceId, SchemaDescriptor schema, DateTimeOffset started)
         where T : class =>
         new()

@@ -132,7 +132,7 @@ public sealed class PlanValidatorTests
     public void Validate_checks_MaxPages_boundaries(int maxPages, bool expectedValid)
     {
         // AC-PLAN-012
-        var plan = SamplePlan() with { Pagination = new PaginationSpec(PaginationStrategy.PageNumber, MaxPages: maxPages) };
+        var plan = SamplePlan() with { Pagination = new PaginationSpec(PaginationStrategy.None, MaxPages: maxPages) };
 
         var result = new PlanValidator().Validate(plan);
 
@@ -147,7 +147,7 @@ public sealed class PlanValidatorTests
         {
             SchemaHash = string.Empty,
             Consent = new ConsentSpec("unknown-strategy"),
-            Pagination = new PaginationSpec(PaginationStrategy.PageNumber, MaxPages: 10_001),
+            Pagination = new PaginationSpec(PaginationStrategy.None, MaxPages: 10_001),
             Acquisition = SamplePlan().Acquisition with { Headers = new Dictionary<string, string> { ["Authorization"] = "x" } },
         };
 
@@ -286,7 +286,7 @@ public sealed class PlanValidatorTests
         var result = new PlanValidator().Validate(plan);
 
         Assert.False(result.IsValid);
-        Assert.Contains(result.Defects, d => d.PlanPointer == "/pagination/strategy");
+        Assert.Contains(result.Defects, d => d.PlanPointer == "/pagination/strategy" && d.Code == "SNR-PAG-003");
     }
 
     [Fact]
@@ -295,6 +295,7 @@ public sealed class PlanValidatorTests
         var plan = SamplePlan() with
         {
             Tier = AcquisitionTier.Browser,
+            Root = ".item",
             Pagination = new PaginationSpec(PaginationStrategy.LoadMoreButton),
         };
 
@@ -303,6 +304,50 @@ public sealed class PlanValidatorTests
         Assert.True(result.IsValid);
     }
 
+    [Fact]
+    public void Validate_fails_when_a_paginated_plan_has_no_root_locator()
+    {
+        var plan = SamplePlan() with { Pagination = new PaginationSpec(PaginationStrategy.NextLink, ".next", 5) };
+
+        var result = new PlanValidator().Validate(plan);
+
+        Assert.Contains(result.Defects, d => d.PlanPointer == "/root");
+    }
+
+    [Theory]
+    [InlineData(PaginationStrategy.NextLink, null, null, null, null, "/pagination/nextSelector")]
+    [InlineData(PaginationStrategy.PageNumber, null, null, null, null, "/pagination/urlTemplate")]
+    [InlineData(PaginationStrategy.PageNumber, null, "https://x.example/?p=1", null, null, "/pagination/urlTemplate")]
+    [InlineData(PaginationStrategy.Offset, null, "https://x.example/?o={offset}", null, 10, "/pagination/urlTemplate")]
+    [InlineData(PaginationStrategy.Offset, null, "https://x.example/?o={offset}&l={limit}", null, null, "/pagination/limit")]
+    [InlineData(PaginationStrategy.Cursor, null, "https://x.example/?c={cursor}", null, null, "/pagination/cursorPointer")]
+    [InlineData(PaginationStrategy.Cursor, null, "https://x.example/?c={cursor}", "nextCursor", null, "/pagination/cursorPointer")]
+    [InlineData(PaginationStrategy.Cursor, null, null, "/nextCursor", null, "/pagination/urlTemplate")]
+    public void Validate_requires_the_members_each_pagination_strategy_needs(
+        PaginationStrategy strategy, string? nextSelector, string? urlTemplate, string? cursorPointer, int? limit, string expectedPointer)
+    {
+        var plan = SamplePlan() with
+        {
+            Root = ".item",
+            Pagination = new PaginationSpec(strategy, nextSelector, 5, UrlTemplate: urlTemplate, CursorPointer: cursorPointer, Limit: limit),
+        };
+
+        var result = new PlanValidator().Validate(plan);
+
+        Assert.Contains(result.Defects, d => d.PlanPointer == expectedPointer);
+    }
+
+    [Fact]
+    public void Validate_accepts_a_fully_specified_paginated_plan()
+    {
+        var plan = SamplePlan() with
+        {
+            Root = ".item",
+            Pagination = new PaginationSpec(PaginationStrategy.Offset, MaxPages: 5, UrlTemplate: "https://x.example/?o={offset}&l={limit}", Limit: 24),
+        };
+
+        Assert.True(new PlanValidator().Validate(plan).IsValid);
+    }
     [Fact]
     public void Validate_fails_for_an_empty_schema_hash()
     {

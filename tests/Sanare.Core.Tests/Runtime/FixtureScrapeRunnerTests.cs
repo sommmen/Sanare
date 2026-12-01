@@ -170,20 +170,6 @@ public sealed class FixtureScrapeRunnerTests
         Assert.Equal(first.Provenance.SchemaHash, second.Provenance.SchemaHash);
     }
 
-    [Fact]
-    public async Task StreamAsync_throws_not_supported()
-    {
-        var runner = CreateRunner(PlanFor<Product>());
-        var request = new ScrapeRequest { Url = ProductUrl, SourceId = "lenovo/tablets" };
-
-        await Assert.ThrowsAsync<NotSupportedException>(async () =>
-        {
-            await foreach (var _ in runner.StreamAsync<Product>(request))
-            {
-            }
-        });
-    }
-
     private static FixtureScrapeRunner CreateRunner(ExtractionPlan plan, Uri? fixtureUrl = null, string? fixtureHtml = null) =>
         CreateRunner<Product>(plan, fixtureUrl, fixtureHtml);
 
