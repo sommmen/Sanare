@@ -6,6 +6,7 @@ Sanare is a draft-first .NET library for schema-driven, self-healing product-dat
 
 - [Technical design](docs/sanare/tech-design.md) — canonical architecture, operational decisions, and delivery milestones.
 - [Feature specifications](docs/features/overview.md) — ordered implementation index and component specifications.
+- [Agent Framework and OmniRoute integration](docs/features/agent-framework-integration.md) — proposed packages, configuration, and failure behaviour for plan authoring and healing (awaiting approval).
 - [Product idea](ideas/sanare/draft.md) — goals, reference scenarios, and MVP boundaries.
 
 ## Scope

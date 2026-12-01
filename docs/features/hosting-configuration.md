@@ -48,7 +48,9 @@ invariants, not documentation suggestions.
 - An HTTP API or web dashboard (NG-4).
 - Any dependency on `Microsoft.Agents.AI.Hosting` (preview-only and unnecessary).
 - Exporter-specific OTel configuration — the consumer configures exporters; this registers source names.
-- Provider-specific chat-client setup — consumers register an `IChatClient`.
+- Provider-specific chat-client setup — consumers register an `IChatClient`. The optional OpenAI-compatible
+  (OmniRoute) helper, its profile options, the extra `SNR-CFG-007…009` checks, and model-endpoint failure
+  behaviour are specified in [agent-framework-integration](agent-framework-integration.md).
 
 ## Core Responsibilities
 

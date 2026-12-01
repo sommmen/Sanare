@@ -1,0 +1,33 @@
+{
+  "why": "Plan authoring and healing cannot be implemented until the Agent Framework and OmniRoute integration is pinned, so that the implementer and the approving human share one exact set of packages, configuration options and failure rules instead of the stale 1.20.0 assumptions in the existing specs.",
+  "acceptanceCriteria": [
+    "A design document defines the exact Microsoft Agent Framework and OmniRoute packages, with versions and packages that must not be referenced.",
+    "The document defines the model-profile configuration (options, defaults, valid ranges, startup validation, health check).",
+    "The document defines failure behaviour for model-endpoint errors, budget exhaustion and unmeterable spend, including which failures consume the attempt budget.",
+    "The document is linked from the README, the feature index, the technical design and the affected feature specs."
+  ],
+  "manualChecks": [
+    {
+      "check": "Compiled a net10.0 spike with TreatWarningsAsErrors against Microsoft.Agents.AI 1.28.0, Workflows, Workflows.Generators and Microsoft.Extensions.AI.OpenAI 10.11.1.",
+      "result": "Pass; also confirmed the build fails (CS0534) without the Generators package."
+    },
+    {
+      "check": "Ran an agent with a tool call and RunAsync<T> structured output against a local OmniRoute 3.8.54 combo, capturing cost and served model in a PipelinePolicy.",
+      "result": "Pass: typed result, usage 600/73, per-call cost and model headers captured."
+    },
+    {
+      "check": "Verified OpenTelemetry duplicate-instrumentation detection via GetService<OpenTelemetryChatClient>().",
+      "result": "Pass: true only for a client wrapped with UseOpenTelemetry."
+    },
+    {
+      "check": "Resolved every relative Markdown link in the changed docs and ran git diff --check.",
+      "result": "Pass: 0 broken links, no whitespace errors."
+    }
+  ],
+  "outOfScope": [
+    "No source code, projects or package references were added; Sanare.Agents is not implemented.",
+    "Retry-After handling, remote 401/403 shape and context-exceeded error shape are listed as not verified and left to implementation tests.",
+    "SNR-LLM and SNR-CFG-007 to 009 codes are proposed in the new document, not yet added to the tech-design error catalog."
+  ],
+  "notes": "Design decision for human approval (hence no-merge); the document ends with four open decisions with a recommendation each. The required ci check cannot run while GitHub Actions is blocked by account billing."
+}

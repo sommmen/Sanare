@@ -415,8 +415,8 @@ neither the Playwright browser payload nor the AI stack as a dependency.
 | Concern | Choice | Rationale |
 |---------|--------|-----------|
 | Runtime | .NET 10 (`net10.0`), C# 14, nullable enabled, `TreatWarningsAsErrors` | Host backend is .NET; the Agent Framework and Playwright for .NET both target modern .NET |
-| Agent orchestration | **Microsoft Agent Framework** — `Microsoft.Agents.AI`, `Microsoft.Agents.AI.Abstractions`, `Microsoft.Agents.AI.Workflows`, all **1.20.0 (GA, MIT)** | Explicit requirement. Provides the agent abstraction (`AIAgent`/`ChatClientAgent`), function tools, session state, structured output, graph workflows with checkpointing, human-in-the-loop request ports, and OpenTelemetry integration |
-| LLM abstraction | `Microsoft.Extensions.AI` **10.9.0 (GA)** (`IChatClient`) beneath the agent | Provider-neutral (Azure OpenAI / OpenAI / local / OmniRoute-compatible proxies); middleware pipeline for logging, caching, and token accounting. Owns `IChatClient`, `ChatMessage`, `ChatOptions`, `ChatResponseFormat`, `AITool`, `AIFunction`, `AIFunctionFactory`. Model selection is routed through named, per-role model profiles rather than a single default (DR-010), so an OmniRoute proxy/model-combo route is registered like any other `IChatClient` |
+| Agent orchestration | **Microsoft Agent Framework** — `Microsoft.Agents.AI`, `Microsoft.Agents.AI.Abstractions`, `Microsoft.Agents.AI.Workflows` (plus the `Microsoft.Agents.AI.Workflows.Generators` analyzer), all **1.28.0 (GA, MIT)** | Explicit requirement. Provides the agent abstraction (`AIAgent`/`ChatClientAgent`), function tools, session state, structured output, graph workflows with checkpointing, human-in-the-loop request ports, and OpenTelemetry integration |
+| LLM abstraction | `Microsoft.Extensions.AI` **10.11.1 (GA)** (`IChatClient`) beneath the agent | Provider-neutral (Azure OpenAI / OpenAI / local / OmniRoute-compatible proxies); middleware pipeline for logging, caching, and token accounting. Owns `IChatClient`, `ChatMessage`, `ChatOptions`, `ChatResponseFormat`, `AITool`, `AIFunction`, `AIFunctionFactory`. Model selection is routed through named, per-role model profiles rather than a single default (DR-010), so an OmniRoute proxy/model-combo route is registered like any other `IChatClient` |
 | HTML parsing | **AngleSharp** | Standards-compliant HTML5 DOM with real CSS-selector semantics; needed because plans express CSS selectors and the runtime must match browser behaviour |
 | XPath / fallback | `AngleSharp.XPath` | Spec tables often need axis navigation ("value cell following the label cell") |
 | JSON | `System.Text.Json` with source-generated contexts | Typed, trimming-friendly, fast; used for plans, fixtures manifests, and result payloads |
@@ -430,18 +430,18 @@ neither the Playwright browser payload nor the AI stack as a dependency.
 | Options/config | `Microsoft.Extensions.Options` with data-annotation validation and `ValidateOnStart` | Fail fast on misconfiguration |
 | Testing | xUnit, FluentAssertions-style asserts, `Microsoft.AspNetCore.TestHost`/Kestrel static server for fixture serving, Verify for plan snapshot tests | Deterministic, offline-capable |
 
-> **Version pinning note.** The Agent Framework package surface was verified against
-> `Microsoft.Agents.AI` **1.20.0** and its frozen `PublicAPI.Shipped.txt` files. Pin the following:
-> `Microsoft.Agents.AI`, `Microsoft.Agents.AI.Abstractions`, `Microsoft.Agents.AI.Workflows`,
-> `Microsoft.Agents.AI.OpenAI`, and `Microsoft.Agents.AI.Foundry` at `1.20.0` (GA, MIT,
-> `net10.0;net9.0;net8.0;netstandard2.0;net472`). Two traps: `Microsoft.Agents.AI.Hosting` is
-> **preview-only** (`1.20.0-preview.*`) and has no frozen public-API file, so this design does **not**
-> depend on it — DI wiring is plain `Microsoft.Extensions.DependencyInjection` (§9.2.4); and
-> `Microsoft.Agents.AI.AzureAI` is **abandoned at `1.0.0-rc5`** — use `Microsoft.Agents.AI.Foundry`
-> for Microsoft Foundry hosting. The official docs still print `--prerelease` on install commands for
-> GA packages; that is documentation lag, not a prerelease requirement.
+> **Version pinning note.** The exact package set, configuration, and failure behaviour for authoring and
+> healing are defined in [agent-framework-integration](../features/agent-framework-integration.md), which
+> supersedes the earlier 1.20.0 pins: `Microsoft.Agents.AI`, `Microsoft.Agents.AI.Abstractions`,
+> `Microsoft.Agents.AI.Workflows` and its `.Generators` analyzer at **1.28.0**, and
+> `Microsoft.Extensions.AI` at **10.11.1** (GA, MIT, `net10.0;net9.0;net8.0;netstandard2.0;net472`).
+> Traps: `Microsoft.Agents.AI.Hosting` and `Microsoft.Agents.AI.Foundry` are **preview-only**
+> (`1.28.0-preview.*`), so this design depends on neither — DI wiring is plain
+> `Microsoft.Extensions.DependencyInjection` (§9.2.4); and `Microsoft.Agents.AI.AzureAI` is **abandoned at
+> `1.0.0-rc5`**. The official docs still print `--prerelease` on install commands for GA packages; that is
+> documentation lag, not a prerelease requirement.
 >
-> **API vocabulary (verified at 1.20.0).** The framework was renamed after the 2025 preview. This
+> **API vocabulary (verified at 1.20.0 and re-verified at 1.28.0).** The framework was renamed after the 2025 preview. This
 > document uses the current names throughout: `AgentSession` (not `AgentThread`), `AgentResponse` /
 > `AgentResponse<T>` (not `AgentRunResponse`), `AgentResponseUpdate`,
 > `chatClient.AsAIAgent(...)` (not `CreateAIAgent`), `await agent.CreateSessionAsync(ct)` (not
@@ -1053,7 +1053,7 @@ the loop governed by the attempt budget.
 Workflow state is checkpointable so an interrupted authoring run resumes rather than restarting, and the
 approval gate is a human-in-the-loop suspension point rather than a polling loop.
 
-**Agent Framework mapping (verified against 1.20.0).** Steps 1–2 and 4–5 are deterministic
+**Agent Framework mapping (verified against 1.20.0, re-verified at 1.28.0).** Steps 1–2 and 4–5 are deterministic
 `Executor` nodes — `partial` classes with `[MessageHandler]` methods — assembled with
 `WorkflowBuilder(startBinding).AddEdge(...)` and driven by `InProcessExecution.RunStreamingAsync`.
 Step 3 is an `AIAgent` node built with `chatClient.AsAIAgent(instructions, name, tools: [...])` and
@@ -2056,7 +2056,7 @@ becomes `SNR-`; the `shs.` metric namespace becomes `sanare.`; `docs/self-healin
 | Agent Framework — agents: `concepts/agents/*` (`AIAgent`, `ChatClientAgent`, `AsAIAgent`, `AgentSession`, `AgentResponse<T>`) | Authoring/healing agent construction, structured output, session serialization |
 | Agent Framework — workflows: `concepts/workflows/*` (`WorkflowBuilder`, `Executor`, `[MessageHandler]`, `RequestPort`, `CheckpointManager`, `InProcessExecution`) | Graph orchestration, checkpointing, human-in-the-loop approval |
 | Agent Framework — middleware & observability: `concepts/agents/middleware/*`, `agents/observability.md` | `AIAgentBuilder.Use(...)`, `UseOpenTelemetry`, ActivitySource names `Experimental.Microsoft.Agents.AI` and `Experimental.Microsoft.Extensions.AI` |
-| `Microsoft.Extensions.AI` documentation (10.9.0, GA) | `IChatClient` abstraction, middleware, `ChatResponseFormat.ForJsonSchema<T>()`, `AIFunctionFactory` tools |
+| `Microsoft.Extensions.AI` documentation (10.11.1, GA) | `IChatClient` abstraction, middleware, `ChatResponseFormat.ForJsonSchema<T>()`, `AIFunctionFactory` tools |
 | AngleSharp documentation | HTML5 parsing and CSS selector semantics |
 | Playwright for .NET documentation | Browser tier, contexts, locators, tracing |
 | LibGit2Sharp documentation | In-process git operations |
@@ -2075,6 +2075,7 @@ becomes `SNR-`; the `shs.` metric namespace becomes `sanare.`; `docs/self-healin
 | `ideas/sanare/research/competitors.md` | Competitive analysis behind §5's build-vs-buy reasoning |
 | `docs/features/overview.md` | Feature index and execution order derived from §8.1 |
 | `docs/features/*.md` | Per-component implementation specs, one per §8.1 row |
+| `docs/features/agent-framework-integration.md` | Exact Agent Framework / OmniRoute packages, configuration, and failure behaviour for authoring and healing (proposed, awaiting approval) |
 
 ### D. Requirements Traceability
 

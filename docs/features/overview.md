@@ -37,6 +37,11 @@ must not be used to renumber or reorder work.
 > Row 12 depends on row 13 despite appearing first because the canonical technical design fixes this
 > numbering. Implement row 13's tool contracts before completing row 12; **do not renumber the rows**.
 
+> Rows 12–15 and 17 share one cross-cutting integration design — Agent Framework and OmniRoute packages,
+> model-profile configuration, and model-endpoint failure behaviour — in
+> [agent-framework-integration.md](agent-framework-integration.md). It is a design addendum, not a numbered
+> component; the `#` column is unchanged. Status: proposed, awaiting approval before `Sanare.Agents` is built.
+
 > Row 6 stays `partial` because redirect policy and `llms.txt` discovery, while implemented and tested, are
 > not yet consulted by `GovernedContentAcquirer` or any runner. The HTTP half of the pipeline is otherwise
 > complete: policy model, per-host pacing, `robots.txt`, retries and `Retry-After`, the block/challenge

@@ -71,7 +71,7 @@ and the scraper silently rots one heal at a time.
 
 ### Dependencies
 
-- **`Microsoft.Agents.AI.Workflows`** 1.20.0 — executors, `WorkflowBuilder`, `CheckpointManager`.
+- **`Microsoft.Agents.AI.Workflows`** 1.28.0 — executors, `WorkflowBuilder`, `CheckpointManager`. Packages, configuration and model-endpoint failure behaviour: [agent-framework-integration](agent-framework-integration.md).
 - **`acquisition-pipeline`** / **`browser-tier`** — fresh capture.
 - **`fixture-corpus`** — new fixture write, retained fixture enumeration.
 - **`plan-runtime`** — regression execution.
