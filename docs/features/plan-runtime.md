@@ -3,7 +3,7 @@
 > Feature spec for code-forge implementation planning.
 > Source: extracted from docs/sanare/tech-design.md §8
 > Created: 2026-09-06
-> Implementation status: partial — a minimal, deterministic v0.1 HTML interpreter (`IPlanExecutor`/`PlanExecutor`, `ExtractionOutcome`, `Documents/HtmlDocument`) exists under `src/Sanare.Core/Runtime/`, matching `PlanExecutor.cs`'s own documented v0.1 operation subset. The Operations/Locators/Budgets subdirectory structure and companion test files described below are target-state and not yet built — see `docs/audit-report.md`.
+> Implementation status: partial — a minimal, deterministic v0.1 HTML interpreter (`IPlanExecutor`/`PlanExecutor`, `ExtractionOutcome`, `Documents/HtmlDocument`) exists under `src/Sanare.Core/Runtime/`, matching `PlanExecutor.cs`'s own documented v0.1 operation subset, plus structured-data extraction (`JsonPath`, `XPath`, `RegexCapture`, HTML-to-text flattening) and item collections via `ExecuteMany`. The Operations/Locators/Budgets subdirectory structure and companion test files described below are target-state and not yet built — see `docs/audit-report.md`.
 
 | Field | Value |
 |-------|-------|

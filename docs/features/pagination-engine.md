@@ -3,6 +3,7 @@
 > Feature spec for code-forge implementation planning.
 > Source: extracted from docs/sanare/tech-design.md §8
 > Created: 2026-09-06
+> Implementation status: partial — `PaginationDriver` streams the `None`, `NextLink`, `PageNumber`, `Offset`, and `Cursor` strategies through both runners' `StreamAsync` with de-duplication, loop detection, caps, and partial-result reporting. `LoadMoreButton`/`InfiniteScroll` execution (AC-PAG-015), WireMock retry/pacing integration tests, and durable `PaginationSummary` persistence are deferred — see [Deferred scope](#deferred-scope).
 
 | Field | Value |
 |-------|-------|

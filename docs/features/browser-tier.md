@@ -3,6 +3,7 @@
 > Feature spec for code-forge implementation planning.
 > Source: extracted from docs/sanare/tech-design.md §8
 > Created: 2026-09-06
+> Implementation status: implemented — `src/Sanare.Browser` ships the gate, pool, page scope, wait strategies, interactions, resource blocking, cookie hand-off, `BrowserContentAcquirer`, `TieredContentAcquirer`, and `PlaywrightChallengeHandoff`, covered by unit tests and a tagged real-Chromium integration suite. Browser-driven pagination (`LoadMoreButton`/`InfiniteScroll`) is owned by [pagination-engine.md](pagination-engine.md) and not yet driven.
 
 | Field | Value |
 |-------|-------|
