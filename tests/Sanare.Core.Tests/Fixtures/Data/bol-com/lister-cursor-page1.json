@@ -1,7 +1,0 @@
-{
-  "items": [
-    { "sku": "BOL-001", "name": "Cursor Item One" },
-    { "sku": "BOL-002", "name": "Cursor Item Two" }
-  ],
-  "nextCursor": "c2"
-}

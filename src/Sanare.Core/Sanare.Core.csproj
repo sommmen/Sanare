@@ -1,21 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <RootNamespace>Sanare.Core</RootNamespace>
-    <AssemblyName>Sanare.Core</AssemblyName>
-    <IsPackable>true</IsPackable>
-    <Description>The Sanare engine: schema derivation and materialization, the plan executor, the Git-backed plan repository and resolver, observability primitives, and the on-disk fixture corpus.</Description>
+    <Description>Schema-driven .NET scraping library.</Description>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
-
-  <ItemGroup>
-    <ProjectReference Include="..\Sanare.Abstractions\Sanare.Abstractions.csproj" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <PackageReference Include="AngleSharp" />
-    <PackageReference Include="AngleSharp.XPath" />
-    <PackageReference Include="LibGit2Sharp" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" />
-  </ItemGroup>
 
 </Project>

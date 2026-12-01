@@ -1,31 +1,42 @@
 # Development
 
-How to build, test, and contribute to Sanare.
+How to set up, run and contribute to Sanare. Work to be done is tracked in this
+repository's GitHub issues, not in this file.
 
-## Running locally
+## Prerequisites
+
+- .NET SDK 10.0 (pinned in [global.json](global.json), rolls forward to the
+  latest feature band).
+
+## Setup
+
+```powershell
+git clone https://github.com/sommmen/Sanare.git
+cd Sanare
+dotnet restore Sanare.slnx
+```
+
+## Build and test
 
 ```powershell
 dotnet build Sanare.slnx
-dotnet test Sanare.slnx
-dotnet format Sanare.slnx --verify-no-changes
+dotnet test Sanare.slnx                                   # all tests
+dotnet test --solution Sanare.Tests.Unit.slnf             # unit tests only
+dotnet test --solution Sanare.Tests.Integration.slnf      # integration tests only
+dotnet format Sanare.slnx --verify-no-changes             # formatting gate (CI)
+dotnet run --project samples/Sanare.Sample                # run the sample
 ```
 
-Requires the .NET SDK pinned in `global.json` (10.0.401, rolling forward to a newer 10.0 feature band). See [README.md](README.md) for the current architecture
-and scope of the v0.1 foundation.
+Tests use xUnit v3 on Microsoft.Testing.Platform (selected in `global.json`).
+Build output goes to the git-ignored `.a/` folder; delete it for a clean
+build. Package versions are managed centrally in
+[Directory.Packages.props](Directory.Packages.props) and versioning is
+handled by Nerdbank.GitVersioning ([version.json](version.json)).
+`TreatWarningsAsErrors` and `EnforceCodeStyleInBuild` are on, so analyzer and
+style warnings fail the build.
 
-`dotnet pack -c Release` packs the four `src/` libraries (versions come from Nerdbank.GitVersioning via `version.json`; there is no publish workflow yet).
+## Contributing
 
-## Build output
-
-Every project builds into the git-ignored `.a/` folder at the repository root
-(`UseArtifactsOutput`, see `Directory.Build.props`): `.a/bin/<Project>/<config>`,
-`.a/obj/<Project>/<config>` and `.a/publish/<Project>/<config>`, with a lower-case
-configuration and no target framework segment. A clean build is "delete `.a`".
-
-## Branch protection
-
-The `main` ruleset requires exactly the `ci` check. The `ci` job in `.github/workflows/ci.yml` rolls up the `Build and Test (.NET)` job, which stays as the job that does the work.
-
-## Planned work
-
-Open work is tracked in [GitHub issues](https://github.com/sommmen/Sanare/issues).
+Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for
+every commit message and pull request title. Open an issue before starting
+substantial work.
