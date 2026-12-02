@@ -1,0 +1,37 @@
+namespace Sanare.Core.Scripting;
+
+/// <summary>Why an extraction script stopped producing data.</summary>
+public enum ScriptFailure
+{
+    /// <summary>The script does not compile.</summary>
+    Compilation,
+
+    /// <summary>The script threw, for example because a selector no longer matches.</summary>
+    Runtime,
+
+    /// <summary>The script did not finish within its time limit.</summary>
+    Timeout,
+
+    /// <summary>The script returned something that is not JSON matching the schema.</summary>
+    InvalidOutput,
+
+    /// <summary>The script ran but every extracted value was empty, which usually means its selectors no longer match.</summary>
+    NoData,
+
+    /// <summary>Fields the script filled when it was written now come back empty, so part of it no longer matches.</summary>
+    MissingFields,
+}
+
+/// <summary>Thrown when an extraction script no longer produces data for its schema.</summary>
+public sealed class ScriptBrokenException : Exception
+{
+    /// <summary>Initializes a new instance of the <see cref="ScriptBrokenException"/> class.</summary>
+    public ScriptBrokenException(ScriptFailure failure, string message, Exception? innerException = null)
+        : base(message, innerException)
+    {
+        Failure = failure;
+    }
+
+    /// <summary>Gets why the script stopped producing data.</summary>
+    public ScriptFailure Failure { get; }
+}

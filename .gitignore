@@ -447,3 +447,6 @@ FodyWeavers.xsd
 ### Repo-specific ###
 # .NET artifacts output (UseArtifactsOutput), see Directory.Build.props
 .a/
+
+# Sanare's generated extraction scripts
+.sanare/

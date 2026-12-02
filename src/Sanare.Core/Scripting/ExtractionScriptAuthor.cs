@@ -1,0 +1,184 @@
+using System.Text.Json;
+using GitHub.Copilot;
+using Microsoft.Extensions.AI;
+using Sanare.Core.Agents;
+using Sanare.Core.Browser;
+using Sanare.Core.Extraction;
+
+namespace Sanare.Core.Scripting;
+
+/// <summary>
+/// Has a Copilot-harness agent write a C# Playwright script that extracts a schema from a page. The agent inspects the
+/// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
+/// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
+/// </summary>
+public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, CloakBrowserSession browser)
+{
+    internal const string RunToolName = "run_script";
+    internal const string SubmitToolName = "submit_script";
+
+    private static readonly JsonElement ScriptParameters = SchemaJson.Parse("""
+        {
+          "type": "object",
+          "properties": {
+            "script": { "type": "string", "description": "The complete C# script body." }
+          },
+          "required": ["script"]
+        }
+        """);
+
+    private readonly PlaywrightScriptRunner _runner = new(browser);
+
+    /// <summary>Writes and verifies a script that extracts <paramref name="schema"/> from <paramref name="url"/>.</summary>
+    /// <param name="url">The page the script must extract from.</param>
+    /// <param name="schema">The JSON Schema of the data to extract. Every field should be nullable.</param>
+    /// <param name="previousFailure">Why the previous script for this page broke, when repairing one.</param>
+    /// <param name="cancellationToken">Cancels authoring.</param>
+    /// <exception cref="ScriptAuthoringException">The agent finished without submitting a working script.</exception>
+    public async Task<AuthoredScript> AuthorAsync(
+        Uri url,
+        JsonElement schema,
+        string? previousFailure = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+
+        AuthoredScript? accepted = null;
+        string? lastRejection = null;
+
+        async Task<string> RunDraftAsync(JsonElement arguments, CancellationToken ct)
+        {
+            if (!TryGetScript(arguments, out var script))
+            {
+                return "rejected: pass the script as the 'script' argument.";
+            }
+
+            try
+            {
+                var data = await _runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                return $"ok: the script returned {data.GetRawText()}";
+            }
+            catch (ScriptBrokenException exception)
+            {
+                return $"failed ({exception.Failure}): {exception.Message}";
+            }
+        }
+
+        async Task<string> SubmitAsync(JsonElement arguments, CancellationToken ct)
+        {
+            if (accepted is not null)
+            {
+                return "rejected: a script was already accepted. Stop now.";
+            }
+
+            if (!TryGetScript(arguments, out var script))
+            {
+                return lastRejection = "rejected: pass the script as the 'script' argument.";
+            }
+
+            try
+            {
+                var data = await _runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                accepted = new AuthoredScript(script, data);
+                return "accepted";
+            }
+            catch (ScriptBrokenException exception)
+            {
+                return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.";
+            }
+        }
+
+        var agent = await agents.CreateAsync(
+            Instructions,
+            new Dictionary<string, McpServerConfig>
+            {
+                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browser.CdpEndpoint, $"sanare-{Guid.NewGuid():N}"),
+            },
+            [
+                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, RunDraftAsync),
+                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", ScriptParameters, SubmitAsync),
+            ],
+            cancellationToken).ConfigureAwait(false);
+
+        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure), cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        return accepted
+            ?? throw new ScriptAuthoringException(
+                $"The agent did not submit a working script for {url}. Last response: {response.Text}",
+                lastRejection);
+    }
+
+    internal static string BuildPrompt(Uri url, JsonElement schema, string? previousFailure)
+    {
+        var prompt =
+            $"Write an extraction script for {url}.\n\n" +
+            $"JSON Schema of the data the script must return:\n{schema.GetRawText()}\n";
+
+        return previousFailure is null
+            ? prompt
+            : prompt + $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";
+    }
+
+    private static bool TryGetScript(JsonElement arguments, out string script)
+    {
+        script = arguments.ValueKind == JsonValueKind.Object
+            && arguments.TryGetProperty("script", out var value)
+            && value.ValueKind == JsonValueKind.String
+                ? value.GetString() ?? ""
+                : "";
+        return !string.IsNullOrWhiteSpace(script);
+    }
+
+    private const string Instructions =
+        """
+        You write C# Playwright scripts that extract structured data from a web page. The script will later run many
+        times without you, so it must be robust and must not depend on values you see today.
+
+        Steps:
+        1. Open the page with the agent-browser tools and inspect its structure (snapshot, or read the HTML via eval).
+        2. Write a script and try it with run_script. Fix it until the output is right.
+        3. Submit the final script with submit_script, exactly once.
+
+        The script is a C# script body (no class, no Main). These globals are available:
+          IPage Page                  - a fresh Microsoft.Playwright page; navigate it yourself
+          string Url                  - the URL to extract from
+          CancellationToken CancellationToken
+        Imported namespaces: System, System.Collections.Generic, System.Globalization, System.Linq, System.Text.Json,
+        System.Text.RegularExpressions, System.Threading.Tasks, Microsoft.Playwright.
+        The script must end by returning the result as a JSON string matching the schema, for example:
+
+          await Page.GotoAsync(Url);
+          var title = await Page.TitleAsync();
+          var heading = await Page.Locator("h1").First.TextContentAsync();
+          return JsonSerializer.Serialize(new Dictionary<string, object?>
+          {
+              ["title"] = title,
+              ["heading"] = heading?.Trim(),
+          });
+
+        Rules:
+        - Use exactly the property names from the schema. Return null for a field the page does not show; never guess.
+        - Prefer stable selectors: semantic tags, ids, labels and visible text patterns, not long CSS chains.
+        - Parse numbers and booleans in the script (CultureInfo.InvariantCulture) so the JSON types match the schema.
+        - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
+        - No file, process or network access other than through Page.
+        """;
+}
+
+/// <summary>A script that passed verification, with the data it extracted when it was accepted.</summary>
+public sealed record AuthoredScript(string Script, JsonElement SampleData);
+
+/// <summary>Thrown when the agent finishes without submitting a script that works.</summary>
+public sealed class ScriptAuthoringException : InvalidOperationException
+{
+    /// <summary>Initializes a new instance of the <see cref="ScriptAuthoringException"/> class.</summary>
+    public ScriptAuthoringException(string message, string? lastRejection = null)
+        : base(message)
+    {
+        LastRejection = lastRejection;
+    }
+
+    /// <summary>Gets why the agent's last submission was rejected, if it submitted one.</summary>
+    public string? LastRejection { get; }
+}

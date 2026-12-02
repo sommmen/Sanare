@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using CloakBrowser;
+using Microsoft.Playwright;
 
 namespace Sanare.Core.Browser;
 
@@ -52,6 +53,9 @@ public sealed class CloakBrowserSession : IAsyncDisposable
             throw;
         }
     }
+
+    /// <summary>Opens an isolated browser context (own cookies and storage) for in-process Playwright use.</summary>
+    public Task<IBrowserContext> NewContextAsync() => _browser.NewContextAsync();
 
     /// <summary>Closes the browser, releasing the CloakBrowser session.</summary>
     public async ValueTask DisposeAsync() => await _browser.DisposeAsync().ConfigureAwait(false);

@@ -60,17 +60,48 @@ launched with a DevTools port, and the agent-browser CLI attached to it as an
 MCP server. `CopilotAgentFactory` registers that server and approves only its
 tool calls; the harness's built-in shell and file tools are rejected.
 
-`WebPageExtractor` fills a schema type from a page: the agent opens it with
-agent-browser and submits the result through a host tool whose parameters are
-the schema's JSON Schema, so the result arrives typed and is deserialized
-against the same contract. Schema properties are always nullable, and the agent
-leaves a field `null` when the page does not show it. The sample extracts its
-`WebPageInfo` schema (strings, numbers, booleans) from <https://example.com>,
-or from a URL passed as the first argument, and prints the filled object.
+### Scripted extraction
+
+An agent writes a scraper once; after that, data is gathered by running the
+script, with no model tokens spent.
+
+1. `ScriptedExtractor.ExtractAsync(url, schema)` looks for a stored script for
+   that page and schema in `.sanare/scripts/` (git-ignored; a readable `.csx`
+   plus a `.json` describing it).
+2. If there is none, `ExtractionScriptAuthor` has the agent inspect the page with
+   agent-browser and write a C# Playwright script. The agent tries drafts with
+   the `run_script` tool and hands over the result with `submit_script`, which
+   runs it once more and accepts it only if its output matches the schema.
+3. `PlaywrightScriptRunner` runs the script in CloakBrowser (Roslyn scripting,
+   globals `Page`, `Url`, `CancellationToken`) and checks its JSON output against
+   the schema.
+4. A script counts as broken when it fails to compile, throws, times out,
+   returns output that does not match the schema, returns nothing at all, or
+   leaves empty a field it filled when it was written. A broken script is
+   rewritten by the agent once (`ExtractionSource.Repaired`); set
+   `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead.
+
+The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
+document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
+script returns `null` for anything the page does not show. Scripts run
+in-process with full trust, so only run scripts this application wrote or a
+person reviewed.
+
+The sample takes an optional URL, `--schema <file.schema.json>` and
+`--runs <n>`. Without `--schema` it uses the `WebPageInfo` record. The first run
+writes the script; later runs, including in new processes, only run it:
+
+```powershell
+dotnet run --project samples/Sanare.Sample
+dotnet run --project samples/Sanare.Sample -- https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
+```
+
+Delete a file in `.sanare/scripts/` to make the agent write that script again.
 The integration tests talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
 a sum, appended instructions, multi-turn memory within a session, several
-agents sharing one runtime, and schema extraction from a local page with random
+agents sharing one runtime, and scripted extraction (write once, run the script with
+the gateway switched off, repair after a redesign) on a local page with random
 values. They skip when the gateway does not answer, as in
 CI, and the browser test also skips without `CLOAKBROWSER_LICENSE_KEY`.
 

@@ -1,0 +1,13 @@
+{
+  "type": "object",
+  "properties": {
+    "title": { "type": ["string", "null"], "description": "The page title from the <title> element." },
+    "headings": {
+      "type": ["array", "null"],
+      "description": "The text of every h1 and h2 heading, in page order.",
+      "items": { "type": "string" }
+    },
+    "linkCount": { "type": ["integer", "null"], "description": "The number of links on the page." },
+    "hasForm": { "type": ["boolean", "null"], "description": "True when the page has any input field or form." }
+  }
+}
