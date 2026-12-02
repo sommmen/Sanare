@@ -1,5 +1,3 @@
-using System.Net;
-using System.Net.Sockets;
 using CloakBrowser;
 
 namespace Sanare.Core.Browser;
@@ -10,9 +8,10 @@ namespace Sanare.Core.Browser;
 /// </summary>
 /// <remarks>
 /// CloakBrowser reads its license key from <c>CLOAKBROWSER_LICENSE_KEY</c> and downloads its Chromium build on first
-/// launch. The free tier allows one session at a time, so dispose the session promptly to free it.
+/// launch. The free tier allows one session at a time, so dispose the session promptly to free it; use
+/// <see cref="ScraplingBrowserSession"/> when more browsers are needed.
 /// </remarks>
-public sealed class CloakBrowserSession : IAsyncDisposable
+public sealed class CloakBrowserSession : IBrowserSession
 {
     private readonly CloakBrowserHandle _browser;
 
@@ -22,17 +21,17 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         CdpPort = cdpPort;
     }
 
-    /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
+    /// <inheritdoc />
     public int CdpPort { get; }
 
-    /// <summary>Gets the DevTools HTTP endpoint, for example <c>http://127.0.0.1:9222</c>.</summary>
-    public Uri CdpEndpoint => new($"http://127.0.0.1:{CdpPort}");
+    /// <inheritdoc />
+    public Uri CdpEndpoint => DevTools.Endpoint(CdpPort);
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
     /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
     public static async Task<CloakBrowserSession> LaunchAsync(bool headless = true, CancellationToken cancellationToken = default)
     {
-        var port = FreeLoopbackPort();
+        var port = DevTools.FreeLoopbackPort();
         var browser = await CloakLauncher.LaunchAsync(new LaunchOptions
         {
             Headless = headless,
@@ -43,7 +42,13 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         try
         {
             // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
-            await session.WaitForDevToolsAsync(cancellationToken).ConfigureAwait(false);
+            var expected = browser.Browser.Version;
+            await DevTools.WaitForEndpointAsync(
+                session.CdpEndpoint,
+                version => version.Contains(expected, StringComparison.Ordinal),
+                "CloakBrowser",
+                TimeSpan.FromSeconds(10),
+                cancellationToken).ConfigureAwait(false);
             return session;
         }
         catch
@@ -55,37 +60,4 @@ public sealed class CloakBrowserSession : IAsyncDisposable
 
     /// <summary>Closes the browser, releasing the CloakBrowser session.</summary>
     public async ValueTask DisposeAsync() => await _browser.DisposeAsync().ConfigureAwait(false);
-
-    private async Task WaitForDevToolsAsync(CancellationToken cancellationToken)
-    {
-        var expected = _browser.Browser.Version;
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            try
-            {
-                var version = await http.GetStringAsync(new Uri(CdpEndpoint, "json/version"), cancellationToken).ConfigureAwait(false);
-                if (version.Contains(expected, StringComparison.Ordinal))
-                {
-                    return;
-                }
-            }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
-            {
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
-        }
-
-        throw new InvalidOperationException($"CloakBrowser's DevTools endpoint did not answer at {CdpEndpoint}.");
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
-    }
 }
