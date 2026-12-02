@@ -78,6 +78,11 @@ public sealed class WebPageExtractor(CopilotAgentFactory agents, Uri cdpEndpoint
 
         public string Accept(string json)
         {
+            if (Value is not null)
+            {
+                return $"rejected: a result was already accepted. Do not call {SubmitToolName} again.";
+            }
+
             try
             {
                 Value = JsonSerializer.Deserialize<T>(json, JsonOptions)
