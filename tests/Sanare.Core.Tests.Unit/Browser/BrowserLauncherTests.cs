@@ -2,6 +2,8 @@ using Sanare.Core.Browser;
 
 namespace Sanare.Core.Tests.Unit.Browser;
 
+[CollectionDefinition(nameof(BrowserLauncherTests), DisableParallelization = true)]
+[Collection(nameof(BrowserLauncherTests))]
 public class BrowserLauncherTests
 {
     [Theory]
@@ -26,15 +28,23 @@ public class BrowserLauncherTests
     {
         var license = Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable);
         var endpoint = Environment.GetEnvironmentVariable(ExternalBrowserSession.EndpointVariable);
-        Assert.SkipWhen(!string.IsNullOrEmpty(license) || !string.IsNullOrEmpty(endpoint), "A CloakBrowser key or external endpoint is configured.");
+        Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, null);
+        Environment.SetEnvironmentVariable(ExternalBrowserSession.EndpointVariable, null);
+        try
+        {
+            var failure = await Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
+                [BrowserBackend.CloakBrowser, BrowserBackend.External], cancellationToken: TestContext.Current.CancellationToken));
 
-        var failure = await Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
-            [BrowserBackend.CloakBrowser, BrowserBackend.External], cancellationToken: TestContext.Current.CancellationToken));
-
-        Assert.Collection(
-            failure.InnerExceptions,
-            e => Assert.Contains(BrowserLauncher.CloakBrowserLicenseVariable, e.Message, StringComparison.Ordinal),
-            e => Assert.Contains(ExternalBrowserSession.EndpointVariable, e.Message, StringComparison.Ordinal));
+            Assert.Collection(
+                failure.InnerExceptions,
+                e => Assert.Contains(BrowserLauncher.CloakBrowserLicenseVariable, e.Message, StringComparison.Ordinal),
+                e => Assert.Contains(ExternalBrowserSession.EndpointVariable, e.Message, StringComparison.Ordinal));
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, license);
+            Environment.SetEnvironmentVariable(ExternalBrowserSession.EndpointVariable, endpoint);
+        }
     }
 
     [Fact]
