@@ -9,6 +9,8 @@ namespace Sanare.Core.Tests.Integration.Browser;
 
 public class BrowserAgentTests
 {
+    private static readonly HttpClient GatewayProbe = new() { Timeout = TimeSpan.FromSeconds(3) };
+
     [Fact]
     public async Task Agent_ReadsPageTitleThroughCloakBrowser()
     {
@@ -39,10 +41,9 @@ public class BrowserAgentTests
 
     private static async Task<bool> IsReachableAsync(Uri baseUrl)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(3) };
         try
         {
-            using var response = await http.GetAsync(new Uri(baseUrl, "models"));
+            using var response = await GatewayProbe.GetAsync(new Uri(baseUrl, "models"));
             return true;
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
