@@ -3,6 +3,16 @@
   <PropertyGroup>
     <Description>Schema-driven .NET scraping library.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <!-- The copilot CLI is provisioned by executables (the sample), not by the library. -->
+    <CopilotSkipCliDownload>true</CopilotSkipCliDownload>
   </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Agents.AI.GitHub.Copilot" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sanare.Core.Tests.Unit" />
+  </ItemGroup>
 
 </Project>

@@ -1,0 +1,140 @@
+using GitHub.Copilot;
+using Microsoft.Agents.AI;
+
+namespace Sanare.Core.Agents;
+
+/// <summary>
+/// Creates Microsoft Agent Framework agents that run inside the GitHub Copilot harness, with completions
+/// routed through an OmniRoute gateway instead of Copilot's own backend.
+/// </summary>
+/// <remarks>
+/// One <see cref="CopilotClient"/> (the <c>copilot</c> runtime process) is started lazily and shared by every
+/// agent the factory creates; dispose the factory to stop it.
+/// </remarks>
+public sealed class CopilotAgentFactory : IAsyncDisposable
+{
+    private readonly OmniRouteOptions _options;
+    private readonly SemaphoreSlim _startGate = new(1, 1);
+    private CopilotClient? _client;
+    private bool _disposed;
+
+    /// <summary>Initializes a new instance of the <see cref="CopilotAgentFactory"/> class.</summary>
+    public CopilotAgentFactory(OmniRouteOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options;
+    }
+
+    /// <summary>Creates an agent whose instructions are appended to the harness's own system message.</summary>
+    /// <exception cref="CopilotRuntimeUnavailableException">The <c>copilot</c> runtime could not be started.</exception>
+    public async Task<AIAgent> CreateAsync(string instructions, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
+
+        var client = await ClientAsync(cancellationToken).ConfigureAwait(false);
+        return client.AsAIAgent(CreateSessionConfig(_options, instructions));
+    }
+
+    internal static SessionConfig CreateSessionConfig(OmniRouteOptions options, string instructions) => new()
+    {
+        Model = options.Model,
+        Provider = new ProviderConfig
+        {
+            Type = "openai",
+            WireApi = "chat-completions",
+            BaseUrl = options.BaseUrl.ToString(),
+            ApiKey = options.ApiKey,
+        },
+        SystemMessage = new SystemMessageConfig
+        {
+            Mode = SystemMessageMode.Append,
+            Content = instructions,
+        },
+        // Sanare agents get no harness tools yet; without an explicit empty list the harness exposes its
+        // built-in shell and file tools.
+        AvailableTools = [],
+    };
+
+    private async Task<CopilotClient> ClientAsync(CancellationToken cancellationToken)
+    {
+        if (_client is not null)
+        {
+            return _client;
+        }
+
+        await _startGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
+            if (_client is not null)
+            {
+                return _client;
+            }
+
+            var client = new CopilotClient(new CopilotClientOptions());
+            try
+            {
+                await client.StartAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                await client.DisposeAsync().ConfigureAwait(false);
+                if (exception is OperationCanceledException)
+                {
+                    throw;
+                }
+
+                throw new CopilotRuntimeUnavailableException(
+                    $"The Copilot runtime could not be started; an authenticated 'copilot' CLI is required. ({exception.Message})",
+                    exception);
+            }
+
+            _client = client;
+            return client;
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+    }
+
+    /// <summary>Stops the <c>copilot</c> runtime, if it was started.</summary>
+    public async ValueTask DisposeAsync()
+    {
+        CopilotClient? client;
+
+        // Waiting on the gate lets an in-flight start finish and publish its client before it is taken here.
+        // The semaphore is deliberately never disposed so that waiters see _disposed, not ObjectDisposedException from the gate.
+        await _startGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            client = _client;
+            _client = null;
+        }
+        finally
+        {
+            _startGate.Release();
+        }
+
+        if (client is not null)
+        {
+            // A runtime process has been observed outliving a plain dispose, so stop it forcibly first.
+            try
+            {
+                await client.ForceStopAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+            }
+
+            await client.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+}
