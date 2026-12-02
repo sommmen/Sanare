@@ -1,5 +1,6 @@
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
+using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
 namespace Sanare.Core.Tests.Integration.Scripting;
@@ -64,7 +65,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
         await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
         var store = new ScriptStore(_scripts);
-        store.Save(site.Url, Sanare.Core.Extraction.SchemaJson.Create<Product>(), """
+        store.Save(site.Url, SchemaJson.Create<Product>(), """
             await Page.GotoAsync(Url);
             var name = await Page.Locator("#product-name").CountAsync() == 0 ? null : await Page.Locator("#product-name").InnerTextAsync();
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = name });

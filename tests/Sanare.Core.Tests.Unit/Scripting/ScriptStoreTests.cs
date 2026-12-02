@@ -11,8 +11,10 @@ public sealed class ScriptStoreTests : IDisposable
 
     public ScriptStoreTests() => _store = new ScriptStore(_directory);
 
+    // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record Product(string? Name);
 
+    // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record Other(string? Title);
 
     [Fact]

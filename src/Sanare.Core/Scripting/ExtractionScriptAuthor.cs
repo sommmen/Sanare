@@ -1,6 +1,5 @@
 using System.Text.Json;
 using GitHub.Copilot;
-using Microsoft.Extensions.AI;
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
