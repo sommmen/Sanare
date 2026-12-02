@@ -145,6 +145,21 @@ dotnet run --project samples/Sanare.Sample
 dotnet run --project samples/Sanare.Sample -- https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
 ```
 
+A larger demonstration extracts every technical specification of the Lenovo Yoga
+Tab Gen 2 product page (Dutch) into `tablet-specs.schema.json`: nested objects,
+numbers parsed from Dutch notation, booleans read from wording, and lists such as
+the 37 preinstalled apps. `--expect` compares the result with a hand-checked
+`lenovo-yoga-tab-gen-2.expected.json` and lists any field that differs:
+
+```powershell
+dotnet run --project samples/Sanare.Sample -- https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
+```
+
+The first run writes the script (several minutes; the page is large and the specs
+sit behind a tab), and every later run takes about ten seconds with no model.
+The expected file reflects the page as checked on 2026-12-02, so a mismatch can
+mean Lenovo changed the page rather than that extraction failed.
+
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
 
