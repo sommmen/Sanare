@@ -114,7 +114,10 @@ public static class BrowserLauncher
             }
         }
 
-        return order;
+        return order.Count > 0
+            ? order
+            : throw new InvalidOperationException(
+                $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external.");
     }
 
     private static string? SkipReason(BrowserBackend backend) => backend switch

@@ -68,11 +68,22 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
                 + $"on the Python in {PythonRunner.PythonVariable}.");
 
         var profileDir = Directory.CreateTempSubdirectory("sanare-camoufox-").FullName;
-        await File.WriteAllTextAsync(Path.Combine(profileDir, "user.js"), BuildUserJs(options.Prefs), cancellationToken).ConfigureAwait(false);
+        int devToolsPort;
+        System.Diagnostics.Process process;
+        try
+        {
+            await File.WriteAllTextAsync(Path.Combine(profileDir, "user.js"), BuildUserJs(options.Prefs), cancellationToken).ConfigureAwait(false);
 
-        // Firefox has no port-0 discovery for the DevTools server, unlike BiDi, so its port is picked up front.
-        var devToolsPort = DevTools.FreeLoopbackPort();
-        var process = BrowserProcess.Start(options.ExecutablePath, BuildArguments(profileDir, devToolsPort, headless), profileDir, options.Env);
+            // Firefox has no port-0 discovery for the DevTools server, unlike BiDi, so its port is picked up front.
+            devToolsPort = DevTools.FreeLoopbackPort();
+            process = BrowserProcess.Start(options.ExecutablePath, BuildArguments(profileDir, devToolsPort, headless), profileDir, options.Env);
+        }
+        catch
+        {
+            TryDeleteProfile(profileDir);
+            throw;
+        }
+
         try
         {
             var bidiPort = await BrowserProcess.WaitForAsync(
@@ -93,6 +104,17 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         {
             await BrowserProcess.StopAsync(process, profileDir).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    private static void TryDeleteProfile(string profileDir)
+    {
+        try
+        {
+            Directory.Delete(profileDir, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -142,7 +164,8 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         try
         {
             using var document = JsonDocument.Parse(json);
-            return document.RootElement.TryGetProperty("ws_port", out var port) && port.TryGetInt32(out var value) && value is > 0 and <= 65535
+            return document.RootElement.ValueKind == JsonValueKind.Object
+                && document.RootElement.TryGetProperty("ws_port", out var port) && port.TryGetInt32(out var value) && value is > 0 and <= 65535
                 ? value
                 : null;
         }
