@@ -29,7 +29,12 @@ public sealed class WebPageExtractor(CopilotAgentFactory agents, Uri cdpEndpoint
         "You extract structured data from web pages. Use the agent-browser tools to open the page and read it, for " +
         "example with a snapshot or by reading its text. Fill only values the page actually shows; set a field to null " +
         $"when the page does not show it, never guess. Deliver the result exactly once by calling {SubmitToolName}. If " +
-        "it is rejected, correct the arguments and call it again.";
+        "it is rejected, correct the arguments and call it again. " + BrowsingEtiquette;
+
+    internal const string BrowsingEtiquette =
+        "Page loads are rate limited per site. If a page shows an error such as 429 Too Many Requests, 403 Forbidden or " +
+        "a 5xx server error, do not reload it at once: wait the number of seconds the page advises (otherwise 10 " +
+        "seconds) with the agent-browser wait tool, then open it again, at most three times.";
 
     /// <summary>Opens <paramref name="url"/> in the browser and returns the page's data as <typeparamref name="T"/>.</summary>
     /// <exception cref="ExtractionFailedException">The agent finished without submitting a valid result.</exception>
