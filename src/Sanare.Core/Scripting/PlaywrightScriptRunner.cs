@@ -16,8 +16,10 @@ namespace Sanare.Core.Scripting;
 /// <remarks>
 /// Scripts run in-process with full trust. Only run scripts this application authored or a person reviewed.
 /// </remarks>
-public sealed class PlaywrightScriptRunner(IBrowserSession browser)
+public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisposable
 {
+    private readonly PlaywrightConnection _connection = new(browser);
+
     /// <summary>The time a script may take before it counts as broken.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
@@ -123,7 +125,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser)
         IBrowserContext context;
         try
         {
-            context = await browser.NewContextAsync().ConfigureAwait(false);
+            context = await _connection.NewContextAsync().ConfigureAwait(false);
         }
         catch (PlaywrightException exception)
         {
@@ -160,6 +162,9 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser)
             }
         }
     }
+
+    /// <summary>Disconnects from the browser. The browser itself keeps running; its session owns it.</summary>
+    public ValueTask DisposeAsync() => _connection.DisposeAsync();
 
     private static Script<string> Prepare(string script)
     {

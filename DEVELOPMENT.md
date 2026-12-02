@@ -9,12 +9,19 @@ repository's GitHub issues, not in this file.
   latest feature band).
 - To run the sample and the live browser test: a running OmniRoute gateway,
   the [agent-browser](https://agent-browser.dev) CLI on `PATH`
-  (`npm i -g agent-browser`), and at least one browser: a CloakBrowser license
-  key in `CLOAKBROWSER_LICENSE_KEY` (free key at <https://cloakbrowser.dev/free>,
-  one browser at a time) or [Scrapling](https://github.com/D4Vinci/Scrapling)'s
-  Chromium (`pip install "scrapling[fetchers]"` then `scrapling install`, no
-  license and no instance limit). The sample's build downloads the GitHub
-  Copilot CLI, and CloakBrowser downloads its Chromium build on first launch.
+  (`npm i -g agent-browser`), and at least one browser backend:
+  - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
+    <https://cloakbrowser.dev/free>, one browser at a time). It downloads its
+    Chromium build on first launch.
+  - [Scrapling](https://github.com/D4Vinci/Scrapling)'s Chromium:
+    `pip install "scrapling[fetchers]"` then `scrapling install`.
+  - [Camoufox](https://camoufox.com) (Firefox): `pip install "camoufox[geoip]"`
+    then `python -m camoufox fetch`.
+  - Any browser already serving CDP or WebDriver BiDi, such as
+    [Lightpanda](https://lightpanda.io) in WSL
+    (`lightpanda serve --port 9260`), set in `SANARE_BROWSER_ENDPOINT`.
+
+  The sample's build downloads the GitHub Copilot CLI.
 
 ## Setup
 
@@ -56,22 +63,35 @@ through environment variables:
 | `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
 | `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
-| `SANARE_BROWSER` | `auto` | Browser for the sample: `auto`, `cloakbrowser` or `scrapling`. |
-| `SANARE_SCRAPLING_PYTHON` | `python` (`python3` off Windows) | Python with Scrapling installed, used to locate its Chromium. |
+| `SANARE_BROWSER` | `auto` | Backends the sample tries in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
+| `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
+| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python with Scrapling and/or Camoufox installed, used to locate their browsers. |
 | `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend, skipping the Python lookup. |
 
-Browsing uses a Chromium launched with a DevTools port, and the agent-browser
-CLI attached to it as an MCP server. Two backends implement `IBrowserSession`:
-`CloakBrowserSession` runs [CloakBrowser](https://cloakbrowser.dev) (stealth
-Chromium, one session at a time on the free tier), and
-`ScraplingBrowserSession` runs the Patchright Chromium that Scrapling installs,
-with Scrapling's stealth launch flags and a throwaway profile, so any number
-can run side by side. `BrowserLauncher.LaunchAsync` picks one: with
-`BrowserBackend.Auto` it tries CloakBrowser when a license key is set and
-falls back to Scrapling when the key is missing or the launch fails. Python
-code can share a Scrapling-backed browser through
-`RemoteSession(cdp_url=session.CdpEndpoint)`, and the agent-browser CLI can
-attach by hand with `agent-browser connect <CdpPort>`. `CopilotAgentFactory` registers that server and approves only its
+Browsing runs a browser with a remote-control endpoint and attaches the
+agent-browser CLI to it as an MCP server. Each backend implements
+`IBrowserSession`, which exposes the endpoint and its `Protocol` (CDP or
+WebDriver BiDi):
+
+| Backend | Engine | Protocol | Limits |
+| --- | --- | --- | --- |
+| `CloakBrowserSession` | [CloakBrowser](https://cloakbrowser.dev) stealth Chromium | CDP | License key; free tier one session at a time |
+| `ScraplingBrowserSession` | Scrapling's Patchright Chromium with its stealth flags | CDP | None |
+| `CamoufoxBrowserSession` | Camoufox stealth Firefox, fresh fingerprint per launch | WebDriver BiDi | None |
+| `ExternalBrowserSession` | Whatever runs at `SANARE_BROWSER_ENDPOINT`, for example Lightpanda (fast, not stealthy) | CDP or BiDi | Not started or stopped by Sanare |
+
+`BrowserLauncher.LaunchAsync` tries backends in order and returns the first
+that starts. The default order is CloakBrowser, then Scrapling, then Camoufox:
+it skips CloakBrowser without a license key and moves on when a backend is
+missing or fails to start, for example because the free CloakBrowser session
+is taken. Pass your own order, or set `SANARE_BROWSER`, to mix and match
+backends; `LaunchAsync(BrowserBackend)` launches exactly one. Scrapling and
+Camoufox use throwaway profiles, so any number can run side by side.
+CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
+`RemoteSession(cdp_url=session.Endpoint)` and `agent-browser connect <port>`.
+Camoufox's endpoint is a `ws://...session?devtools=<port>` URL for
+agent-browser's `--cdp`; Playwright drives Camoufox only through its own Python
+package. `CopilotAgentFactory` registers that server and approves only its
 tool calls; the harness's built-in shell and file tools are rejected.
 
 ### Scripted extraction
@@ -86,9 +106,11 @@ script, with no model tokens spent.
    agent-browser and write a C# Playwright script. The agent tries drafts with
    the `run_script` tool and hands over the result with `submit_script`, which
    runs it once more and accepts it only if its output matches the schema.
-3. `PlaywrightScriptRunner` runs the script in CloakBrowser (Roslyn scripting,
-   globals `Page`, `Url`, `CancellationToken`) and checks its JSON output against
-   the schema.
+3. `PlaywrightScriptRunner` attaches Playwright to the browser session over CDP
+   and runs the script there (Roslyn scripting, globals `Page`, `Url`,
+   `CancellationToken`), then checks its JSON output against the schema. Scripts
+   need a CDP backend (CloakBrowser, Scrapling or a Chromium-based external
+   browser); Camoufox speaks WebDriver BiDi and is refused.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or
    leaves empty a field it filled when it was written. A broken script is
@@ -118,9 +140,9 @@ agents sharing one runtime, and scripted extraction (write once, run the script 
 the gateway switched off, repair after a redesign) on a local page with random
 values. They skip when the gateway does not answer, as in
 CI. The CloakBrowser test also skips without `CLOAKBROWSER_LICENSE_KEY`, and
-the Scrapling tests (several browsers at once, `agent-browser connect`,
-`RemoteSession` and an agent run) skip when Scrapling's Chromium is not
-installed.
+the Scrapling and Camoufox tests (several browsers at once, agent-browser
+attaching, Scrapling's `RemoteSession`, and an agent run per backend) skip
+when that browser is not installed.
 
 ## Contributing
 

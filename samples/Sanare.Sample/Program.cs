@@ -18,11 +18,11 @@ var options = OmniRouteOptions.FromEnvironment();
 var store = new ScriptStore(ScriptStore.DefaultDirectory);
 Console.WriteLine($"Extracting {schemaFile ?? nameof(WebPageInfo)} from {url}; scripts in {store.Directory}");
 
-await using var browser = await BrowserLauncher.LaunchAsync(BrowserLauncher.BackendFromEnvironment());
-Console.WriteLine($"{browser.GetType().Name} DevTools endpoint: {browser.CdpEndpoint}");
+await using var browser = await BrowserLauncher.LaunchAsync(BrowserLauncher.OrderFromEnvironment());
+Console.WriteLine($"{browser.GetType().Name} {browser.Protocol} endpoint: {browser.Endpoint}");
 await using var agents = new CopilotAgentFactory(options);
-var runner = new PlaywrightScriptRunner(browser);
-var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(agents, browser), runner, store);
+await using var runner = new PlaywrightScriptRunner(browser);
+var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
 
 for (var run = 1; run <= runs; run++)
 {

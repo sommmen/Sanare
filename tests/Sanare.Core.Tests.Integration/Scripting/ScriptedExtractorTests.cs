@@ -21,7 +21,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         var first = ProductFixture.Random() with { OnSale = true };
         await using var site = StaticPageServer.Start(first.Html);
         await using var browser = await TestBrowser.LaunchAsync(ct);
-        var runner = new PlaywrightScriptRunner(browser);
+        await using var runner = new PlaywrightScriptRunner(browser);
         var store = new ScriptStore(_scripts);
 
         await using (var agents = new CopilotAgentFactory(LocalOmniRoute.Options))
@@ -70,8 +70,8 @@ public sealed class ScriptedExtractorTests : IDisposable
             var name = await Page.Locator("#product-name").CountAsync() == 0 ? null : await Page.Locator("#product-name").InnerTextAsync();
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = name });
             """);
-        var runner = new PlaywrightScriptRunner(browser);
-        var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(offline, browser), runner, store) { RepairBrokenScripts = false };
+        await using var runner = new PlaywrightScriptRunner(browser);
+        var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(offline, browser, runner), runner, store) { RepairBrokenScripts = false };
 
         var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => extractor.ExtractAsync<Product>(site.Url, ct));
 
@@ -79,7 +79,7 @@ public sealed class ScriptedExtractorTests : IDisposable
     }
 
     private static ScriptedExtractor Extractor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
-        new(new ExtractionScriptAuthor(agents, browser), runner, store);
+        new(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
 
     private static void AssertMatches(ProductFixture expected, Product actual)
     {

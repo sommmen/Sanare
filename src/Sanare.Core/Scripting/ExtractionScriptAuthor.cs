@@ -11,7 +11,7 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserSession browser)
+public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner)
 {
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";
@@ -25,8 +25,6 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
           "required": ["script"]
         }
         """);
-
-    private readonly PlaywrightScriptRunner _runner = new(browser);
 
     /// <summary>Writes and verifies a script that extracts <paramref name="schema"/> from <paramref name="url"/>.</summary>
     /// <param name="url">The page the script must extract from.</param>
@@ -54,7 +52,7 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
 
             try
             {
-                var data = await _runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                var data = await runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
                 return $"ok: the script returned {data.GetRawText()}";
             }
             catch (ScriptBrokenException exception)
@@ -77,7 +75,7 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
 
             try
             {
-                var data = await _runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                var data = await runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
                 accepted = new AuthoredScript(script, data);
                 return "accepted";
             }
@@ -91,7 +89,7 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
             Instructions,
             new Dictionary<string, McpServerConfig>
             {
-                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browser.CdpEndpoint, $"sanare-{Guid.NewGuid():N}"),
+                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browser, $"sanare-{Guid.NewGuid():N}"),
             },
             [
                 new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, RunDraftAsync),

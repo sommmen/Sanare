@@ -14,7 +14,7 @@ internal static class TestBrowser
             return;
         }
 
-        await ScraplingChromium.SkipUnlessInstalledAsync(cancellationToken);
+        await BrowserTools.SkipUnlessInstalledAsync(cancellationToken);
     }
 
     public static Task<IBrowserSession> LaunchAsync(CancellationToken cancellationToken) =>

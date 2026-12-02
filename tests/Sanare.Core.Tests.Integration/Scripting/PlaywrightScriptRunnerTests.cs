@@ -32,7 +32,7 @@ public class PlaywrightScriptRunnerTests
         var first = ProductFixture.Random();
         await using var site = StaticPageServer.Start(first.Html);
         await using var browser = await TestBrowser.LaunchAsync(ct);
-        var runner = new PlaywrightScriptRunner(browser);
+        await using var runner = new PlaywrightScriptRunner(browser);
 
         var data = await runner.RunAsync(Script, site.Url, schema, cancellationToken: ct);
         Assert.Equal(first.Name, data.GetProperty("name").GetString());
@@ -58,7 +58,9 @@ public class PlaywrightScriptRunnerTests
         await using var site = StaticPageServer.Start(ProductFixture.Random().Html);
         await using var browser = await TestBrowser.LaunchAsync(ct);
 
-        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => new PlaywrightScriptRunner(browser).RunAsync(
+        await using var runner = new PlaywrightScriptRunner(browser);
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(
             "await Page.GotoAsync(Url); throw new InvalidOperationException(\"selector gone\");",
             site.Url,
             SchemaJson.Create<Product>(),

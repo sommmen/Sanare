@@ -1,6 +1,4 @@
-using System.ComponentModel;
 using System.Diagnostics;
-using Microsoft.Playwright;
 
 namespace Sanare.Core.Browser;
 
@@ -11,11 +9,11 @@ namespace Sanare.Core.Browser;
 /// <remarks>
 /// <para>
 /// agent-browser attaches through <see cref="AgentBrowserMcp"/> exactly as it does for CloakBrowser, and Python code can
-/// share the same browser through Scrapling's <c>RemoteSession(cdp_url=...)</c> with <see cref="CdpEndpoint"/>.
+/// share the same browser through Scrapling's <c>RemoteSession(cdp_url=...)</c> with <see cref="Endpoint"/>.
 /// </para>
 /// <para>
 /// The executable comes from <c>SCRAPLING_EXECUTABLE_PATH</c> when set, otherwise it is asked from the Python in
-/// <c>SANARE_SCRAPLING_PYTHON</c> (default <c>python</c>) that has Scrapling installed
+/// <c>SANARE_PYTHON</c> (see <see cref="PythonRunner"/>) that has Scrapling installed
 /// (<c>pip install "scrapling[fetchers]"</c> then <c>scrapling install</c>).
 /// </para>
 /// </remarks>
@@ -23,9 +21,6 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 {
     /// <summary>The environment variable Scrapling itself reads for a custom browser executable.</summary>
     public const string ExecutablePathVariable = "SCRAPLING_EXECUTABLE_PATH";
-
-    /// <summary>The environment variable naming the Python interpreter that has Scrapling installed.</summary>
-    public const string PythonVariable = "SANARE_SCRAPLING_PYTHON";
 
     private const string ChromiumLocatorScript =
         "from patchright.sync_api import sync_playwright\nwith sync_playwright() as p: print(p.chromium.executable_path)";
@@ -67,8 +62,6 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 
     private readonly Process _process;
     private readonly string _userDataDir;
-    private readonly SemaphoreSlim _connectGate = new(1, 1);
-    private (IPlaywright Playwright, IBrowser Browser)? _connection;
 
     private ScraplingBrowserSession(Process process, string userDataDir, int cdpPort)
     {
@@ -77,11 +70,14 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         CdpPort = cdpPort;
     }
 
-    /// <inheritdoc />
+    /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
     public int CdpPort { get; }
 
     /// <inheritdoc />
-    public Uri CdpEndpoint => DevTools.Endpoint(CdpPort);
+    public BrowserProtocol Protocol => BrowserProtocol.Cdp;
+
+    /// <inheritdoc />
+    public Uri Endpoint => DevTools.Endpoint(CdpPort);
 
     /// <summary>Launches Scrapling's Chromium with a DevTools endpoint on a free loopback port.</summary>
     /// <param name="headless">Whether to run without a window.</param>
@@ -99,37 +95,15 @@ public sealed class ScraplingBrowserSession : IBrowserSession
                 + $"or set {ExecutablePathVariable}.");
 
         var userDataDir = Directory.CreateTempSubdirectory("sanare-scrapling-").FullName;
-        var startInfo = new ProcessStartInfo(executablePath)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-        };
-        foreach (var argument in BuildArguments(userDataDir, headless))
-        {
-            startInfo.ArgumentList.Add(argument);
-        }
-
-        Process process;
+        var process = BrowserProcess.Start(executablePath, BuildArguments(userDataDir, headless), userDataDir);
         try
         {
-            process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Could not start {executablePath}.");
-        }
-        catch
-        {
-            TryDeleteDirectory(userDataDir);
-            throw;
-        }
-
-        // Chromium is chatty on stderr; drain both pipes so it never blocks on a full buffer.
-        process.OutputDataReceived += static (_, _) => { };
-        process.ErrorDataReceived += static (_, _) => { };
-        process.BeginOutputReadLine();
-        process.BeginErrorReadLine();
-
-        try
-        {
-            var port = await WaitForActivePortAsync(process, userDataDir, cancellationToken).ConfigureAwait(false);
+            var port = await BrowserProcess.WaitForAsync(
+                process,
+                ct => ReadActivePortAsync(userDataDir, ct),
+                "Scrapling's Chromium reported its DevTools port",
+                TimeSpan.FromSeconds(30),
+                cancellationToken).ConfigureAwait(false);
             await DevTools.WaitForEndpointAsync(
                 DevTools.Endpoint(port),
                 static version => version.Contains("webSocketDebuggerUrl", StringComparison.Ordinal),
@@ -140,7 +114,7 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         }
         catch
         {
-            await StopAsync(process, userDataDir).ConfigureAwait(false);
+            await BrowserProcess.StopAsync(process, userDataDir).ConfigureAwait(false);
             throw;
         }
     }
@@ -156,127 +130,12 @@ public sealed class ScraplingBrowserSession : IBrowserSession
             return File.Exists(configured) ? configured : null;
         }
 
-        var python = Environment.GetEnvironmentVariable(PythonVariable) is { Length: > 0 } custom
-            ? custom
-            : OperatingSystem.IsWindows() ? "python" : "python3";
-        var startInfo = new ProcessStartInfo(python)
-        {
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            ArgumentList = { "-c", ChromiumLocatorScript },
-        };
-
-        try
-        {
-            using var process = Process.Start(startInfo);
-            if (process is null)
-            {
-                return null;
-            }
-
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
-            var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                KillQuietly(process);
-                await ObserveAsync(output, error).ConfigureAwait(false);
-                if (cancellationToken.IsCancellationRequested)
-                {
-                    throw;
-                }
-
-                return null;
-            }
-
-            var path = (await output.ConfigureAwait(false)).Trim();
-            await ObserveAsync(error).ConfigureAwait(false);
-            return process.ExitCode == 0 && File.Exists(path) ? path : null;
-        }
-        catch (Win32Exception)
-        {
-            return null;
-        }
-    }
-
-    private static void KillQuietly(Process process)
-    {
-        try
-        {
-            process.Kill(entireProcessTree: true);
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
-        {
-        }
-    }
-
-    private static async Task ObserveAsync(params Task[] reads)
-    {
-        foreach (var read in reads)
-        {
-            try
-            {
-                await read.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
-            {
-            }
-        }
-    }
-
-    /// <inheritdoc />
-    public async Task<IBrowserContext> NewContextAsync()
-    {
-        await _connectGate.WaitAsync().ConfigureAwait(false);
-        try
-        {
-            if (_connection is null)
-            {
-                var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
-                try
-                {
-                    _connection = (playwright, await playwright.Chromium.ConnectOverCDPAsync(CdpEndpoint.ToString()).ConfigureAwait(false));
-                }
-                catch
-                {
-                    playwright.Dispose();
-                    throw;
-                }
-            }
-
-            return await _connection.Value.Browser.NewContextAsync().ConfigureAwait(false);
-        }
-        finally
-        {
-            _connectGate.Release();
-        }
+        var path = (await PythonRunner.TryRunAsync(ChromiumLocatorScript, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false))?.Trim();
+        return File.Exists(path) ? path : null;
     }
 
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
-    public async ValueTask DisposeAsync()
-    {
-        if (_connection is var (playwright, browser))
-        {
-            _connection = null;
-            try
-            {
-                await browser.DisposeAsync().ConfigureAwait(false);
-            }
-            catch (PlaywrightException)
-            {
-            }
-
-            playwright.Dispose();
-        }
-
-        await StopAsync(_process, _userDataDir).ConfigureAwait(false);
-    }
+    public async ValueTask DisposeAsync() => await BrowserProcess.StopAsync(_process, _userDataDir).ConfigureAwait(false);
 
     internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) =>
     [
@@ -301,80 +160,16 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         return int.TryParse(firstLine, out var port) && port is > 0 and <= 65535 ? port : null;
     }
 
-    private static async Task<int> WaitForActivePortAsync(Process process, string userDataDir, CancellationToken cancellationToken)
+    private static async Task<int?> ReadActivePortAsync(string userDataDir, CancellationToken cancellationToken)
     {
         var file = Path.Combine(userDataDir, "DevToolsActivePort");
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
-
-        while (DateTimeOffset.UtcNow < deadline)
+        if (!File.Exists(file))
         {
-            if (process.HasExited)
-            {
-                throw new InvalidOperationException($"Scrapling's Chromium exited with code {process.ExitCode} before opening DevTools.");
-            }
-
-            try
-            {
-                if (File.Exists(file))
-                {
-                    var contents = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
-                    // Without a line break the port may be a partially written prefix such as 412 of 41235.
-                    if (contents.Contains('\n', StringComparison.Ordinal) && ParseActivePort(contents) is { } port)
-                    {
-                        return port;
-                    }
-                }
-            }
-            catch (IOException)
-            {
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken).ConfigureAwait(false);
+            return null;
         }
 
-        throw new InvalidOperationException("Scrapling's Chromium did not report a DevTools port.");
-    }
-
-    private static async Task StopAsync(Process process, string userDataDir)
-    {
-        try
-        {
-            if (!process.HasExited)
-            {
-                process.Kill(entireProcessTree: true);
-                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10)).ConfigureAwait(false);
-            }
-        }
-        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception or TimeoutException)
-        {
-        }
-        finally
-        {
-            process.Dispose();
-        }
-
-        // Child processes can hold profile files briefly after the browser exits.
-        for (var attempt = 0; attempt < 10 && Directory.Exists(userDataDir); attempt++)
-        {
-            if (TryDeleteDirectory(userDataDir))
-            {
-                return;
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200)).ConfigureAwait(false);
-        }
-    }
-
-    private static bool TryDeleteDirectory(string path)
-    {
-        try
-        {
-            Directory.Delete(path, recursive: true);
-            return true;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            return false;
-        }
+        var contents = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+        // Without a line break the port may be a partially written prefix such as 412 of 41235.
+        return contents.Contains('\n', StringComparison.Ordinal) ? ParseActivePort(contents) : null;
     }
 }
