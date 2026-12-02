@@ -6,6 +6,7 @@ using Microsoft.CodeAnalysis.Scripting;
 using Microsoft.Playwright;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Scripting;
 
@@ -148,22 +149,33 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             throw new ScriptBrokenException(ScriptFailure.Runtime, $"The browser could not open a page: {exception.Message}", exception);
         }
 
+        IResponse? throttled = null;
         try
         {
             var page = await context.NewPageAsync().ConfigureAwait(false);
             page.SetDefaultTimeout((float)Math.Min(timeout.TotalMilliseconds, 15_000));
+            page.Response += (_, response) =>
+            {
+                if (response.Frame == page.MainFrame && response.Request.IsNavigationRequest)
+                {
+                    throttled = HostRateLimiter.IsThrottleStatus(response.Status) ? response : null;
+                }
+            };
             var globals = new ScriptGlobals(page, url.ToString(), deadline.Token);
 
             var state = await Prepare(script).RunAsync(globals, cancellationToken: deadline.Token)
                 .WaitAsync(deadline.Token).ConfigureAwait(false);
+            ThrowIfThrottled(throttled);
             return state.ReturnValue;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
+            ThrowIfThrottled(throttled);
             throw new ScriptBrokenException(ScriptFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds.");
         }
         catch (Exception exception) when (exception is not OperationCanceledException and not ScriptBrokenException)
         {
+            ThrowIfThrottled(throttled);
             throw new ScriptBrokenException(ScriptFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}", exception);
         }
         finally
@@ -176,6 +188,17 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             catch (PlaywrightException)
             {
             }
+        }
+    }
+
+    // A 429, 403 or 5xx page holds none of the data, so judging the output would misreport a working script as broken.
+    private static void ThrowIfThrottled(IResponse? response)
+    {
+        if (response is not null)
+        {
+            throw new ScriptBrokenException(
+                ScriptFailure.Throttled,
+                $"The site answered {response.Status} for {response.Url}; it is rate limiting or failing, so try again later.");
         }
     }
 

@@ -1,4 +1,5 @@
 using CloakBrowser;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
 
@@ -21,6 +22,9 @@ public sealed class CloakBrowserSession : IBrowserSession
         CdpPort = cdpPort;
     }
 
+    /// <summary>Gets the throttle pacing every navigation in this browser, from Playwright and agent-browser alike.</summary>
+    public BrowserThrottle? Throttle { get; private set; }
+
     /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
     public int CdpPort { get; }
 
@@ -31,8 +35,17 @@ public sealed class CloakBrowserSession : IBrowserSession
     public Uri Endpoint => DevTools.Endpoint(CdpPort);
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
+    /// <param name="headless">Whether to run without a window.</param>
+    /// <param name="rateLimiter">
+    /// The per-host limiter every navigation goes through; a new one with <see cref="RateLimitOptions.Default"/> when
+    /// omitted. Share one instance between sessions that visit the same sites.
+    /// </param>
+    /// <param name="cancellationToken">Cancels waiting for the DevTools endpoint.</param>
     /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
-    public static async Task<CloakBrowserSession> LaunchAsync(bool headless = true, CancellationToken cancellationToken = default)
+    public static async Task<CloakBrowserSession> LaunchAsync(
+        bool headless = true,
+        HostRateLimiter? rateLimiter = null,
+        CancellationToken cancellationToken = default)
     {
         var port = DevTools.FreeLoopbackPort();
         var browser = await CloakLauncher.LaunchAsync(new LaunchOptions
@@ -52,6 +65,7 @@ public sealed class CloakBrowserSession : IBrowserSession
                 "CloakBrowser",
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
+            session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter()).ConfigureAwait(false);
             return session;
         }
         catch
@@ -62,5 +76,13 @@ public sealed class CloakBrowserSession : IBrowserSession
     }
 
     /// <summary>Closes the browser, releasing the CloakBrowser session.</summary>
-    public async ValueTask DisposeAsync() => await _browser.DisposeAsync().ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        if (Throttle is not null)
+        {
+            await Throttle.DisposeAsync().ConfigureAwait(false);
+        }
+
+        await _browser.DisposeAsync().ConfigureAwait(false);
+    }
 }

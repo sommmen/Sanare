@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
 
@@ -70,6 +71,9 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         CdpPort = cdpPort;
     }
 
+    /// <summary>Gets the throttle pacing every navigation in this browser, from Playwright and agent-browser alike.</summary>
+    public BrowserThrottle? Throttle { get; private set; }
+
     /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
     public int CdpPort { get; }
 
@@ -82,11 +86,16 @@ public sealed class ScraplingBrowserSession : IBrowserSession
     /// <summary>Launches Scrapling's Chromium with a DevTools endpoint on a free loopback port.</summary>
     /// <param name="headless">Whether to run without a window.</param>
     /// <param name="executablePath">The Chromium to launch; located as described on the type when omitted.</param>
+    /// <param name="rateLimiter">
+    /// The per-host limiter every navigation goes through; a new one with <see cref="RateLimitOptions.Default"/> when
+    /// omitted. Share one instance between sessions that visit the same sites.
+    /// </param>
     /// <param name="cancellationToken">Cancels the launch.</param>
     /// <exception cref="InvalidOperationException">Scrapling's Chromium could not be found or never opened its DevTools endpoint.</exception>
     public static async Task<ScraplingBrowserSession> LaunchAsync(
         bool headless = true,
         string? executablePath = null,
+        HostRateLimiter? rateLimiter = null,
         CancellationToken cancellationToken = default)
     {
         executablePath ??= await TryFindChromiumAsync(cancellationToken).ConfigureAwait(false)
@@ -110,7 +119,10 @@ public sealed class ScraplingBrowserSession : IBrowserSession
                 "Scrapling's Chromium",
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
-            return new ScraplingBrowserSession(process, userDataDir, port);
+            var session = new ScraplingBrowserSession(process, userDataDir, port);
+            session.Throttle = await BrowserThrottle.AttachAsync(session, rateLimiter ?? new HostRateLimiter(), cancellationToken)
+                .ConfigureAwait(false);
+            return session;
         }
         catch
         {
@@ -135,7 +147,15 @@ public sealed class ScraplingBrowserSession : IBrowserSession
     }
 
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
-    public async ValueTask DisposeAsync() => await BrowserProcess.StopAsync(_process, _userDataDir).ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        if (Throttle is not null)
+        {
+            await Throttle.DisposeAsync().ConfigureAwait(false);
+        }
+
+        await BrowserProcess.StopAsync(_process, _userDataDir).ConfigureAwait(false);
+    }
 
     internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) =>
     [

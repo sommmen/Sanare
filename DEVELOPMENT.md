@@ -163,6 +163,57 @@ mean Lenovo changed the page rather than that extraction failed.
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
 
+## Rate limiting
+
+Every page navigation is paced per host so Sanare does not hammer a site or get
+banned. `HostRateLimiter` (`src/Sanare.Core/Throttling`) keeps one schedule
+per host (host plus non-default port): consecutive requests are spaced by
+`MinDelay` (2 s) plus random `Jitter` (up to 1 s), and a 429, 403 or 5xx
+response pauses the host with exponential backoff (5 s, 10 s, 20 s, ... up to
+5 minutes, plus jitter), or for longer when the server's `Retry-After` asks
+for it. Any other response resets the backoff. Tune it with
+`RateLimitOptions`.
+
+The browser has two drivers that work differently: Playwright scripts
+(`PlaywrightScriptRunner`, attached over CDP from this process), and the
+agent's agent-browser MCP server, a separate process whose requests Sanare
+never sees directly. Both are covered by one mechanism, `BrowserThrottle`,
+which `CloakBrowserSession` and `ScraplingBrowserSession` attach on launch
+(`LaunchAsync` takes an optional shared `HostRateLimiter`): it enables CDP
+request interception (`Fetch.enable`) on the browser target, so every document
+request from any client, any tab, is paused inside Chromium before it leaves.
+For an `ExternalBrowserSession` with a CDP endpoint, attach one yourself with
+`BrowserThrottle.AttachAsync(session, limiter)`. Camoufox speaks WebDriver
+BiDi, which has no equivalent interception, so it is not throttled.
+
+- A request is held until its host's next turn, then released.
+- When the host is backing off for longer than `MaxHold` (20 s), the request is
+  answered locally with a 429 page carrying `Retry-After`; the site is not
+  contacted, and agent-browser does not time out waiting.
+- Every document response is reported to the limiter, so a 429 seen by the
+  agent also pauses Playwright, and the other way round.
+
+Retrying is surface-specific. Hand-written Playwright code can call
+`BrowserThrottle.GotoAsync(page, url)`, which waits out the backoff and retries
+429/403/5xx up to `MaxRetries` (4) times. `PlaywrightScriptRunner` reports a
+script whose page answered 429/403/5xx as `ScriptFailure.Throttled`, which
+`ScriptedExtractor` throws rather than treating as a changed page, so a rate
+limit never makes the agent rewrite a working script. The agent is instructed to wait the
+advised time with agent-browser's `wait` tool before reopening a failed page,
+at most three times; the throttle enforces the pause whether or not it
+complies. Subresources (scripts, images, XHR) are not paced, and Playwright's
+own `RouteAsync` should not be combined with the throttle, since both use
+interception.
+
+The throttle's integration tests launch Playwright's Chromium (no CloakBrowser
+license needed) against a loopback site that scripts statuses and records when
+each request arrived, and drive it from both Playwright and the agent-browser
+CLI. Install the browser once with
+`pwsh .a/bin/Sanare.Core.Tests.Integration/debug/playwright.ps1 install chromium`;
+the agent-browser tests skip when the CLI is not on `PATH`.
+
+## Integration tests
+
 The integration tests talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
 a sum, appended instructions, multi-turn memory within a session, several

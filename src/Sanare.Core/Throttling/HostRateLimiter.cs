@@ -1,0 +1,182 @@
+using System.Globalization;
+
+namespace Sanare.Core.Throttling;
+
+/// <summary>
+/// Paces requests per host: consecutive requests to one host are spaced by <see cref="RateLimitOptions.MinDelay"/> plus
+/// random jitter, and a 429, 403 or 5xx response pauses the host with exponential backoff, honouring <c>Retry-After</c>.
+/// </summary>
+/// <remarks>
+/// Hosts are keyed by scheme-less authority (host and non-default port), so different hosts never wait on each other.
+/// The limiter is thread-safe and meant to be shared by everything that talks to the same sites.
+/// </remarks>
+public sealed class HostRateLimiter
+{
+    private readonly Dictionary<string, HostState> _hosts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock _gate = new();
+    private readonly TimeProvider _time;
+    private readonly Random _random;
+
+    /// <summary>Initializes a new instance of the <see cref="HostRateLimiter"/> class.</summary>
+    /// <param name="options">Pacing and backoff settings; <see cref="RateLimitOptions.Default"/> when omitted.</param>
+    /// <param name="timeProvider">The clock; the system clock when omitted.</param>
+    /// <param name="random">The jitter source; a shared random when omitted.</param>
+    public HostRateLimiter(RateLimitOptions? options = null, TimeProvider? timeProvider = null, Random? random = null)
+    {
+        Options = options ?? RateLimitOptions.Default;
+        Options.Validate();
+        _time = timeProvider ?? TimeProvider.System;
+        _random = random ?? Random.Shared;
+    }
+
+    /// <summary>Gets the pacing and backoff settings.</summary>
+    public RateLimitOptions Options { get; }
+
+    /// <summary>Returns whether <paramref name="statusCode"/> means the host wants us to slow down: 429, 403 or any 5xx.</summary>
+    public static bool IsThrottleStatus(int statusCode) => statusCode is 429 or 403 or >= 500 and < 600;
+
+    /// <summary>Waits for <paramref name="url"/>'s host to allow another request, then claims that turn.</summary>
+    public Task WaitTurnAsync(Uri url, CancellationToken cancellationToken = default)
+    {
+        TryReserve(url, TimeSpan.MaxValue, out var wait);
+        return Task.Delay(wait, _time, cancellationToken);
+    }
+
+    /// <summary>
+    /// Claims the next turn for <paramref name="url"/>'s host if it comes within <paramref name="maxWait"/>; the caller
+    /// must then wait <paramref name="wait"/> before sending. Nothing is claimed when the turn is further away.
+    /// </summary>
+    /// <returns><see langword="true"/> when the turn was claimed.</returns>
+    public bool TryReserve(Uri url, TimeSpan maxWait, out TimeSpan wait)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            var now = _time.GetUtcNow();
+            var start = host.NextAllowed > now ? host.NextAllowed : now;
+            wait = start - now;
+            if (wait > maxWait)
+            {
+                return false;
+            }
+
+            host.NextAllowed = start + Options.MinDelay + Jitter();
+            return true;
+        }
+    }
+
+    /// <summary>Returns how long <paramref name="url"/>'s host is still paused, or <see cref="TimeSpan.Zero"/>.</summary>
+    public TimeSpan Cooldown(Uri url)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var remaining = State(key).NextAllowed - _time.GetUtcNow();
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+    }
+
+    /// <summary>Waits until <paramref name="url"/>'s host is no longer paused, without claiming a turn.</summary>
+    public Task WaitForCooldownAsync(Uri url, CancellationToken cancellationToken = default) =>
+        Task.Delay(Cooldown(url), _time, cancellationToken);
+
+    /// <summary>
+    /// Records the status of a response from <paramref name="url"/>'s host. A 429, 403 or 5xx pauses the host for an
+    /// exponentially growing backoff, or for <paramref name="retryAfter"/> when the server asks for longer; any other
+    /// status resets the backoff.
+    /// </summary>
+    /// <param name="url">The URL that was requested.</param>
+    /// <param name="statusCode">The HTTP status code.</param>
+    /// <param name="retryAfter">The raw <c>Retry-After</c> header value, in seconds or as an HTTP date.</param>
+    /// <returns>The pause applied to the host, or <see langword="null"/> when the response was not a throttle status.</returns>
+    public TimeSpan? RecordResponse(Uri url, int statusCode, string? retryAfter = null)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            if (!IsThrottleStatus(statusCode))
+            {
+                host.Failures = 0;
+                return null;
+            }
+
+            host.Failures++;
+            var now = _time.GetUtcNow();
+            var backoff = Backoff(host.Failures) + Jitter();
+            if (ParseRetryAfter(retryAfter, now) is { } requested && requested > backoff)
+            {
+                backoff = requested < Options.MaxBackoff ? requested : Options.MaxBackoff;
+            }
+
+            var until = now + backoff;
+            if (until > host.NextAllowed)
+            {
+                host.NextAllowed = until;
+            }
+
+            return backoff;
+        }
+    }
+
+    internal static string HostKey(Uri url)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        if (!url.IsAbsoluteUri)
+        {
+            throw new ArgumentException("The URL must be absolute.", nameof(url));
+        }
+
+        return url.IsDefaultPort ? url.IdnHost : $"{url.IdnHost}:{url.Port}";
+    }
+
+    internal static TimeSpan? ParseRetryAfter(string? value, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+        {
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        if (DateTimeOffset.TryParseExact(value.Trim(), "r", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
+        {
+            var delta = date - now;
+            return delta > TimeSpan.Zero ? delta : TimeSpan.Zero;
+        }
+
+        return null;
+    }
+
+    private TimeSpan Backoff(int failures)
+    {
+        var factor = Math.Pow(2, Math.Min(failures - 1, 20));
+        var ticks = Options.BackoffBase.Ticks * factor;
+        return ticks >= Options.MaxBackoff.Ticks ? Options.MaxBackoff : TimeSpan.FromTicks((long)ticks);
+    }
+
+    private TimeSpan Jitter() =>
+        Options.Jitter <= TimeSpan.Zero ? TimeSpan.Zero : TimeSpan.FromTicks((long)(_random.NextDouble() * Options.Jitter.Ticks));
+
+    private HostState State(string key)
+    {
+        if (!_hosts.TryGetValue(key, out var host))
+        {
+            host = new HostState();
+            _hosts[key] = host;
+        }
+
+        return host;
+    }
+
+    private sealed class HostState
+    {
+        public DateTimeOffset NextAllowed { get; set; } = DateTimeOffset.MinValue;
+
+        public int Failures { get; set; }
+    }
+}

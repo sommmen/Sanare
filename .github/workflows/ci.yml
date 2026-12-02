@@ -52,5 +52,8 @@ jobs:
       - name: Run unit tests
         run: dotnet test --solution Sanare.Tests.Unit.slnf --no-build --no-restore --configuration Release --report-gh
 
+      - name: Install Playwright Chromium
+        run: pwsh .a/bin/Sanare.Core.Tests.Integration/release/playwright.ps1 install --with-deps chromium
+
       - name: Run integration tests
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh

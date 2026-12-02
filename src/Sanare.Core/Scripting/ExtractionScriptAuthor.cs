@@ -162,6 +162,9 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
         - Only use Page and the imported text, JSON, regex, LINQ and collection APIs. Anything else (files, processes,
           network, reflection, Environment, Type, Console, dynamic, unsafe code, #r/#load) is rejected when the script
           is compiled.
+        - Page loads are rate limited per site. If a page or run_script reports 429 Too Many Requests, 403 Forbidden or
+          a 5xx error, do not reload at once: wait the seconds the page advises (otherwise 10) with the agent-browser
+          wait tool, then try again, at most three times. Such an error says nothing about whether your script works.
         """;
 }
 

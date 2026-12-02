@@ -20,6 +20,11 @@ public enum ScriptFailure
 
     /// <summary>Fields the script filled when it was written now come back empty, so part of it no longer matches.</summary>
     MissingFields,
+
+    /// <summary>
+    /// The page answered 429, 403 or a 5xx error, so the site is rate limiting or failing; the script may well still work.
+    /// </summary>
+    Throttled,
 }
 
 /// <summary>Thrown when an extraction script no longer produces data for its schema.</summary>
