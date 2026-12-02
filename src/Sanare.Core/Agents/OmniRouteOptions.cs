@@ -29,6 +29,14 @@ public sealed record OmniRouteOptions
     /// <summary>Gets the gateway credential, or <see langword="null"/> for an unauthenticated gateway.</summary>
     public string? ApiKey { get; init; }
 
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("BaseUrl = ").Append(BaseUrl)
+            .Append(", Model = ").Append(Model)
+            .Append(", ApiKey = ").Append(ApiKey is null ? "<none>" : "<redacted>");
+        return true;
+    }
+
     /// <summary>Reads the options from the process environment, falling back to the local gateway defaults.</summary>
     public static OmniRouteOptions FromEnvironment() => FromVariables(Environment.GetEnvironmentVariable);
 
