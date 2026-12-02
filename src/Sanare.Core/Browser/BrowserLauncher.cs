@@ -82,7 +82,7 @@ public static class BrowserLauncher
     public static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
         backend switch
         {
-            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false),
+            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false),
             BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
