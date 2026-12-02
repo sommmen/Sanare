@@ -24,7 +24,7 @@ public class BrowserAgentTests
     public async Task Agent_ReadsPageTitleThroughScrapling()
     {
         var ct = TestContext.Current.CancellationToken;
-        await BrowserTools.SkipUnlessInstalledAsync(ct);
+        await BrowserAvailability.SkipUnlessAvailableAsync(BrowserBackend.Scrapling, ct);
         await LocalOmniRoute.SkipUnlessReachableAsync(ct);
 
         await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
@@ -51,7 +51,7 @@ public class BrowserAgentTests
             "You browse the web with the agent-browser tools. Reply with the requested value only.",
             new Dictionary<string, McpServerConfig>
             {
-                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browser, $"sanare-test-{Guid.NewGuid():N}"),
+                [AgentBrowserMcp.ServerName] = await AgentBrowserMcp.CreateManagedServerConfigAsync(browser.Endpoint, $"sanare-test-{Guid.NewGuid():N}", ct),
             },
             ct);
 

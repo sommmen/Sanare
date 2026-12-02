@@ -24,20 +24,20 @@ public class BrowserProviderTests
         var session = $"sanare-test-{Guid.NewGuid():N}";
         string[] Args(params string[] command) => ["--session", session, "--cdp", browser.Endpoint.ToString(), .. command];
 
-        var open = await BrowserTools.RunAsync("agent-browser", Args("open", site.Url.ToString()), ct);
-        Assert.SkipWhen(open is null, "agent-browser is not on PATH.");
+        var agentBrowser = await BrowserAvailability.AgentBrowserOrSkipAsync(ct);
+        var open = await BrowserTools.RunAsync(agentBrowser, Args("open", site.Url.ToString()), ct);
         try
         {
-            Assert.True(open.Value.ExitCode == 0, open.Value.Output);
-            var read = await BrowserTools.RunAsync("agent-browser", Args("get", "title"), ct);
-            var probe = await BrowserTools.RunAsync("agent-browser", Args("eval", "'webdriver=' + navigator.webdriver"), ct);
+            Assert.True(open!.Value.ExitCode == 0, open.Value.Output);
+            var read = await BrowserTools.RunAsync(agentBrowser, Args("get", "title"), ct);
+            var probe = await BrowserTools.RunAsync(agentBrowser, Args("eval", "'webdriver=' + navigator.webdriver"), ct);
 
             Assert.Contains(title, read!.Value.Output, StringComparison.Ordinal);
             Assert.Contains("webdriver=false", probe!.Value.Output, StringComparison.Ordinal);
         }
         finally
         {
-            await BrowserTools.RunAsync("agent-browser", ["--session", session, "close"], CancellationToken.None);
+            await BrowserTools.RunAsync(agentBrowser, ["--session", session, "close"], CancellationToken.None);
         }
     }
 
@@ -190,8 +190,27 @@ public class BrowserProviderTests
 /// <summary>Which browser backends are installed and configured on this machine.</summary>
 internal static class BrowserAvailability
 {
-    private static readonly Lazy<Task<bool>> Scrapling = new(async () => await ScraplingBrowserSession.TryFindChromiumAsync() is not null);
-    private static readonly Lazy<Task<bool>> Camoufox = new(() => CamoufoxBrowserSession.IsInstalledAsync());
+    private static readonly Lazy<Task<bool>> Scrapling = new(() => Succeeds(ScraplingBrowserSession.FindChromiumAsync()));
+    private static readonly Lazy<Task<bool>> Camoufox = new(() => Succeeds(BrowserTooling.EnsureCamoufoxAsync()));
+    private static readonly Lazy<Task<string?>> AgentBrowser = new(async () =>
+    {
+        try
+        {
+            return await BrowserTooling.EnsureAgentBrowserAsync();
+        }
+        catch (InvalidOperationException)
+        {
+            return null;
+        }
+    });
+
+    /// <summary>Installs or updates the pinned agent-browser CLI, skipping the test when npm cannot.</summary>
+    public static async Task<string> AgentBrowserOrSkipAsync(CancellationToken ct)
+    {
+        var executable = await AgentBrowser.Value.WaitAsync(ct);
+        Assert.SkipWhen(executable is null, "agent-browser could not be installed (needs npm on PATH).");
+        return executable!;
+    }
 
     public static async Task<bool> IsAvailableAsync(BrowserBackend backend, CancellationToken ct) => backend switch
     {
@@ -230,8 +249,21 @@ internal static class BrowserAvailability
         Assert.SkipUnless(await IsAvailableAsync(backend, ct), backend switch
         {
             BrowserBackend.CloakBrowser => $"{BrowserLauncher.CloakBrowserLicenseVariable} is not set.",
-            BrowserBackend.Scrapling => "Scrapling's Chromium is not installed (pip install \"scrapling[fetchers]\" && scrapling install).",
-            BrowserBackend.Camoufox => "Camoufox is not installed (pip install \"camoufox[geoip]\" && python -m camoufox fetch).",
+            BrowserBackend.Scrapling => "Scrapling could not be installed (needs Python 3.10+ on PATH or in SANARE_PYTHON).",
+            BrowserBackend.Camoufox => "Camoufox could not be installed (needs Python 3.10+ on PATH or in SANARE_PYTHON).",
             _ => string.Create(CultureInfo.InvariantCulture, $"{ExternalBrowserSession.EndpointVariable} is not set."),
         });
+
+    private static async Task<bool> Succeeds(Task task)
+    {
+        try
+        {
+            await task;
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
 }

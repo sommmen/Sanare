@@ -7,16 +7,13 @@ repository's GitHub issues, not in this file.
 
 - .NET SDK 11.0 (pinned in [global.json](global.json), rolls forward to the
   latest feature band).
-- To run the sample and the live browser test: a running OmniRoute gateway,
-  the [agent-browser](https://agent-browser.dev) CLI on `PATH`
-  (`npm i -g agent-browser`), and at least one browser backend:
+- To run the sample and the live browser tests: a running OmniRoute gateway,
+  Node.js with `npm` on `PATH` (for [agent-browser](https://agent-browser.dev)),
+  and Python 3.10+ on `PATH` (for Scrapling and Camoufox). Sanare installs and
+  updates the browser tooling itself (see [Browser tooling](#browser-tooling));
+  nothing needs installing by hand. Optional extras:
   - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
-    <https://cloakbrowser.dev/free>, one browser at a time). It downloads its
-    Chromium build on first launch.
-  - [Scrapling](https://github.com/D4Vinci/Scrapling)'s Chromium:
-    `pip install "scrapling[fetchers]"` then `scrapling install`.
-  - [Camoufox](https://camoufox.com) (Firefox): `pip install "camoufox[geoip]"`
-    then `python -m camoufox fetch`.
+    <https://cloakbrowser.dev/free>, one browser at a time).
   - Any browser already serving CDP or WebDriver BiDi, such as
     [Lightpanda](https://lightpanda.io) in WSL
     (`lightpanda serve --port 9260`), set in `SANARE_BROWSER_ENDPOINT`.
@@ -65,8 +62,9 @@ through environment variables:
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
 | `SANARE_BROWSER` | `auto` | Backends the sample tries in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
 | `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
-| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python with Scrapling and/or Camoufox installed, used to locate their browsers. |
-| `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend, skipping the Python lookup. |
+| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments. |
+| `SANARE_TOOLS_DIR` | `%LOCALAPPDATA%\Sanare\tools` (`~/.local/share/Sanare/tools` off Windows) | Where Sanare installs the browser tooling. |
+| `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend instead of the managed one. |
 
 Browsing runs a browser with a remote-control endpoint and attaches the
 agent-browser CLI to it as an MCP server. Each backend implements
@@ -146,9 +144,32 @@ the gateway switched off, repair after a redesign) on a local page with random
 values. They skip when the gateway does not answer, as in
 CI. The CloakBrowser test also skips without `CLOAKBROWSER_LICENSE_KEY`, and
 the Scrapling and Camoufox tests (several browsers at once, agent-browser
-attaching, Scrapling's `RemoteSession`, and an agent run per backend) skip
-when that browser is not installed.
+attaching, Scrapling's `RemoteSession`, and an agent run per backend) install
+that tooling on first use and skip when it cannot be installed, for example
+without Python or npm.
 
+## Browser tooling
+
+The browsers must stay current to stay stealthy, so their versions are pinned
+in [src/Sanare.Core/Browser/Tooling](src/Sanare.Core/Browser/Tooling) and kept
+up to date by Renovate:
+
+| Tool | Manifest | Installed by Sanare as |
+| --- | --- | --- |
+| Scrapling + Patchright Chromium | `scrapling/requirements.txt` (pip) | A Python venv plus `patchright install chromium` |
+| Camoufox | `camoufox/requirements.txt` (pip) | A Python venv plus `camoufox fetch` |
+| agent-browser | `agent-browser/package.json` (npm) | `npm install` of its native binary |
+| CloakBrowser | `Directory.Packages.props` (NuGet) | The NuGet package, which downloads the latest browser build on launch |
+
+Renovate automerges every update to these without the usual seven-day
+release-age wait (see [renovate.json](renovate.json)); the required CI check
+still gates the merge. The manifests are embedded in `Sanare.Core`, and
+`BrowserTooling` installs each tool into `SANARE_TOOLS_DIR` the first time it
+is needed. It records a hash of the manifest it installed, so the first launch
+after an updated Sanare reinstalls that tool from scratch, removing the old
+browser build. Installs are serialized across processes with a lock file; a
+failed install is retried after ten minutes. The first launch of a fresh or
+updated tool therefore takes a few minutes while it downloads.
 ## Contributing
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for

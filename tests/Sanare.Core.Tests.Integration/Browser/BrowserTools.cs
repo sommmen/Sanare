@@ -1,34 +1,20 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using Sanare.Core.Browser;
 
 namespace Sanare.Core.Tests.Integration.Browser;
 
-/// <summary>Browser tooling on this machine: Scrapling's Chromium, Python and agent-browser.</summary>
+/// <summary>Runs the browser tooling's command-line programs.</summary>
 internal static class BrowserTools
 {
-    private static readonly Lazy<Task<string?>> Executable = new(() => ScraplingBrowserSession.TryFindChromiumAsync());
-
-    public static string Python => PythonRunner.Python;
-
-    /// <summary>Skips the calling test when Scrapling's Chromium is not installed, as in CI.</summary>
-    public static async Task SkipUnlessInstalledAsync(CancellationToken cancellationToken)
-    {
-        var executable = await Executable.Value.WaitAsync(cancellationToken);
-        Assert.SkipWhen(executable is null, "Scrapling's Chromium is not installed (pip install \"scrapling[fetchers]\" && scrapling install).");
-    }
-
     /// <summary>Runs a command to completion, or returns <see langword="null"/> when it cannot be started.</summary>
     public static async Task<(int ExitCode, string Output)?> RunAsync(string command, IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
-        // npm installs CLIs such as agent-browser as .cmd shims on Windows, which CreateProcess cannot start directly.
-        var isCmdShim = OperatingSystem.IsWindows() && command == "agent-browser";
-        var startInfo = isCmdShim
-            ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/d", "/c", command } }
-            : new ProcessStartInfo(command);
-        startInfo.UseShellExecute = false;
-        startInfo.RedirectStandardOutput = true;
-        startInfo.RedirectStandardError = true;
+        var startInfo = new ProcessStartInfo(command)
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
         foreach (var argument in arguments)
         {
             startInfo.ArgumentList.Add(argument);
@@ -49,12 +35,6 @@ internal static class BrowserTools
             {
                 process.Kill(entireProcessTree: true);
                 throw;
-            }
-
-            // cmd.exe reports a command it cannot find with exit code 9009.
-            if (isCmdShim && process.ExitCode == 9009)
-            {
-                return null;
             }
 
             return (process.ExitCode, (await output) + (await error));

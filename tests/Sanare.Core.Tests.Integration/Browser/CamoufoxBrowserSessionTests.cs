@@ -4,12 +4,8 @@ namespace Sanare.Core.Tests.Integration.Browser;
 
 public class CamoufoxBrowserSessionTests
 {
-    private static readonly Lazy<Task<bool>> Installed = new(() => CamoufoxBrowserSession.IsInstalledAsync());
-
-    internal static async Task SkipUnlessInstalledAsync(CancellationToken cancellationToken) =>
-        Assert.SkipUnless(
-            await Installed.Value.WaitAsync(cancellationToken),
-            "Camoufox is not installed (pip install \"camoufox[geoip]\" && python -m camoufox fetch).");
+    internal static Task SkipUnlessInstalledAsync(CancellationToken cancellationToken) =>
+        BrowserAvailability.SkipUnlessAvailableAsync(BrowserBackend.Camoufox, cancellationToken);
 
     [Fact]
     public async Task LaunchAsync_RunsSeveralBrowsersSideBySide()
