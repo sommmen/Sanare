@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="CloakBrowser" />
     <PackageReference Include="Microsoft.Agents.AI.GitHub.Copilot" />
   </ItemGroup>
 

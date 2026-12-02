@@ -35,4 +35,19 @@ public class CopilotAgentFactoryTests
         Assert.NotNull(config.AvailableTools);
         Assert.Empty(config.AvailableTools);
     }
+
+    [Fact]
+    public void CreateSessionConfig_WithMcpServers_RegistersThemBehindAPermissionGate()
+    {
+        var server = new McpStdioServerConfig { Command = "agent-browser", Args = ["mcp"] };
+
+        var config = CopilotAgentFactory.CreateSessionConfig(
+            new OmniRouteOptions(),
+            "Be brief.",
+            new Dictionary<string, McpServerConfig> { ["agent-browser"] = server });
+
+        Assert.Same(server, config.McpServers?["agent-browser"]);
+        Assert.Null(config.AvailableTools);
+        Assert.NotNull(config.OnPermissionRequest);
+    }
 }

@@ -6,15 +6,16 @@ Sanare is a schema-driven .NET scraping library, being rebuilt incrementally
 from simple features rather than from an up-front specification. Today it is a
 baseline on .NET 11: `Sanare.Core` creates Microsoft Agent Framework agents on
 the GitHub Copilot harness with completions routed through an OmniRoute
-gateway, a sample console app asks such an agent for `1 + 1`, and unit and
-integration test projects cover it. [docs/draft.md](docs/draft.md) holds
+gateway and lets them browse through CloakBrowser and agent-browser, a sample
+console app asks such an agent for a web page title, and unit and integration
+test projects cover it. [docs/draft.md](docs/draft.md) holds
 the original product idea for background only; do not treat it as a spec.
 Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Project structure
 
-- `src/Sanare.Core/` — the library; `Agents/` holds the Copilot harness and OmniRoute wiring.
-- `samples/Sanare.Sample/` — console app asking an agent for `1 + 1`.
+- `src/Sanare.Core/` — the library; `Agents/` holds the Copilot harness and OmniRoute wiring, `Browser/` the CloakBrowser and agent-browser integration.
+- `samples/Sanare.Sample/` — console app asking an agent to open a web page and report its title.
 - `tests/Sanare.Core.Tests.Unit/` — fast, isolated unit tests.
 - `tests/Sanare.Core.Tests.Integration/` — tests with real I/O and wiring.
 - `Sanare.slnx` — the solution; `Sanare.Tests.Unit.slnf` and

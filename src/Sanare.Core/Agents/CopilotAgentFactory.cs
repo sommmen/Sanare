@@ -26,16 +26,42 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
     }
 
     /// <summary>Creates an agent whose instructions are appended to the harness's own system message.</summary>
+    /// <param name="instructions">Instructions appended to the harness's system message.</param>
+    /// <param name="mcpServers">
+    /// MCP servers whose tools the agent may call, keyed by server name. The harness's built-in tools stay unavailable.
+    /// </param>
+    /// <param name="cancellationToken">Cancels starting the runtime.</param>
     /// <exception cref="CopilotRuntimeUnavailableException">The <c>copilot</c> runtime could not be started.</exception>
-    public async Task<AIAgent> CreateAsync(string instructions, CancellationToken cancellationToken = default)
+    public async Task<AIAgent> CreateAsync(
+        string instructions,
+        IReadOnlyDictionary<string, McpServerConfig>? mcpServers = null,
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
 
         var client = await ClientAsync(cancellationToken).ConfigureAwait(false);
-        return client.AsAIAgent(CreateSessionConfig(_options, instructions));
+        return client.AsAIAgent(CreateSessionConfig(_options, instructions, mcpServers));
     }
 
-    internal static SessionConfig CreateSessionConfig(OmniRouteOptions options, string instructions) => new()
+    internal static SessionConfig CreateSessionConfig(
+        OmniRouteOptions options,
+        string instructions,
+        IReadOnlyDictionary<string, McpServerConfig>? mcpServers = null)
+    {
+        var config = CreateBaseSessionConfig(options, instructions);
+        if (mcpServers is { Count: > 0 })
+        {
+            // AvailableTools would also filter out MCP tools, so the built-in tools are fenced off by the
+            // permission handler instead.
+            config.AvailableTools = null;
+            config.McpServers = mcpServers.ToDictionary();
+            config.OnPermissionRequest = new McpOnlyPermissionPolicy(mcpServers.Keys).HandleAsync;
+        }
+
+        return config;
+    }
+
+    private static SessionConfig CreateBaseSessionConfig(OmniRouteOptions options, string instructions) => new()
     {
         Model = options.Model,
         Provider = new ProviderConfig
