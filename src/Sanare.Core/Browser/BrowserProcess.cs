@@ -39,6 +39,11 @@ internal static class BrowserProcess
             TryDeleteDirectory(profileDir);
             throw new InvalidOperationException($"Could not start {executablePath}.", exception);
         }
+        catch
+        {
+            TryDeleteDirectory(profileDir);
+            throw;
+        }
 
         // Browsers are chatty on stdout and stderr; drain both pipes so they never block on a full buffer.
         process.OutputDataReceived += static (_, _) => { };
