@@ -166,10 +166,15 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         await BrowserProcess.StopAsync(_process, _userDataDir).ConfigureAwait(false);
     }
 
-    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) =>
+    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) => BuildArguments(userDataDir, headless, OperatingSystem.IsLinux());
+
+    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless, bool linux) =>
     [
         .. StealthArgs,
         .. headless ? new[] { "--headless" } : [],
+        // Ubuntu 23.10+ blocks the unprivileged user namespaces Chromium's sandbox needs, so it aborts; Playwright passes
+        // the same flag on Linux for this reason.
+        .. linux ? new[] { "--no-sandbox" } : [],
         // Port 0 lets Chromium pick a free port itself and report it in DevToolsActivePort, avoiding a bind race.
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",

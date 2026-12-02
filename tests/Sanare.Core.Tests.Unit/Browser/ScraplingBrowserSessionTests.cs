@@ -33,6 +33,12 @@ public class ScraplingBrowserSessionTests
         Assert.DoesNotContain("--enable-automation", args);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void BuildArguments_DisablesTheSandboxOnlyOnLinux(bool linux) =>
+        Assert.Equal(linux, ScraplingBrowserSession.BuildArguments("/tmp/profile", headless: true, linux).Contains("--no-sandbox"));
+
     [Fact]
     public void BuildArguments_OmitsHeadlessForAHeadedBrowser() =>
         Assert.DoesNotContain("--headless", ScraplingBrowserSession.BuildArguments("/tmp/profile", headless: false));
