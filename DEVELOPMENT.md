@@ -60,8 +60,11 @@ launched with a DevTools port, and the agent-browser CLI attached to it as an
 MCP server. `CopilotAgentFactory` registers that server and approves only its
 tool calls; the harness's built-in shell and file tools are rejected. The
 sample opens <https://example.com> through the agent and prints the page title.
-The browser integration test skips when `CLOAKBROWSER_LICENSE_KEY` or the
-gateway is missing.
+The integration tests talk to the OmniRoute gateway on this machine (the same
+`SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
+a sum, appended instructions, multi-turn memory within a session, and several
+agents sharing one runtime. They skip when the gateway does not answer, as in
+CI, and the browser test also skips without `CLOAKBROWSER_LICENSE_KEY`.
 
 ## Contributing
 

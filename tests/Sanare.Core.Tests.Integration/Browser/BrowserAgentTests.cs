@@ -9,8 +9,6 @@ namespace Sanare.Core.Tests.Integration.Browser;
 
 public class BrowserAgentTests
 {
-    private static readonly HttpClient GatewayProbe = new() { Timeout = TimeSpan.FromSeconds(3) };
-
     [Fact]
     public async Task Agent_ReadsPageTitleThroughCloakBrowser()
     {
@@ -18,13 +16,12 @@ public class BrowserAgentTests
         Assert.SkipWhen(
             string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLOAKBROWSER_LICENSE_KEY")),
             "CLOAKBROWSER_LICENSE_KEY is not set.");
-        var options = OmniRouteOptions.FromEnvironment();
-        Assert.SkipUnless(await IsReachableAsync(options.BaseUrl, ct), $"No model gateway at {options.BaseUrl}.");
+        await LocalOmniRoute.SkipUnlessReachableAsync(ct);
 
         var title = $"Sanare {Guid.NewGuid():N}";
         await using var site = TitlePageServer.Start(title);
         await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
-        await using var factory = new CopilotAgentFactory(options);
+        await using var factory = new CopilotAgentFactory(LocalOmniRoute.Options);
         var agent = await factory.CreateAsync(
             "You browse the web with the agent-browser tools. Reply with the requested value only.",
             new Dictionary<string, McpServerConfig>
@@ -36,20 +33,6 @@ public class BrowserAgentTests
         var response = await agent.RunAsync($"Open {site.Url} and tell me the page title.", cancellationToken: ct);
 
         Assert.Contains(title, response.Text, StringComparison.Ordinal);
-    }
-
-    private static async Task<bool> IsReachableAsync(Uri baseUrl, CancellationToken ct)
-    {
-        var models = new Uri(baseUrl.ToString().TrimEnd('/') + "/models");
-        try
-        {
-            using var response = await GatewayProbe.GetAsync(models, ct);
-            return response.IsSuccessStatusCode;
-        }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
-        {
-            return false;
-        }
     }
 
     private sealed class TitlePageServer : IAsyncDisposable
