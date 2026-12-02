@@ -16,7 +16,7 @@ public class BrowserAgentTests
             "CLOAKBROWSER_LICENSE_KEY is not set.");
         await LocalOmniRoute.SkipUnlessReachableAsync(ct);
 
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
         await AssertAgentReadsPageTitleAsync(browser, ct);
     }
 

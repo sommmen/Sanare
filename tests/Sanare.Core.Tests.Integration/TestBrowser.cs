@@ -1,3 +1,4 @@
+using CloakBrowser;
 using Sanare.Core.Browser;
 using Sanare.Core.Tests.Integration.Browser;
 
@@ -17,10 +18,26 @@ internal static class TestBrowser
         await BrowserTools.SkipUnlessInstalledAsync(cancellationToken);
     }
 
-    public static Task<IBrowserSession> LaunchAsync(CancellationToken cancellationToken) =>
-        BrowserLauncher.LaunchAsync(
-            HasCloakBrowser ? BrowserBackend.CloakBrowser : BrowserBackend.Scrapling,
-            cancellationToken: cancellationToken);
+    public static async Task<IBrowserSession> LaunchAsync(CancellationToken cancellationToken)
+    {
+        if (!HasCloakBrowser)
+        {
+            return await BrowserLauncher.LaunchAsync(BrowserBackend.Scrapling, cancellationToken: cancellationToken);
+        }
+
+        // The free CloakBrowser key has one seat, and a browser that just closed can hold it for a short while.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await CloakBrowserSession.LaunchAsync(cancellationToken: cancellationToken);
+            }
+            catch (CloakBrowserLicenseError) when (attempt < 6)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+            }
+        }
+    }
 
     private static bool HasCloakBrowser =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable));
