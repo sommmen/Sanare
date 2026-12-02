@@ -119,9 +119,14 @@ script, with no model tokens spent.
 
 The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
-script returns `null` for anything the page does not show. Scripts run
-in-process with full trust, so only run scripts this application wrote or a
-person reviewed.
+script returns `null` for anything the page does not show.
+
+Scripts run in-process. Because the agent writes them while reading untrusted
+pages, `PlaywrightScriptRunner.Compile` refuses any script that touches an API
+outside an allow-list (Playwright, text, JSON, regex, LINQ, collections and basic
+value types): no file, process, network, reflection or environment access, no
+`dynamic`, unsafe code, `#r` or `#load`. That is a compile-time check, not a
+sandbox, so still only run scripts this application wrote or a person reviewed.
 
 The sample takes an optional URL, `--schema <file.schema.json>` and
 `--runs <n>`. Without `--schema` it uses the `WebPageInfo` record. The first run

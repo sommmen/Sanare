@@ -14,7 +14,9 @@ namespace Sanare.Core.Scripting;
 /// that uses <see cref="ScriptGlobals"/> and returns the extracted data as a JSON string.
 /// </summary>
 /// <remarks>
-/// Scripts run in-process with full trust and no sandbox. Only run scripts this application authored or a person reviewed.
+/// Scripts run in-process. <see cref="Compile"/> refuses anything outside an allow-list of page, text, JSON and
+/// collection APIs (no file, process, network, reflection or environment access, no <c>#r</c>/<c>#load</c>), but this is
+/// not a sandbox, so still only run scripts this application wrote.
 /// A timeout abandons the wait but cannot stop a script that ignores its <see cref="CancellationToken"/>, such as a CPU
 /// loop or a blocking call; it keeps running on a pool thread until it returns, while its browser context is closed.
 /// </remarks>
@@ -41,11 +43,19 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
 
     private static readonly ConcurrentDictionary<string, Script<string>> Compiled = new(StringComparer.Ordinal);
 
-    /// <summary>Compiles <paramref name="script"/> and returns the compiler errors, empty when it compiles.</summary>
-    public static IReadOnlyList<string> Compile(string script) =>
-        [.. Prepare(script).Compile()
+    /// <summary>
+    /// Compiles <paramref name="script"/> and returns the compiler errors, or the APIs it may not use, empty when it is
+    /// ready to run.
+    /// </summary>
+    public static IReadOnlyList<string> Compile(string script)
+    {
+        var prepared = Prepare(script);
+        var errors = prepared.Compile()
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
-            .Select(diagnostic => diagnostic.ToString())];
+            .Select(diagnostic => diagnostic.ToString())
+            .ToList();
+        return errors.Count > 0 ? errors : ScriptGuard.Check(prepared.GetCompilation());
+    }
 
     /// <summary>Runs <paramref name="script"/> against <paramref name="url"/> and returns its output checked against <paramref name="schema"/>.</summary>
     /// <param name="script">The script source.</param>
@@ -180,13 +190,14 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
         }
 
         var compiled = CSharpScript.Create<string>(script, Options, typeof(ScriptGlobals));
-        if (compiled.Compile().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        if (compiled.Compile().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+            || ScriptGuard.Check(compiled.GetCompilation()).Count > 0)
         {
             return compiled;
         }
 
-        // Only working scripts are cached, and the cache is bounded so a long-running host that keeps re-authoring
-        // scripts does not hold every old compilation forever.
+        // Only working, permitted scripts are cached, and the cache is bounded so a long-running host that keeps
+        // re-authoring scripts does not hold every old compilation forever.
         if (Compiled.Count >= MaxCachedScripts)
         {
             Compiled.Clear();

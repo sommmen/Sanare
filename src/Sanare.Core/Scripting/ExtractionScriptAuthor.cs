@@ -159,9 +159,9 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
         - Prefer stable selectors: semantic tags, ids, labels and visible text patterns, not long CSS chains.
         - Parse numbers and booleans in the script (CultureInfo.InvariantCulture) so the JSON types match the schema.
         - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
-        - No file, process, network, reflection or environment access other than through Page. Scripts that use
-          System.IO, System.Diagnostics, System.Net, System.Reflection, System.Runtime, System.Security, System.Type,
-          Environment, Activator, AppDomain or #r/#load directives are rejected as compile errors.
+        - Only use Page and the imported text, JSON, regex, LINQ and collection APIs. Anything else (files, processes,
+          network, reflection, Environment, Type, Console, dynamic, unsafe code, #r/#load) is rejected when the script
+          is compiled.
         """;
 }
 
