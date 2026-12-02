@@ -209,7 +209,7 @@ internal static class BrowserAvailability
     {
         var executable = await AgentBrowser.Value.WaitAsync(ct);
         Assert.SkipWhen(executable is null, "agent-browser could not be installed (needs npm on PATH).");
-        return executable!;
+        return executable;
     }
 
     public static async Task<bool> IsAvailableAsync(BrowserBackend backend, CancellationToken ct) => backend switch
