@@ -20,7 +20,7 @@ public class BrowserProviderTests
         var ct = TestContext.Current.CancellationToken;
         await using var browser = await LaunchOrSkipAsync(backend, ct);
         var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = TitlePageServer.Start(title);
+        await using var site = StaticPageServer.StartWithTitle(title);
         var session = $"sanare-test-{Guid.NewGuid():N}";
         string[] Args(params string[] command) => ["--session", session, "--cdp", browser.Endpoint.ToString(), .. command];
 

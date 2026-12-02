@@ -45,7 +45,7 @@ public class BrowserAgentTests
     private static async Task AssertAgentReadsPageTitleAsync(IBrowserSession browser, CancellationToken ct)
     {
         var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = TitlePageServer.Start(title);
+        await using var site = StaticPageServer.StartWithTitle(title);
         await using var factory = new CopilotAgentFactory(LocalOmniRoute.Options);
         var agent = await factory.CreateAsync(
             "You browse the web with the agent-browser tools. Reply with the requested value only.",

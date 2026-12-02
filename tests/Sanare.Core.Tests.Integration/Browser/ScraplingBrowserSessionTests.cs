@@ -43,7 +43,7 @@ public class ScraplingBrowserSessionTests
         var ct = TestContext.Current.CancellationToken;
         await BrowserTools.SkipUnlessInstalledAsync(ct);
         var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = TitlePageServer.Start(title);
+        await using var site = StaticPageServer.StartWithTitle(title);
         await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
         var session = $"sanare-test-{Guid.NewGuid():N}";
 
@@ -77,7 +77,7 @@ public class ScraplingBrowserSessionTests
         var ct = TestContext.Current.CancellationToken;
         await BrowserTools.SkipUnlessInstalledAsync(ct);
         var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = TitlePageServer.Start(title);
+        await using var site = StaticPageServer.StartWithTitle(title);
         await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
         const string script = """
             import sys
