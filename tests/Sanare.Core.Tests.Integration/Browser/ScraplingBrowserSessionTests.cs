@@ -1,0 +1,87 @@
+using Sanare.Core.Browser;
+
+namespace Sanare.Core.Tests.Integration.Browser;
+
+public class ScraplingBrowserSessionTests
+{
+    [Fact]
+    public async Task LaunchAsync_RunsSeveralBrowsersSideBySide()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ScraplingChromium.SkipUnlessInstalledAsync(ct);
+
+        await using var first = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var second = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+
+        Assert.NotEqual(first.CdpPort, second.CdpPort);
+        using var http = new HttpClient();
+        foreach (var browser in new[] { first, second })
+        {
+            var version = await http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), ct);
+            Assert.Contains("webSocketDebuggerUrl", version, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task DisposeAsync_ClosesTheDevToolsEndpoint()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ScraplingChromium.SkipUnlessInstalledAsync(ct);
+
+        var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+        await browser.DisposeAsync();
+
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        await Assert.ThrowsAnyAsync<Exception>(() => http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), ct));
+    }
+
+    [Fact]
+    public async Task AgentBrowser_ConnectsToTheBrowserByPort()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ScraplingChromium.SkipUnlessInstalledAsync(ct);
+        var title = $"Sanare {Guid.NewGuid():N}";
+        await using var site = TitlePageServer.Start(title);
+        await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+        var session = $"sanare-test-{Guid.NewGuid():N}";
+
+        var connect = await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "connect", browser.CdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture)], ct);
+        Assert.SkipWhen(connect is null, "agent-browser is not on PATH.");
+        try
+        {
+            Assert.True(connect.Value.ExitCode == 0, connect.Value.Output);
+            var open = await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "open", site.Url.ToString()], ct);
+            Assert.True(open!.Value.ExitCode == 0, open.Value.Output);
+            var read = await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "get", "title"], ct);
+
+            Assert.Contains(title, read!.Value.Output, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "close"], CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task ScraplingRemoteSession_FetchesThroughTheBrowser()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ScraplingChromium.SkipUnlessInstalledAsync(ct);
+        var title = $"Sanare {Guid.NewGuid():N}";
+        await using var site = TitlePageServer.Start(title);
+        await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+        const string script = """
+            import sys
+            from scrapling.fetchers import RemoteSession
+            with RemoteSession(cdp_url=sys.argv[1]) as session:
+                page = session.fetch(sys.argv[2])
+                print(page.css("title::text").get())
+            """;
+
+        var result = await ScraplingChromium.RunAsync(ScraplingChromium.Python, ["-c", script, browser.CdpEndpoint.ToString(), site.Url.ToString()], ct);
+
+        Assert.NotNull(result);
+        Assert.True(result.Value.ExitCode == 0, result.Value.Output);
+        Assert.Contains(title, result.Value.Output, StringComparison.Ordinal);
+    }
+}

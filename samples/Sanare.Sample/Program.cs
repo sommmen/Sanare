@@ -4,8 +4,8 @@ using Sanare.Core.Browser;
 var options = OmniRouteOptions.FromEnvironment();
 Console.WriteLine($"Asking '{options.Model}' via {options.BaseUrl}");
 
-await using var browser = await CloakBrowserSession.LaunchAsync();
-Console.WriteLine($"CloakBrowser DevTools endpoint: {browser.CdpEndpoint}");
+await using var browser = await BrowserLauncher.LaunchAsync(BrowserLauncher.BackendFromEnvironment());
+Console.WriteLine($"{browser.GetType().Name} DevTools endpoint: {browser.CdpEndpoint}");
 
 await using var factory = new CopilotAgentFactory(options);
 var agent = await factory.CreateAsync(
