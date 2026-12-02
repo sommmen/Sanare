@@ -156,9 +156,9 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             page.SetDefaultTimeout((float)Math.Min(timeout.TotalMilliseconds, 15_000));
             page.Response += (_, response) =>
             {
-                if (response.Frame == page.MainFrame && response.Request.IsNavigationRequest && HostRateLimiter.IsThrottleStatus(response.Status))
+                if (response.Frame == page.MainFrame && response.Request.IsNavigationRequest)
                 {
-                    throttled = response;
+                    throttled = HostRateLimiter.IsThrottleStatus(response.Status) ? response : null;
                 }
             };
             var globals = new ScriptGlobals(page, url.ToString(), deadline.Token);

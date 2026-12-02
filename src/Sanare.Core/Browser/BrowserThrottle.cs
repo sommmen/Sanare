@@ -111,7 +111,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
         for (var attempt = 0; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var response = await page.GotoAsync(url.ToString(), options).ConfigureAwait(false);
+            var response = await page.GotoAsync(url.ToString(), options).WaitAsync(cancellationToken).ConfigureAwait(false);
             if (response is null || !HostRateLimiter.IsThrottleStatus(response.Status) || attempt >= Limiter.Options.MaxRetries)
             {
                 return response;
@@ -159,6 +159,24 @@ public sealed class BrowserThrottle : IAsyncDisposable
         $"<!doctype html><html><head><title>429 Rate limited</title></head><body><h1>429 Rate limited</h1>" +
         $"<p>Sanare paused requests to {System.Net.WebUtility.HtmlEncode(url.Host)} because the site asked it to slow down. " +
         $"Retry after {RetrySeconds(retryAfter)} seconds.</p></body></html>");
+
+    // Keyed by limiter so throttles sharing one limiter agree on which hosts are backing off.
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HostRateLimiter, System.Collections.Concurrent.ConcurrentDictionary<string, bool>> BackingOff = new();
+
+    private bool IsBackingOff(Uri url) => BackingOff.TryGetValue(Limiter, out var hosts) && hosts.ContainsKey(HostRateLimiter.HostKey(url));
+
+    private void SetBackingOff(Uri url, bool backingOff)
+    {
+        var hosts = BackingOff.GetOrCreateValue(Limiter);
+        if (backingOff)
+        {
+            hosts[HostRateLimiter.HostKey(url)] = true;
+        }
+        else
+        {
+            hosts.TryRemove(HostRateLimiter.HostKey(url), out _);
+        }
+    }
 
     private static int RetrySeconds(TimeSpan retryAfter) => (int)Math.Ceiling(retryAfter.TotalSeconds);
 
@@ -213,12 +231,16 @@ public sealed class BrowserThrottle : IAsyncDisposable
         if (paused.TryGetProperty("responseStatusCode", out var status))
         {
             var retryAfter = paused.TryGetProperty("responseHeaders", out var headers) ? Header(headers, "Retry-After") : null;
-            Limiter.RecordResponse(url, status.GetInt32(), retryAfter);
+            var backoff = Limiter.RecordResponse(url, status.GetInt32(), retryAfter);
+            SetBackingOff(url, backoff is not null);
             await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
             return;
         }
 
-        if (Limiter.TryReserve(url, Limiter.Options.MaxHold, out var wait))
+        // Only a host that answered with a throttle status is answered locally; an ordinary pacing queue just waits its turn.
+        var reserved = Limiter.TryReserve(url, Limiter.Options.MaxHold, out var wait)
+            || (!IsBackingOff(url) && Limiter.TryReserve(url, TimeSpan.MaxValue, out wait));
+        if (reserved)
         {
             try
             {
