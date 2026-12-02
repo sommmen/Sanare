@@ -63,16 +63,8 @@ public partial class BrowserToolingTests
     [Fact]
     public void ToolsDirectory_HonoursTheOverride()
     {
-        var previous = Environment.GetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable);
-        Environment.SetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable, "/opt/sanare-tools");
-        try
-        {
-            Assert.Equal("/opt/sanare-tools", BrowserTooling.ToolsDirectory);
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable, previous);
-        }
+        Assert.Equal("/opt/sanare-tools", BrowserTooling.ResolveToolsDirectory("/opt/sanare-tools"));
+        Assert.EndsWith(Path.Combine("Sanare", "tools"), BrowserTooling.ResolveToolsDirectory(null));
     }
 
     [GeneratedRegex(@"^[a-z0-9_.-]+(\[[a-z0-9_,-]+\])?==\d+(\.\d+)*$")]

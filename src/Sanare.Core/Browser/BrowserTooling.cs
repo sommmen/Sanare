@@ -31,7 +31,9 @@ public static class BrowserTooling
     private static readonly ConcurrentDictionary<string, (DateTimeOffset At, Exception Error)> Failures = new();
 
     /// <summary>Gets the directory managed tools are installed under.</summary>
-    public static string ToolsDirectory => Environment.GetEnvironmentVariable(ToolsDirectoryVariable) is { Length: > 0 } custom
+    public static string ToolsDirectory => ResolveToolsDirectory(Environment.GetEnvironmentVariable(ToolsDirectoryVariable));
+
+    internal static string ResolveToolsDirectory(string? custom) => custom is { Length: > 0 }
         ? custom
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Sanare", "tools");
 
@@ -145,7 +147,7 @@ public static class BrowserTooling
                 return new CommandResult(-1, await TextOf(output).ConfigureAwait(false), $"Timed out after {timeout}.");
             }
 
-            return new CommandResult(process.ExitCode, await output.ConfigureAwait(false), await error.ConfigureAwait(false));
+            return new CommandResult(process.ExitCode, await TextOf(output).ConfigureAwait(false), await TextOf(error).ConfigureAwait(false));
         }
     }
 
@@ -168,7 +170,7 @@ public static class BrowserTooling
         {
             return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             Installs.TryRemove(new(tool, lazy));
             Failures[tool] = (DateTimeOffset.UtcNow, exception);
@@ -200,7 +202,15 @@ public static class BrowserTooling
 
         if (Directory.Exists(toolDir))
         {
-            Directory.Delete(toolDir, recursive: true);
+            try
+            {
+                File.Delete(stampFile);
+                Directory.Delete(toolDir, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                throw new InvalidOperationException($"Could not replace the outdated {tool} install at {toolDir}; it may be in use. Close anything using it and retry.", exception);
+            }
         }
 
         Directory.CreateDirectory(toolDir);
@@ -285,18 +295,19 @@ public static class BrowserTooling
         {
             try
             {
-                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.None);
             }
-            catch (IOException)
-            {
-                await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
-            }
-            catch (UnauthorizedAccessException)
+            catch (IOException exception) when (IsLockContention(exception))
             {
                 await Task.Delay(TimeSpan.FromMilliseconds(500), cancellationToken).ConfigureAwait(false);
             }
         }
     }
+
+    // Windows reports a held lock as ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33); Unix has no stable code.
+    private static bool IsLockContention(IOException exception) =>
+        exception is not (FileNotFoundException or DirectoryNotFoundException or PathTooLongException or DriveNotFoundException)
+        && (!OperatingSystem.IsWindows() || (exception.HResult & 0xFFFF) is 32 or 33);
 
     private static string Tail(string text)
     {
