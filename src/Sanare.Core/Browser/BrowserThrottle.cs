@@ -27,6 +27,8 @@ public sealed class BrowserThrottle : IAsyncDisposable
 {
     private readonly ICDPSession _cdp;
     private readonly CancellationTokenSource _stop = new();
+    private IPlaywright? _ownedPlaywright;
+    private IBrowser? _ownedBrowser;
 
     private BrowserThrottle(ICDPSession cdp, HostRateLimiter limiter)
     {
@@ -38,7 +40,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
     public HostRateLimiter Limiter { get; }
 
     /// <summary>Starts throttling navigations in <paramref name="browser"/>.</summary>
-    /// <param name="browser">A Chromium browser.</param>
+    /// <param name="browser">A Chromium browser; it stays connected and owned by the caller.</param>
     /// <param name="limiter">The limiter to apply; share one instance between browsers that visit the same sites.</param>
     public static async Task<BrowserThrottle> AttachAsync(IBrowser browser, HostRateLimiter limiter)
     {
@@ -57,6 +59,43 @@ public sealed class BrowserThrottle : IAsyncDisposable
             },
         }).ConfigureAwait(false);
         return throttle;
+    }
+
+    /// <summary>
+    /// Starts throttling navigations in the browser at <paramref name="session"/>'s endpoint, over a CDP connection the
+    /// throttle owns and closes on dispose. The browser itself keeps running.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The session does not speak CDP.</exception>
+    public static async Task<BrowserThrottle> AttachAsync(IBrowserSession session, HostRateLimiter limiter, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(limiter);
+        if (session.Protocol != BrowserProtocol.Cdp)
+        {
+            throw new NotSupportedException($"Throttling needs a CDP browser; {session.GetType().Name} speaks {session.Protocol}.");
+        }
+
+        var playwright = await Playwright.CreateAsync().ConfigureAwait(false);
+        IBrowser? browser = null;
+        try
+        {
+            browser = await playwright.Chromium.ConnectOverCDPAsync(session.Endpoint.ToString())
+                .WaitAsync(cancellationToken).ConfigureAwait(false);
+            var throttle = await AttachAsync(browser, limiter).ConfigureAwait(false);
+            throttle._ownedPlaywright = playwright;
+            throttle._ownedBrowser = browser;
+            return throttle;
+        }
+        catch
+        {
+            if (browser is not null)
+            {
+                await browser.DisposeAsync().ConfigureAwait(false);
+            }
+
+            playwright.Dispose();
+            throw;
+        }
     }
 
     /// <summary>
@@ -100,6 +139,20 @@ public sealed class BrowserThrottle : IAsyncDisposable
         catch (PlaywrightException)
         {
         }
+
+        if (_ownedBrowser is not null)
+        {
+            // Disconnecting from a CDP browser leaves the browser itself running; its session owns that.
+            try
+            {
+                await _ownedBrowser.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (PlaywrightException)
+            {
+            }
+        }
+
+        _ownedPlaywright?.Dispose();
     }
 
     internal static byte[] RateLimitedPage(Uri url, TimeSpan retryAfter) => Encoding.UTF8.GetBytes(
@@ -137,7 +190,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
 
         var requestId = paused.GetProperty("requestId").GetString()!;
         try
-        {s
+        {
             await HandleAsync(requestId, paused).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)

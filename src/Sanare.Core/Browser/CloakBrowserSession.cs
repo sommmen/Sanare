@@ -1,7 +1,4 @@
-using System.Net;
-using System.Net.Sockets;
 using CloakBrowser;
-using Microsoft.Playwright;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
@@ -12,10 +9,10 @@ namespace Sanare.Core.Browser;
 /// </summary>
 /// <remarks>
 /// CloakBrowser reads its license key from <c>CLOAKBROWSER_LICENSE_KEY</c> and downloads its Chromium build on first
-/// launch. The free tier allows one session at a time, so dispose the session promptly to free it. Every page
-/// navigation is paced per host by a <see cref="BrowserThrottle"/>, whichever client drives the browser.
+/// launch. The free tier allows one session at a time, so dispose the session promptly to free it; use
+/// <see cref="BrowserLauncher"/> to fall back to other browsers when it is unavailable.
 /// </remarks>
-public sealed class CloakBrowserSession : IAsyncDisposable
+public sealed class CloakBrowserSession : IBrowserSession
 {
     private readonly CloakBrowserHandle _browser;
 
@@ -25,17 +22,17 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         CdpPort = cdpPort;
     }
 
-    /// <summary>Gets the Playwright browser, for scripted navigation alongside agents.</summary>
-    public IBrowser Browser => _browser.Browser;
-
     /// <summary>Gets the throttle pacing every navigation in this browser, from Playwright and agent-browser alike.</summary>
     public BrowserThrottle? Throttle { get; private set; }
 
     /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
     public int CdpPort { get; }
 
-    /// <summary>Gets the DevTools HTTP endpoint, for example <c>http://127.0.0.1:9222</c>.</summary>
-    public Uri CdpEndpoint => new($"http://127.0.0.1:{CdpPort}");
+    /// <inheritdoc />
+    public BrowserProtocol Protocol => BrowserProtocol.Cdp;
+
+    /// <inheritdoc />
+    public Uri Endpoint => DevTools.Endpoint(CdpPort);
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
     /// <param name="headless">Whether to run without a window.</param>
@@ -50,7 +47,7 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         HostRateLimiter? rateLimiter = null,
         CancellationToken cancellationToken = default)
     {
-        var port = FreeLoopbackPort();
+        var port = DevTools.FreeLoopbackPort();
         var browser = await CloakLauncher.LaunchAsync(new LaunchOptions
         {
             Headless = headless,
@@ -61,7 +58,13 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         try
         {
             // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
-            await session.WaitForDevToolsAsync(cancellationToken).ConfigureAwait(false);
+            var expected = browser.Browser.Version;
+            await DevTools.WaitForEndpointAsync(
+                session.Endpoint,
+                version => version.Contains(expected, StringComparison.Ordinal),
+                "CloakBrowser",
+                TimeSpan.FromSeconds(10),
+                cancellationToken).ConfigureAwait(false);
             session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter()).ConfigureAwait(false);
             return session;
         }
@@ -81,38 +84,5 @@ public sealed class CloakBrowserSession : IAsyncDisposable
         }
 
         await _browser.DisposeAsync().ConfigureAwait(false);
-    }
-
-    private async Task WaitForDevToolsAsync(CancellationToken cancellationToken)
-    {
-        var expected = _browser.Browser.Version;
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
-
-        while (DateTimeOffset.UtcNow < deadline)
-        {
-            try
-            {
-                var version = await http.GetStringAsync(new Uri(CdpEndpoint, "json/version"), cancellationToken).ConfigureAwait(false);
-                if (version.Contains(expected, StringComparison.Ordinal))
-                {
-                    return;
-                }
-            }
-            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
-            {
-            }
-
-            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
-        }
-
-        throw new InvalidOperationException($"CloakBrowser's DevTools endpoint did not answer at {CdpEndpoint}.");
-    }
-
-    private static int FreeLoopbackPort()
-    {
-        using var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 }

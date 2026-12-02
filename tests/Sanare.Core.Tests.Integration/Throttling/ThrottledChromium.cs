@@ -8,8 +8,8 @@ using Sanare.Core.Throttling;
 namespace Sanare.Core.Tests.Integration.Throttling;
 
 /// <summary>
-/// Playwright's Chromium with a DevTools port and a <see cref="BrowserThrottle"/> attached: the same wiring as
-/// <see cref="CloakBrowserSession"/>, without needing a CloakBrowser license.
+/// Playwright's Chromium with a DevTools port and a <see cref="BrowserThrottle"/> attached over its endpoint: the same
+/// wiring as <see cref="ScraplingBrowserSession"/>, without needing Scrapling or a CloakBrowser license.
 /// </summary>
 internal sealed class ThrottledChromium : IAsyncDisposable
 {
@@ -29,6 +29,8 @@ internal sealed class ThrottledChromium : IAsyncDisposable
 
     public Uri CdpEndpoint { get; }
 
+    public IBrowserSession Session => new ExternalBrowserSession(CdpEndpoint);
+
     public static async Task<ThrottledChromium> LaunchAsync(RateLimitOptions options)
     {
         var port = FreeLoopbackPort();
@@ -36,8 +38,9 @@ internal sealed class ThrottledChromium : IAsyncDisposable
         try
         {
             var browser = await playwright.Chromium.LaunchAsync(new() { Headless = true, Args = [$"--remote-debugging-port={port}"] });
-            var throttle = await BrowserThrottle.AttachAsync(browser, new HostRateLimiter(options));
-            return new ThrottledChromium(playwright, browser, throttle, new Uri($"http://127.0.0.1:{port}"));
+            var endpoint = new Uri($"http://127.0.0.1:{port}");
+            var throttle = await BrowserThrottle.AttachAsync(new ExternalBrowserSession(endpoint), new HostRateLimiter(options));
+            return new ThrottledChromium(playwright, browser, throttle, endpoint);
         }
         catch
         {

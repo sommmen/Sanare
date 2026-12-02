@@ -9,10 +9,19 @@ repository's GitHub issues, not in this file.
   latest feature band).
 - To run the sample and the live browser test: a running OmniRoute gateway,
   the [agent-browser](https://agent-browser.dev) CLI on `PATH`
-  (`npm i -g agent-browser`), and a CloakBrowser license key in
-  `CLOAKBROWSER_LICENSE_KEY` (free key at <https://cloakbrowser.dev/free>). The
-  sample's build downloads the GitHub Copilot CLI, and CloakBrowser downloads
-  its Chromium build on first launch.
+  (`npm i -g agent-browser`), and at least one browser backend:
+  - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
+    <https://cloakbrowser.dev/free>, one browser at a time). It downloads its
+    Chromium build on first launch.
+  - [Scrapling](https://github.com/D4Vinci/Scrapling)'s Chromium:
+    `pip install "scrapling[fetchers]"` then `scrapling install`.
+  - [Camoufox](https://camoufox.com) (Firefox): `pip install "camoufox[geoip]"`
+    then `python -m camoufox fetch`.
+  - Any browser already serving CDP or WebDriver BiDi, such as
+    [Lightpanda](https://lightpanda.io) in WSL
+    (`lightpanda serve --port 9260`), set in `SANARE_BROWSER_ENDPOINT`.
+
+  The sample's build downloads the GitHub Copilot CLI.
 
 ## Setup
 
@@ -54,19 +63,82 @@ through environment variables:
 | `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
 | `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
+| `SANARE_BROWSER` | `auto` | Backends the sample tries in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
+| `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
+| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python with Scrapling and/or Camoufox installed, used to locate their browsers. |
+| `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend, skipping the Python lookup. |
 
-Browsing uses [CloakBrowser](https://cloakbrowser.dev) (stealth Chromium)
-launched with a DevTools port, and the agent-browser CLI attached to it as an
-MCP server. `CopilotAgentFactory` registers that server and approves only its
+Browsing runs a browser with a remote-control endpoint and attaches the
+agent-browser CLI to it as an MCP server. Each backend implements
+`IBrowserSession`, which exposes the endpoint and its `Protocol` (CDP or
+WebDriver BiDi):
+
+| Backend | Engine | Protocol | Limits |
+| --- | --- | --- | --- |
+| `CloakBrowserSession` | [CloakBrowser](https://cloakbrowser.dev) stealth Chromium | CDP | License key; free tier one session at a time |
+| `ScraplingBrowserSession` | Scrapling's Patchright Chromium with its stealth flags | CDP | None |
+| `CamoufoxBrowserSession` | Camoufox stealth Firefox, fresh fingerprint per launch | WebDriver BiDi | None |
+| `ExternalBrowserSession` | Whatever runs at `SANARE_BROWSER_ENDPOINT`, for example Lightpanda (fast, not stealthy) | CDP or BiDi | Not started or stopped by Sanare |
+
+`BrowserLauncher.LaunchAsync` tries backends in order and returns the first
+that starts. The default order is CloakBrowser, then Scrapling, then Camoufox:
+it skips CloakBrowser without a license key and moves on when a backend is
+missing or fails to start, for example because the free CloakBrowser session
+is taken. Pass your own order, or set `SANARE_BROWSER`, to mix and match
+backends; `LaunchAsync(BrowserBackend)` launches exactly one. Scrapling and
+Camoufox use throwaway profiles, so any number can run side by side.
+CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
+`RemoteSession(cdp_url=session.Endpoint)` and `agent-browser connect <port>`.
+Camoufox's endpoint is a `ws://...session?devtools=<port>` URL for
+agent-browser's `--cdp`; Playwright drives Camoufox only through its own Python
+package. `CopilotAgentFactory` registers that server and approves only its
 tool calls; the harness's built-in shell and file tools are rejected.
 
-`WebPageExtractor` fills a schema type from a page: the agent opens it with
-agent-browser and submits the result through a host tool whose parameters are
-the schema's JSON Schema, so the result arrives typed and is deserialized
-against the same contract. Schema properties are always nullable, and the agent
-leaves a field `null` when the page does not show it. The sample extracts its
-`WebPageInfo` schema (strings, numbers, booleans) from <https://example.com>,
-or from a URL passed as the first argument, and prints the filled object.
+### Scripted extraction
+
+An agent writes a scraper once; after that, data is gathered by running the
+script, with no model tokens spent.
+
+1. `ScriptedExtractor.ExtractAsync(url, schema)` looks for a stored script for
+   that page and schema in `.sanare/scripts/` (git-ignored; a readable `.csx`
+   plus a `.json` describing it).
+2. If there is none, `ExtractionScriptAuthor` has the agent inspect the page with
+   agent-browser and write a C# Playwright script. The agent tries drafts with
+   the `run_script` tool and hands over the result with `submit_script`, which
+   runs it once more and accepts it only if its output matches the schema.
+3. `PlaywrightScriptRunner` attaches Playwright to the browser session over CDP
+   and runs the script there (Roslyn scripting, globals `Page`, `Url`,
+   `CancellationToken`), then checks its JSON output against the schema. Scripts
+   need a CDP backend (CloakBrowser, Scrapling or a Chromium-based external
+   browser); Camoufox speaks WebDriver BiDi and is refused.
+4. A script counts as broken when it fails to compile, throws, times out,
+   returns output that does not match the schema, returns nothing at all, or
+   leaves empty a field it filled when it was written. A broken script is
+   rewritten by the agent once (`ExtractionSource.Repaired`); set
+   `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead.
+
+The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
+document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
+script returns `null` for anything the page does not show.
+
+Scripts run in-process. Because the agent writes them while reading untrusted
+pages, `PlaywrightScriptRunner.Compile` refuses any script that touches an API
+outside an allow-list (Playwright, text, JSON, regex, LINQ, collections and basic
+value types): no file, process, network, reflection or environment access, no
+`dynamic`, unsafe code, `#r` or `#load`. That is a compile-time check, not a
+sandbox, so still only run scripts this application wrote or a person reviewed.
+
+The sample takes an optional URL, `--schema <file.schema.json>` and
+`--runs <n>`. Without `--schema` it uses the `WebPageInfo` record. The first run
+writes the script; later runs, including in new processes, only run it:
+
+```powershell
+dotnet run --project samples/Sanare.Sample
+dotnet run --project samples/Sanare.Sample -- https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
+```
+
+Delete a file in `.sanare/scripts/` to make the agent write that script again.
+
 ## Rate limiting
 
 Every page navigation is paced per host so Sanare does not hammer a site or get
@@ -78,13 +150,17 @@ response pauses the host with exponential backoff (5 s, 10 s, 20 s, ... up to
 for it. Any other response resets the backoff. Tune it with
 `RateLimitOptions`.
 
-The browser has two drivers that work differently: Playwright code in this
-process, and the agent's agent-browser MCP server, a separate process attached
-over CDP whose requests Sanare never sees directly. Both are covered by one
-mechanism, `BrowserThrottle`, which `CloakBrowserSession` attaches on launch:
-it enables CDP request interception (`Fetch.enable`) on the browser target,
-so every document request from any client, any tab, is paused inside Chromium
-before it leaves.
+The browser has two drivers that work differently: Playwright scripts
+(`PlaywrightScriptRunner`, attached over CDP from this process), and the
+agent's agent-browser MCP server, a separate process whose requests Sanare
+never sees directly. Both are covered by one mechanism, `BrowserThrottle`,
+which `CloakBrowserSession` and `ScraplingBrowserSession` attach on launch
+(`LaunchAsync` takes an optional shared `HostRateLimiter`): it enables CDP
+request interception (`Fetch.enable`) on the browser target, so every document
+request from any client, any tab, is paused inside Chromium before it leaves.
+For an `ExternalBrowserSession` with a CDP endpoint, attach one yourself with
+`BrowserThrottle.AttachAsync(session, limiter)`. Camoufox speaks WebDriver
+BiDi, which has no equivalent interception, so it is not throttled.
 
 - A request is held until its host's next turn, then released.
 - When the host is backing off for longer than `MaxHold` (20 s), the request is
@@ -93,9 +169,12 @@ before it leaves.
 - Every document response is reported to the limiter, so a 429 seen by the
   agent also pauses Playwright, and the other way round.
 
-Retrying is surface-specific. Playwright code calls
+Retrying is surface-specific. Hand-written Playwright code can call
 `BrowserThrottle.GotoAsync(page, url)`, which waits out the backoff and retries
-429/403/5xx up to `MaxRetries` (4) times. The agent is instructed to wait the
+429/403/5xx up to `MaxRetries` (4) times. `PlaywrightScriptRunner` reports a
+script whose page answered 429/403/5xx as `ScriptFailure.Throttled`, which
+`ScriptedExtractor` throws rather than treating as a changed page, so a rate
+limit never makes the agent rewrite a working script. The agent is instructed to wait the
 advised time with agent-browser's `wait` tool before reopening a failed page,
 at most three times; the throttle enforces the pause whether or not it
 complies. Subresources (scripts, images, XHR) are not paced, and Playwright's
@@ -114,9 +193,13 @@ the agent-browser tests skip when the CLI is not on `PATH`.
 The integration tests talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
 a sum, appended instructions, multi-turn memory within a session, several
-agents sharing one runtime, and schema extraction from a local page with random
+agents sharing one runtime, and scripted extraction (write once, run the script with
+the gateway switched off, repair after a redesign) on a local page with random
 values. They skip when the gateway does not answer, as in
-CI, and the browser test also skips without `CLOAKBROWSER_LICENSE_KEY`.
+CI. The CloakBrowser test also skips without `CLOAKBROWSER_LICENSE_KEY`, and
+the Scrapling and Camoufox tests (several browsers at once, agent-browser
+attaching, Scrapling's `RemoteSession`, and an agent run per backend) skip
+when that browser is not installed.
 
 ## Contributing
 

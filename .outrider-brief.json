@@ -1,0 +1,32 @@
+{
+  "why": "Sanare paces every page load per site and backs off when a site pushes back, so that scraping does not hammer sites or get the scraper banned. This covers both ways the browser is driven: the agent's agent-browser tool and Sanare's Playwright scripts.",
+  "acceptanceCriteria": [
+    "Consecutive page loads to one host are spaced by a minimum delay plus random jitter; different hosts do not wait on each other.",
+    "A 429, 403 or 5xx response pauses the host with exponential backoff, honouring a longer Retry-After up to a cap.",
+    "The limit applies to navigations from the agent (agent-browser, a separate process over CDP) and from Playwright in-process alike, with shared per-host state.",
+    "While a host backs off for longer than the hold limit, the browser gets a local 429 page and the site is not contacted.",
+    "A Playwright extraction script whose page returned 429/403/5xx is reported as ScriptFailure.Throttled, so the agent does not rewrite a working script.",
+    "The behaviour is proven by automated tests on both surfaces."
+  ],
+  "manualChecks": [
+    {
+      "check": "Prototyped browser-level CDP Fetch interception on real Chromium, navigating once with Playwright and once with the agent-browser CLI attached over CDP.",
+      "result": "Pass: both navigations were paused at the request stage and their response statuses were observed."
+    },
+    {
+      "check": "Disabled the throttle's interception and re-ran the throttle integration tests.",
+      "result": "Pass: 7 of the 9 tests at the time failed, so the tests detect a missing throttle."
+    },
+    {
+      "check": "Ran the full solution test suite locally after merging origin/main.",
+      "result": "Pass: 160 tests, 139 passed, 21 skipped (browsers or licenses not installed on this machine), 0 failed."
+    }
+  ],
+  "outOfScope": [
+    "Subresources (scripts, images, XHR) are not paced; only document navigations are.",
+    "Camoufox (WebDriver BiDi) is not throttled, because BiDi has no equivalent of CDP request interception.",
+    "ExternalBrowserSession does not attach a throttle automatically; callers attach one with BrowserThrottle.AttachAsync.",
+    "CloakBrowser and Scrapling wiring was not exercised live here (no license key or Scrapling install); tests use Playwright's Chromium with the same attach path."
+  ],
+  "notes": "BrowserThrottle enables CDP Fetch interception for Document requests on the browser target. HostRateLimiter is unit tested with a fake clock. CI now installs Playwright's Chromium for the throttle integration tests; the agent-browser tests skip where the CLI is absent."
+}

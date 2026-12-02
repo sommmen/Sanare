@@ -1,11 +1,14 @@
 using System.Diagnostics;
+using System.Text.Json;
+using Sanare.Core.Extraction;
+using Sanare.Core.Scripting;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Throttling;
 
 /// <summary>
-/// Proves the throttle on both browsing surfaces: Playwright code in this process, and agent-browser (the agent's
-/// browser tool) attached over CDP from another process. The site is a loopback server that records every request.
+/// Proves the throttle on both browsing surfaces: Playwright in this process (hand-written code and the extraction script
+/// runner), and agent-browser (the agent's browser tool) attached over CDP from another process. The site is a loopback server that records every request.
 /// </summary>
 [Collection(ChromiumCollection.Name)]
 public class BrowserThrottleTests
@@ -22,6 +25,15 @@ public class BrowserThrottleTests
         MaxRetries = 3,
         MaxHold = TimeSpan.FromSeconds(10),
     };
+
+    private const string TitleScript = """
+        await Page.GotoAsync(Url);
+        return JsonSerializer.Serialize(new Dictionary<string, object?> { ["title"] = await Page.TitleAsync() });
+        """;
+
+    private static readonly JsonElement TitleSchema = SchemaJson.Parse("""
+        { "type": "object", "properties": { "title": { "type": ["string", "null"] } } }
+        """);
 
     [Fact]
     public async Task Playwright_ConsecutivePagesOnOneHostArePaced()
@@ -98,6 +110,42 @@ public class BrowserThrottleTests
 
         Assert.Equal(200, response!.Status);
         Assert.InRange(site.Gaps().Single(), TimeSpan.FromSeconds(3) - Tolerance, TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public async Task ScriptRunner_ConsecutiveRunsOnOneHostArePaced()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = ScriptedSite.Start();
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast);
+        await using var runner = new PlaywrightScriptRunner(chromium.Session);
+
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            await runner.RunAsync(TitleScript, site.Page(name), TitleSchema, cancellationToken: ct);
+        }
+
+        Assert.Equal(["/a", "/b", "/c"], site.Hits.Select(hit => hit.Path));
+        Assert.All(site.Gaps(), gap => Assert.InRange(gap, Fast.MinDelay - Tolerance, TimeSpan.MaxValue));
+    }
+
+    [Fact]
+    public async Task ScriptRunner_ReportsAThrottledPageAsThrottledNotAsABrokenScript()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = ScriptedSite.Start();
+        site.Then(429, retryAfter: "2");
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast);
+        await using var runner = new PlaywrightScriptRunner(chromium.Session);
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
+            () => runner.RunAsync(TitleScript, site.Page("item"), TitleSchema, cancellationToken: ct));
+        var data = await runner.RunAsync(TitleScript, site.Page("item"), TitleSchema, cancellationToken: ct);
+
+        Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+        Assert.Contains("429", broken.Message, StringComparison.Ordinal);
+        Assert.Equal("200 /item", data.GetProperty("title").GetString());
+        Assert.InRange(site.Gaps().Single(), TimeSpan.FromSeconds(2) - Tolerance, TimeSpan.MaxValue);
     }
 
     [Fact]

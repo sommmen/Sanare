@@ -10,6 +10,7 @@
   <ItemGroup>
     <PackageReference Include="CloakBrowser" />
     <PackageReference Include="Microsoft.Agents.AI.GitHub.Copilot" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" />
   </ItemGroup>
 
   <ItemGroup>
