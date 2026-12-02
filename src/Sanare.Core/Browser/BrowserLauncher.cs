@@ -1,81 +1,131 @@
 namespace Sanare.Core.Browser;
 
-/// <summary>The browser that backs an <see cref="IBrowserSession"/>.</summary>
+/// <summary>A browser that can back an <see cref="IBrowserSession"/>.</summary>
 public enum BrowserBackend
 {
-    /// <summary>CloakBrowser when a license key is set and it launches, otherwise Scrapling's Chromium.</summary>
-    Auto,
-
-    /// <summary>CloakBrowser only; see <see cref="CloakBrowserSession"/>.</summary>
+    /// <summary>CloakBrowser (stealth Chromium); needs <c>CLOAKBROWSER_LICENSE_KEY</c>. See <see cref="CloakBrowserSession"/>.</summary>
     CloakBrowser,
 
-    /// <summary>Scrapling's Chromium only; see <see cref="ScraplingBrowserSession"/>.</summary>
+    /// <summary>Scrapling's Patchright Chromium. See <see cref="ScraplingBrowserSession"/>.</summary>
     Scrapling,
+
+    /// <summary>Camoufox (stealth Firefox). See <see cref="CamoufoxBrowserSession"/>.</summary>
+    Camoufox,
+
+    /// <summary>An already running browser at <c>SANARE_BROWSER_ENDPOINT</c>. See <see cref="ExternalBrowserSession"/>.</summary>
+    External,
 }
 
-/// <summary>Launches a DevTools-enabled browser, falling back from CloakBrowser to Scrapling.</summary>
+/// <summary>Launches a browser from an ordered list of backends, falling back to the next when one cannot start.</summary>
 public static class BrowserLauncher
 {
-    /// <summary>The environment variable selecting the backend: <c>auto</c> (default), <c>cloakbrowser</c> or <c>scrapling</c>.</summary>
+    /// <summary>
+    /// The environment variable holding a comma-separated backend order such as <c>camoufox,scrapling</c>, or
+    /// <c>auto</c> (the default) for <see cref="DefaultOrder"/>.
+    /// </summary>
     public const string BackendVariable = "SANARE_BROWSER";
 
     /// <summary>The environment variable CloakBrowser reads its license key from.</summary>
     public const string CloakBrowserLicenseVariable = "CLOAKBROWSER_LICENSE_KEY";
 
-    /// <summary>Reads the backend from <c>SANARE_BROWSER</c>.</summary>
-    /// <exception cref="InvalidOperationException">The variable holds an unknown backend name.</exception>
-    public static BrowserBackend BackendFromEnvironment() => ParseBackend(Environment.GetEnvironmentVariable(BackendVariable));
+    /// <summary>Gets the order <c>auto</c> stands for: CloakBrowser, then Scrapling, then Camoufox.</summary>
+    public static IReadOnlyList<BrowserBackend> DefaultOrder { get; } =
+        [BrowserBackend.CloakBrowser, BrowserBackend.Scrapling, BrowserBackend.Camoufox];
 
-    /// <summary>Launches a browser on <paramref name="backend"/>.</summary>
+    /// <summary>Reads the backend order from <c>SANARE_BROWSER</c>.</summary>
+    /// <exception cref="InvalidOperationException">The variable names an unknown backend.</exception>
+    public static IReadOnlyList<BrowserBackend> OrderFromEnvironment() => ParseOrder(Environment.GetEnvironmentVariable(BackendVariable));
+
+    /// <summary>Launches the first backend in <paramref name="order"/> that starts.</summary>
+    /// <param name="order">Backends to try in turn; <see cref="DefaultOrder"/> when omitted.</param>
+    /// <param name="headless">Whether to run without a window; ignored for <see cref="BrowserBackend.External"/>.</param>
+    /// <param name="cancellationToken">Cancels the launch.</param>
     /// <remarks>
-    /// With <see cref="BrowserBackend.Auto"/>, CloakBrowser is tried first when <c>CLOAKBROWSER_LICENSE_KEY</c> is set; if it
-    /// is missing or fails to launch (for example because the free tier's single session is taken), Scrapling's Chromium is
-    /// launched instead.
+    /// CloakBrowser is skipped without <c>CLOAKBROWSER_LICENSE_KEY</c> and External without <c>SANARE_BROWSER_ENDPOINT</c>,
+    /// so a free CloakBrowser key whose single session is taken, or a missing install, falls through to the next backend.
     /// </remarks>
+    /// <exception cref="AggregateException">No backend could be launched; holds each backend's failure.</exception>
     public static async Task<IBrowserSession> LaunchAsync(
-        BrowserBackend backend = BrowserBackend.Auto,
+        IReadOnlyList<BrowserBackend>? order = null,
         bool headless = true,
         CancellationToken cancellationToken = default)
     {
-        switch (backend)
+        order ??= DefaultOrder;
+        if (order.Count == 0)
         {
-            case BrowserBackend.CloakBrowser:
-                return await CloakBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false);
-            case BrowserBackend.Scrapling:
-                return await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false);
-            case BrowserBackend.Auto:
-                break;
-            default:
-                throw new ArgumentOutOfRangeException(nameof(backend), backend, null);
+            throw new ArgumentException("At least one backend is required.", nameof(order));
         }
 
-        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(CloakBrowserLicenseVariable)))
+        var failures = new List<Exception>();
+        foreach (var backend in order)
         {
+            if (SkipReason(backend) is { } reason)
+            {
+                failures.Add(new InvalidOperationException($"{backend} skipped: {reason}"));
+                continue;
+            }
+
             try
             {
-                return await CloakBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false);
+                return await LaunchAsync(backend, headless, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
-                try
-                {
-                    return await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception fallback) when (fallback is not OperationCanceledException)
-                {
-                    throw new AggregateException("Neither CloakBrowser nor Scrapling's Chromium could be launched.", exception, fallback);
-                }
+                failures.Add(new InvalidOperationException($"{backend} failed: {exception.Message}", exception));
             }
         }
 
-        return await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false);
+        throw new AggregateException($"No browser backend could be launched (tried {string.Join(", ", order)}).", failures);
     }
 
-    internal static BrowserBackend ParseBackend(string? value) => value?.Trim().ToUpperInvariant() switch
+    /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
+    public static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
+        backend switch
+        {
+            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false),
+            BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
+            BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false),
+            BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
+            _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, null),
+        };
+
+    internal static IReadOnlyList<BrowserBackend> ParseOrder(string? value)
     {
-        null or "" or "AUTO" => BrowserBackend.Auto,
-        "CLOAKBROWSER" or "CLOAK" => BrowserBackend.CloakBrowser,
-        "SCRAPLING" => BrowserBackend.Scrapling,
-        _ => throw new InvalidOperationException($"Unknown {BackendVariable} value '{value}'; use auto, cloakbrowser or scrapling."),
+        if (string.IsNullOrWhiteSpace(value) || value.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return DefaultOrder;
+        }
+
+        var order = new List<BrowserBackend>();
+        foreach (var name in value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            var backend = name.ToUpperInvariant() switch
+            {
+                "CLOAKBROWSER" or "CLOAK" => BrowserBackend.CloakBrowser,
+                "SCRAPLING" => BrowserBackend.Scrapling,
+                "CAMOUFOX" => BrowserBackend.Camoufox,
+                "EXTERNAL" => BrowserBackend.External,
+                _ => throw new InvalidOperationException(
+                    $"Unknown {BackendVariable} backend '{name}'; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external."),
+            };
+            if (!order.Contains(backend))
+            {
+                order.Add(backend);
+            }
+        }
+
+        return order.Count > 0
+            ? order
+            : throw new InvalidOperationException(
+                $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external.");
+    }
+
+    private static string? SkipReason(BrowserBackend backend) => backend switch
+    {
+        BrowserBackend.CloakBrowser when string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(CloakBrowserLicenseVariable))
+            => $"{CloakBrowserLicenseVariable} is not set",
+        BrowserBackend.External when string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ExternalBrowserSession.EndpointVariable))
+            => $"{ExternalBrowserSession.EndpointVariable} is not set",
+        _ => null,
     };
 }

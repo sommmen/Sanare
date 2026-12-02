@@ -5,7 +5,7 @@ A schema-driven .NET scraping library.
 Sanare is being rebuilt feature by feature, starting small. The repository
 currently holds the baseline: the `Sanare.Core` library, which creates
 Microsoft Agent Framework agents on the GitHub Copilot harness with completions
-routed through an OmniRoute gateway and browsing through CloakBrowser or Scrapling's Chromium and
+routed through an OmniRoute gateway and browsing through CloakBrowser, Scrapling's Chromium or Camoufox and
 agent-browser, a sample console app that fills a nullable schema from a web
 page, and unit and integration test projects.
 The original product idea is kept in [docs/draft.md](docs/draft.md) as

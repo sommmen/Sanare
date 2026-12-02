@@ -4,14 +4,12 @@ using Sanare.Core.Browser;
 
 namespace Sanare.Core.Tests.Integration.Browser;
 
-/// <summary>Scrapling's Chromium and the tools around it on this machine.</summary>
-internal static class ScraplingChromium
+/// <summary>Browser tooling on this machine: Scrapling's Chromium, Python and agent-browser.</summary>
+internal static class BrowserTools
 {
     private static readonly Lazy<Task<string?>> Executable = new(() => ScraplingBrowserSession.TryFindChromiumAsync());
 
-    public static string Python => Environment.GetEnvironmentVariable(ScraplingBrowserSession.PythonVariable) is { Length: > 0 } python
-        ? python
-        : OperatingSystem.IsWindows() ? "python" : "python3";
+    public static string Python => PythonRunner.Python;
 
     /// <summary>Skips the calling test when Scrapling's Chromium is not installed, as in CI.</summary>
     public static async Task SkipUnlessInstalledAsync(CancellationToken cancellationToken)
