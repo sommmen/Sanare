@@ -60,7 +60,14 @@ public class ScraplingBrowserSessionTests
         }
         finally
         {
-            await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "close"], CancellationToken.None);
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await ScraplingChromium.RunAsync("agent-browser", ["--session", session, "close"], cleanup.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
         }
     }
 

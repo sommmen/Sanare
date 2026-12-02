@@ -174,24 +174,56 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(30));
-            var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
-            _ = process.StandardError.ReadToEndAsync(timeout.Token);
+            var output = process.StandardOutput.ReadToEndAsync(CancellationToken.None);
+            var error = process.StandardError.ReadToEndAsync(CancellationToken.None);
             try
             {
                 await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException)
             {
-                process.Kill(entireProcessTree: true);
+                KillQuietly(process);
+                await ObserveAsync(output, error).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
+
                 return null;
             }
 
             var path = (await output.ConfigureAwait(false)).Trim();
+            await ObserveAsync(error).ConfigureAwait(false);
             return process.ExitCode == 0 && File.Exists(path) ? path : null;
         }
         catch (Win32Exception)
         {
             return null;
+        }
+    }
+
+    private static void KillQuietly(Process process)
+    {
+        try
+        {
+            process.Kill(entireProcessTree: true);
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or Win32Exception)
+        {
+        }
+    }
+
+    private static async Task ObserveAsync(params Task[] reads)
+    {
+        foreach (var read in reads)
+        {
+            try
+            {
+                await read.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is IOException or ObjectDisposedException or InvalidOperationException or TimeoutException)
+            {
+            }
         }
     }
 
@@ -235,9 +267,14 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 
             try
             {
-                if (File.Exists(file) && ParseActivePort(await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false)) is { } port)
+                if (File.Exists(file))
                 {
-                    return port;
+                    var contents = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+                    // Without a line break the port may be a partially written prefix such as 412 of 41235.
+                    if (contents.Contains('\n', StringComparison.Ordinal) && ParseActivePort(contents) is { } port)
+                    {
+                        return port;
+                    }
                 }
             }
             catch (IOException)

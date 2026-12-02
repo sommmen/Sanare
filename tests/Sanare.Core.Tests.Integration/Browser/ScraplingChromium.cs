@@ -24,7 +24,8 @@ internal static class ScraplingChromium
     public static async Task<(int ExitCode, string Output)?> RunAsync(string command, IEnumerable<string> arguments, CancellationToken cancellationToken)
     {
         // npm installs CLIs such as agent-browser as .cmd shims on Windows, which CreateProcess cannot start directly.
-        var startInfo = OperatingSystem.IsWindows() && command == "agent-browser"
+        var isCmdShim = OperatingSystem.IsWindows() && command == "agent-browser";
+        var startInfo = isCmdShim
             ? new ProcessStartInfo("cmd.exe") { ArgumentList = { "/d", "/c", command } }
             : new ProcessStartInfo(command);
         startInfo.UseShellExecute = false;
@@ -50,6 +51,12 @@ internal static class ScraplingChromium
             {
                 process.Kill(entireProcessTree: true);
                 throw;
+            }
+
+            // cmd.exe reports a command it cannot find with exit code 9009.
+            if (isCmdShim && process.ExitCode == 9009)
+            {
+                return null;
             }
 
             return (process.ExitCode, (await output) + (await error));
