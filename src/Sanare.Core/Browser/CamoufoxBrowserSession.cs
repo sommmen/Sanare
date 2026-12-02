@@ -12,8 +12,9 @@ namespace Sanare.Core.Browser;
 /// </summary>
 /// <remarks>
 /// The executable, the generated fingerprint (passed as <c>CAMOU_CONFIG_*</c> environment variables) and the Firefox
-/// preferences all come from the <c>camoufox</c> Python package on the Python in <c>SANARE_PYTHON</c>
-/// (<c>pip install "camoufox[geoip]"</c> then <c>python -m camoufox fetch</c>). Each launch gets a fresh fingerprint.
+/// preferences all come from the pinned <c>camoufox</c> Python package, which <see cref="BrowserTooling"/> installs with
+/// its browser into a Sanare-managed environment on first use and reinstalls whenever Renovate bumps the pin. Each
+/// launch gets a fresh fingerprint.
 /// Playwright drives Camoufox through its own Juggler pipe rather than an endpoint, so attach with agent-browser.
 /// </remarks>
 public sealed class CamoufoxBrowserSession : IBrowserSession
@@ -62,10 +63,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     /// <exception cref="InvalidOperationException">Camoufox is not installed or never opened its remote endpoints.</exception>
     public static async Task<CamoufoxBrowserSession> LaunchAsync(bool headless = true, CancellationToken cancellationToken = default)
     {
-        var options = await TryGetLaunchOptionsAsync(headless, cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException(
-                "Camoufox was not found. Run 'pip install \"camoufox[geoip]\"' and 'python -m camoufox fetch' "
-                + $"on the Python in {PythonRunner.PythonVariable}.");
+        var options = await GetLaunchOptionsAsync(headless, cancellationToken).ConfigureAwait(false);
 
         var profileDir = Directory.CreateTempSubdirectory("sanare-camoufox-").FullName;
         int devToolsPort;
@@ -117,10 +115,6 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         {
         }
     }
-
-    /// <summary>Returns whether the <c>camoufox</c> Python package and its browser are installed.</summary>
-    public static async Task<bool> IsInstalledAsync(CancellationToken cancellationToken = default) =>
-        await TryGetLaunchOptionsAsync(headless: true, cancellationToken).ConfigureAwait(false) is not null;
 
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
     public async ValueTask DisposeAsync() => await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
@@ -178,25 +172,29 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     private static void AppendPref(StringBuilder builder, string name, string jsonValue) =>
         builder.Append("user_pref(").Append(JsonSerializer.Serialize(name)).Append(", ").Append(jsonValue).Append(");\n");
 
-    private static async Task<LaunchOptions?> TryGetLaunchOptionsAsync(bool headless, CancellationToken cancellationToken)
+    private static async Task<LaunchOptions> GetLaunchOptionsAsync(bool headless, CancellationToken cancellationToken)
     {
-        var script = $"import sys; sys.argv = ['', '{(headless ? 1 : 0)}']\n" + LaunchOptionsScript;
-        var output = await PythonRunner.TryRunAsync(script, TimeSpan.FromSeconds(90), cancellationToken).ConfigureAwait(false);
-        if (output is null)
+        var python = await BrowserTooling.EnsureCamoufoxAsync(cancellationToken).ConfigureAwait(false);
+        var result = await BrowserTooling.RunAsync(
+            python,
+            ["-c", LaunchOptionsScript, headless ? "1" : "0"],
+            TimeSpan.FromSeconds(90),
+            cancellationToken).ConfigureAwait(false);
+        if (result is not { ExitCode: 0 })
         {
-            return null;
+            throw new InvalidOperationException($"Camoufox is installed but could not generate launch options: {result?.Error.Trim()}");
         }
 
         try
         {
-            var options = JsonSerializer.Deserialize<LaunchOptionsJson>(output.Trim().Split('\n')[^1]);
+            var options = JsonSerializer.Deserialize<LaunchOptionsJson>(result.Output.Trim().Split('\n')[^1]);
             return options is { ExecutablePath: { Length: > 0 } path } && File.Exists(path)
                 ? new LaunchOptions(path, options.Env ?? [], options.Prefs ?? [])
-                : null;
+                : throw new InvalidOperationException($"Camoufox reported a browser that does not exist: {options?.ExecutablePath}");
         }
-        catch (JsonException)
+        catch (JsonException exception)
         {
-            return null;
+            throw new InvalidOperationException($"Camoufox returned unreadable launch options: {result.Output.Trim()}", exception);
         }
     }
 

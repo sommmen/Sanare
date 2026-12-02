@@ -85,11 +85,13 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
             }
         }
 
+        var browserServer = await AgentBrowserMcp.CreateManagedServerConfigAsync(browser.Endpoint, $"sanare-{Guid.NewGuid():N}", cancellationToken)
+            .ConfigureAwait(false);
         var agent = await agents.CreateAsync(
             Instructions,
             new Dictionary<string, McpServerConfig>
             {
-                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browser, $"sanare-{Guid.NewGuid():N}"),
+                [AgentBrowserMcp.ServerName] = browserServer,
             },
             [
                 new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, RunDraftAsync),

@@ -13,9 +13,9 @@ namespace Sanare.Core.Browser;
 /// share the same browser through Scrapling's <c>RemoteSession(cdp_url=...)</c> with <see cref="Endpoint"/>.
 /// </para>
 /// <para>
-/// The executable comes from <c>SCRAPLING_EXECUTABLE_PATH</c> when set, otherwise it is asked from the Python in
-/// <c>SANARE_PYTHON</c> (see <see cref="PythonRunner"/>) that has Scrapling installed
-/// (<c>pip install "scrapling[fetchers]"</c> then <c>scrapling install</c>).
+/// The executable comes from <c>SCRAPLING_EXECUTABLE_PATH</c> when set. Otherwise <see cref="BrowserTooling"/> installs
+/// the pinned Scrapling release and its Chromium into a Sanare-managed Python environment on first use, and reinstalls
+/// them whenever Renovate bumps the pin, so the browser stays current without manual steps.
 /// </para>
 /// </remarks>
 public sealed class ScraplingBrowserSession : IBrowserSession
@@ -98,10 +98,7 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         HostRateLimiter? rateLimiter = null,
         CancellationToken cancellationToken = default)
     {
-        executablePath ??= await TryFindChromiumAsync(cancellationToken).ConfigureAwait(false)
-            ?? throw new InvalidOperationException(
-                $"Scrapling's Chromium was not found. Run 'pip install \"scrapling[fetchers]\"' and 'scrapling install', "
-                + $"or set {ExecutablePathVariable}.");
+        executablePath ??= await FindChromiumAsync(cancellationToken).ConfigureAwait(false);
 
         var userDataDir = Directory.CreateTempSubdirectory("sanare-scrapling-").FullName;
         var process = BrowserProcess.Start(executablePath, BuildArguments(userDataDir, headless), userDataDir);
@@ -132,18 +129,30 @@ public sealed class ScraplingBrowserSession : IBrowserSession
     }
 
     /// <summary>
-    /// Returns the path of Scrapling's Chromium, or <see langword="null"/> when neither <c>SCRAPLING_EXECUTABLE_PATH</c>
-    /// nor a Python with Scrapling's browsers installed provides one.
+    /// Returns the path of Scrapling's Chromium: <c>SCRAPLING_EXECUTABLE_PATH</c> when set, otherwise the pinned build that
+    /// <see cref="BrowserTooling"/> installs or updates first.
     /// </summary>
-    public static async Task<string?> TryFindChromiumAsync(CancellationToken cancellationToken = default)
+    /// <exception cref="InvalidOperationException">The configured executable is missing, or Scrapling could not be installed.</exception>
+    public static async Task<string> FindChromiumAsync(CancellationToken cancellationToken = default)
     {
         if (Environment.GetEnvironmentVariable(ExecutablePathVariable) is { Length: > 0 } configured)
         {
-            return File.Exists(configured) ? configured : null;
+            return File.Exists(configured)
+                ? configured
+                : throw new InvalidOperationException($"{ExecutablePathVariable} points at {configured}, which does not exist.");
         }
 
-        var path = (await PythonRunner.TryRunAsync(ChromiumLocatorScript, TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false))?.Trim();
-        return File.Exists(path) ? path : null;
+        var python = await BrowserTooling.EnsureScraplingAsync(cancellationToken).ConfigureAwait(false);
+        var result = await BrowserTooling.RunAsync(
+            python,
+            ["-c", ChromiumLocatorScript],
+            TimeSpan.FromMinutes(1),
+            cancellationToken,
+            BrowserTooling.ScraplingEnvironment(python)).ConfigureAwait(false);
+        var path = result is { ExitCode: 0 } ? result.Output.Trim() : null;
+        return File.Exists(path)
+            ? path
+            : throw new InvalidOperationException($"Scrapling is installed but its Chromium was not found: {result?.Error.Trim()}");
     }
 
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
@@ -157,10 +166,15 @@ public sealed class ScraplingBrowserSession : IBrowserSession
         await BrowserProcess.StopAsync(_process, _userDataDir).ConfigureAwait(false);
     }
 
-    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) =>
+    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless) => BuildArguments(userDataDir, headless, OperatingSystem.IsLinux());
+
+    internal static IReadOnlyList<string> BuildArguments(string userDataDir, bool headless, bool linux) =>
     [
         .. StealthArgs,
         .. headless ? new[] { "--headless" } : [],
+        // Ubuntu 23.10+ blocks the unprivileged user namespaces Chromium's sandbox needs, so it aborts; Playwright passes
+        // the same flag on Linux for this reason.
+        .. linux ? new[] { "--no-sandbox" } : [],
         // Port 0 lets Chromium pick a free port itself and report it in DevToolsActivePort, avoiding a bind race.
         "--remote-debugging-port=0",
         "--remote-debugging-address=127.0.0.1",

@@ -1,0 +1,8 @@
+{
+  "name": "sanare-agent-browser",
+  "private": true,
+  "description": "The agent-browser CLI version Sanare installs; Renovate keeps it current.",
+  "dependencies": {
+    "agent-browser": "0.45.0"
+  }
+}
