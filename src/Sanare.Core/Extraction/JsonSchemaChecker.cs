@@ -129,7 +129,7 @@ internal static class JsonSchemaChecker
 
     private static bool IsWholeNumber(JsonElement value) =>
         value.TryGetInt64(out _)
-        || (value.TryGetDouble(out var number) && double.IsFinite(number) && number == Math.Floor(number));
+        || (value.TryGetDouble(out var number) && double.IsInteger(number));
 
     private static string Describe(JsonElement value) => value.ValueKind switch
     {
