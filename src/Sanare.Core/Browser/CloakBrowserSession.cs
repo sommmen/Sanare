@@ -9,7 +9,7 @@ namespace Sanare.Core.Browser;
 /// <remarks>
 /// CloakBrowser reads its license key from <c>CLOAKBROWSER_LICENSE_KEY</c> and downloads its Chromium build on first
 /// launch. The free tier allows one session at a time, so dispose the session promptly to free it; use
-/// <see cref="ScraplingBrowserSession"/> when more browsers are needed.
+/// <see cref="BrowserLauncher"/> to fall back to other browsers when it is unavailable.
 /// </remarks>
 public sealed class CloakBrowserSession : IBrowserSession
 {
@@ -21,11 +21,14 @@ public sealed class CloakBrowserSession : IBrowserSession
         CdpPort = cdpPort;
     }
 
-    /// <inheritdoc />
+    /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
     public int CdpPort { get; }
 
     /// <inheritdoc />
-    public Uri CdpEndpoint => DevTools.Endpoint(CdpPort);
+    public BrowserProtocol Protocol => BrowserProtocol.Cdp;
+
+    /// <inheritdoc />
+    public Uri Endpoint => DevTools.Endpoint(CdpPort);
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
     /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
@@ -44,7 +47,7 @@ public sealed class CloakBrowserSession : IBrowserSession
             // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
             var expected = browser.Browser.Version;
             await DevTools.WaitForEndpointAsync(
-                session.CdpEndpoint,
+                session.Endpoint,
                 version => version.Contains(expected, StringComparison.Ordinal),
                 "CloakBrowser",
                 TimeSpan.FromSeconds(10),

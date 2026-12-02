@@ -62,7 +62,7 @@ public class WebPageExtractorTests
 
         await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
         await using var agents = new CopilotAgentFactory(LocalOmniRoute.Options);
-        var extractor = new WebPageExtractor(agents, browser.CdpEndpoint);
+        var extractor = new WebPageExtractor(agents, browser.Endpoint);
 
         var page = await extractor.ExtractAsync<ProductPage>(site.Url, ct);
 

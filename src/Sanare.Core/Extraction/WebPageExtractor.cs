@@ -15,7 +15,7 @@ namespace Sanare.Core.Extraction;
 /// Schema properties should be nullable. The agent is told to leave a field <see langword="null"/> when the page does
 /// not show the value, rather than guess.
 /// </remarks>
-public sealed class WebPageExtractor(CopilotAgentFactory agents, Uri cdpEndpoint)
+public sealed class WebPageExtractor(CopilotAgentFactory agents, Uri browserEndpoint)
 {
     internal const string SubmitToolName = "submit_extraction";
 
@@ -50,7 +50,7 @@ public sealed class WebPageExtractor(CopilotAgentFactory agents, Uri cdpEndpoint
             Instructions,
             new Dictionary<string, McpServerConfig>
             {
-                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(cdpEndpoint, $"sanare-{Guid.NewGuid():N}"),
+                [AgentBrowserMcp.ServerName] = AgentBrowserMcp.CreateServerConfig(browserEndpoint, $"sanare-{Guid.NewGuid():N}"),
             },
             [tool],
             cancellationToken).ConfigureAwait(false);

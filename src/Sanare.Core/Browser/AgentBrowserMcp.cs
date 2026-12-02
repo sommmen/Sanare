@@ -10,8 +10,17 @@ public static class AgentBrowserMcp
     /// <summary>The MCP server name the harness registers agent-browser under.</summary>
     public const string ServerName = "agent-browser";
 
+    /// <summary>Creates the MCP server configuration that drives <paramref name="browser"/>.</summary>
+    /// <param name="browser">The running browser to attach to, over CDP or WebDriver BiDi.</param>
+    /// <param name="session">An agent-browser session name isolating this browser from other agents on the machine.</param>
+    public static McpStdioServerConfig CreateServerConfig(IBrowserSession browser, string session)
+    {
+        ArgumentNullException.ThrowIfNull(browser);
+        return CreateServerConfig(browser.Endpoint, session);
+    }
+
     /// <summary>Creates the MCP server configuration that drives the browser at <paramref name="cdpEndpoint"/>.</summary>
-    /// <param name="cdpEndpoint">The DevTools endpoint of the browser to attach to.</param>
+    /// <param name="cdpEndpoint">The CDP endpoint, or a Firefox WebDriver BiDi <c>ws://</c> URL, of the browser to attach to.</param>
     /// <param name="session">An agent-browser session name isolating this browser from other agents on the machine.</param>
     public static McpStdioServerConfig CreateServerConfig(Uri cdpEndpoint, string session)
     {
