@@ -1,4 +1,3 @@
-using System.Text.Json;
 using Sanare.Core.Extraction;
 
 namespace Sanare.Core.Tests.Unit.Extraction;
