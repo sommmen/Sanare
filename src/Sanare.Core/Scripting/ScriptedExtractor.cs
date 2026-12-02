@@ -81,6 +81,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             }
         }
 
+        if (BrowserUnavailable(breakage))
+        {
+            throw breakage;
+        }
+
         return await AuthorAsync(url, schema, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
     }
 
@@ -95,7 +100,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
     }
 
-    // Timeouts and runtime errors are often transient (network, navigation), so they are thrown instead of overwriting a good script.
+    // The runner words failures to open a browser page "The browser ..." and script failures "The script ..."; a dead
+    // browser says nothing about the script, so it must not cost a rewrite.
+    private static bool BrowserUnavailable(ScriptBrokenException breakage) =>
+        breakage.Failure is ScriptFailure.Runtime or ScriptFailure.Timeout
+        && breakage.Message.StartsWith("The browser ", StringComparison.Ordinal);
+
     private static bool PageProbablyChanged(ScriptBrokenException breakage) =>
         breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.MissingFields or ScriptFailure.InvalidOutput;
 
