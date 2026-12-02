@@ -97,13 +97,27 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
     /// <summary>Stops the <c>copilot</c> runtime, if it was started.</summary>
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        CopilotClient? client;
+
+        // Waiting on the gate lets an in-flight start finish and publish its client before it is taken here.
+        // The semaphore is deliberately never disposed so that waiters see _disposed, not ObjectDisposedException from the gate.
+        await _startGate.WaitAsync().ConfigureAwait(false);
+        try
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            client = _client;
+            _client = null;
+        }
+        finally
+        {
+            _startGate.Release();
         }
 
-        _disposed = true;
-        var client = Interlocked.Exchange(ref _client, null);
         if (client is not null)
         {
             // A runtime process has been observed outliving a plain dispose, so stop it forcibly first.
@@ -117,7 +131,5 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
 
             await client.DisposeAsync().ConfigureAwait(false);
         }
-
-        _startGate.Dispose();
     }
 }
