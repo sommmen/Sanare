@@ -38,7 +38,7 @@ internal static class ExpectedComparison
         JsonValueKind.Array => actual.ValueKind == JsonValueKind.Array
             && expected.GetArrayLength() == actual.GetArrayLength()
             && expected.EnumerateArray().Zip(actual.EnumerateArray()).All(pair => Matches(pair.First, pair.Second)),
-        _ => JsonElement.DeepEquals(expected, actual),
+        _ => actual.ValueKind != JsonValueKind.Undefined && JsonElement.DeepEquals(expected, actual),
     };
 
     // Pages mix non-breaking and regular spaces and curly and straight quotes; those differences are not extraction errors.
