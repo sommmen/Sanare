@@ -12,12 +12,20 @@ The self-hosted Renovate run needs one GitHub Actions secret.
 
 There is no private package feed, so no Renovate host rules are configured;
 public packages on nuget.org require none.
+
+Vulnerability alerts are read with the PAT, so it needs `Dependabot alerts`
+read access; without it vulnerability PRs fail silently. `renovate.json` also
+sets `"osvVulnerabilityAlerts": true`, which takes advisories from the OSV
+database (osv.dev) as well. It needs no GitHub permission, and Renovate marks
+it experimental. Vulnerability PRs skip the `minimumReleaseAge` wait.
+
 ### Validating the config
 
-Run this command in the repo root:
+Run this command in the repo root; name both files, because a bare run
+validates only the default config:
 
 ```powershell
-npx --yes --package renovate -- renovate-config-validator
+npx --yes --package renovate -- renovate-config-validator renovate.json renovate-config.json
 ```
 
 ## Workflow triggers
@@ -66,6 +74,7 @@ runs. If non-Renovate PRs start falling behind, add an up-to-date workflow
 (for example `paritytech/up-to-date-action` on pushes to the default branch),
 pinned to a commit SHA rather than `@main`, since it would run privileged with
 the PAT.
+
 ### If you switch to `GITHUB_TOKEN`
 
 The workflow uses a PAT today. Switching to `GITHUB_TOKEN` needs a broader
@@ -74,6 +83,7 @@ write) and the repository setting *Allow GitHub Actions to create and approve
 pull requests*; without them Renovate fails with `platform-unknown-error` or
 `integration-unauthorized`, and `GITHUB_TOKEN` cannot trigger further required
 workflow runs for automerge.
+
 ### Automerging
 
 For automerge to actually merge PRs, GitHub's auto-merge feature must be
