@@ -37,6 +37,7 @@ internal static class JsonSchemaChecker
     private static bool HasNonBooleanLeaf(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Object => value.EnumerateObject().Any(property => HasNonBooleanLeaf(property.Value)),
+        JsonValueKind.Array => value.GetArrayLength() == 0 || value.EnumerateArray().Any(HasNonBooleanLeaf),
         JsonValueKind.True or JsonValueKind.False => false,
         _ => true,
     };
@@ -120,11 +121,15 @@ internal static class JsonSchemaChecker
         "string" => value.ValueKind == JsonValueKind.String,
         "boolean" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
         "number" => value.ValueKind == JsonValueKind.Number,
-        "integer" => value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out _),
+        "integer" => value.ValueKind == JsonValueKind.Number && IsWholeNumber(value),
         "object" => value.ValueKind == JsonValueKind.Object,
         "array" => value.ValueKind == JsonValueKind.Array,
         _ => true,
     };
+
+    private static bool IsWholeNumber(JsonElement value) =>
+        value.TryGetInt64(out _)
+        || (value.TryGetDouble(out var number) && double.IsFinite(number) && number == Math.Floor(number));
 
     private static string Describe(JsonElement value) => value.ValueKind switch
     {
