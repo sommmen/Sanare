@@ -5,8 +5,10 @@ repository's GitHub issues, not in this file.
 
 ## Prerequisites
 
-- .NET SDK 10.0 (pinned in [global.json](global.json), rolls forward to the
+- .NET SDK 11.0 (pinned in [global.json](global.json), rolls forward to the
   latest feature band).
+- To run the sample: a running OmniRoute gateway. The sample's build
+  downloads the GitHub Copilot CLI that hosts the agent.
 
 ## Setup
 
@@ -34,6 +36,21 @@ build. Package versions are managed centrally in
 handled by Nerdbank.GitVersioning ([version.json](version.json)).
 `TreatWarningsAsErrors` and `EnforceCodeStyleInBuild` are on, so analyzer and
 style warnings fail the build.
+
+## Agents and OmniRoute
+
+`Sanare.Core` runs Microsoft Agent Framework agents inside the GitHub Copilot
+harness (`Microsoft.Agents.AI.GitHub.Copilot`), with completions routed to an
+OpenAI-compatible OmniRoute gateway rather than Copilot's backend. Configure it
+through environment variables:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `SANARE_MODEL_BASE_URL` | `http://127.0.0.1:20128/v1` | OmniRoute's OpenAI-compatible endpoint. |
+| `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
+| `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
+
+The sample asks the agent for `1 + 1` and prints the answer.
 
 ## Contributing
 
