@@ -7,8 +7,12 @@ repository's GitHub issues, not in this file.
 
 - .NET SDK 11.0 (pinned in [global.json](global.json), rolls forward to the
   latest feature band).
-- To run the sample: a running OmniRoute gateway. The sample's build
-  downloads the GitHub Copilot CLI that hosts the agent.
+- To run the sample and the live browser test: a running OmniRoute gateway,
+  the [agent-browser](https://agent-browser.dev) CLI on `PATH`
+  (`npm i -g agent-browser`), and a CloakBrowser license key in
+  `CLOAKBROWSER_LICENSE_KEY` (free key at <https://cloakbrowser.dev/free>). The
+  sample's build downloads the GitHub Copilot CLI, and CloakBrowser downloads
+  its Chromium build on first launch.
 
 ## Setup
 
@@ -49,8 +53,15 @@ through environment variables:
 | `SANARE_MODEL_BASE_URL` | `http://127.0.0.1:20128/v1` | OmniRoute's OpenAI-compatible endpoint. |
 | `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
 | `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
+| `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
 
-The sample asks the agent for `1 + 1` and prints the answer.
+Browsing uses [CloakBrowser](https://cloakbrowser.dev) (stealth Chromium)
+launched with a DevTools port, and the agent-browser CLI attached to it as an
+MCP server. `CopilotAgentFactory` registers that server and approves only its
+tool calls; the harness's built-in shell and file tools are rejected. The
+sample opens <https://example.com> through the agent and prints the page title.
+The browser integration test skips when `CLOAKBROWSER_LICENSE_KEY` or the
+gateway is missing.
 
 ## Contributing
 
