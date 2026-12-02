@@ -80,10 +80,14 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         ScriptBrokenException? breakage,
         CancellationToken cancellationToken)
     {
-        var authored = await author
-            .AuthorAsync(url, schema, breakage is null ? null : $"{breakage.Failure}: {breakage.Message}", cancellationToken)
-            .ConfigureAwait(false);
-        var saved = store.Save(url, schema, authored.Script, [.. JsonSchemaChecker.FilledPaths(authored.SampleData)]);
+        var failure = breakage is null ? null : $"{breakage.Failure}: {breakage.Message}";
+        var authored = await author.AuthorAsync(url, schema, failure, cancellationToken).ConfigureAwait(false);
+        var saved = store.Save(
+            url,
+            schema,
+            authored.Script,
+            [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
+            failure is null ? null : $"The previous script broke: {failure}");
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage);
     }
 }

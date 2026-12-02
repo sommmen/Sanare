@@ -15,7 +15,7 @@ Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Project structure
 
-- `src/Sanare.Core/` — the library; `Agents/` holds the Copilot harness and OmniRoute wiring, `Browser/` the pluggable browser backends (CloakBrowser, Scrapling, Camoufox, external) and the agent-browser integration, `Extraction/` schema helpers, `Scripting/` agent-written Playwright scripts, their runner and store, `Throttling/` per-host rate limiting and backoff (applied to the browser by `Browser/BrowserThrottle`).
+- `src/Sanare.Core/` — the library; `Agents/` holds the Copilot harness and OmniRoute wiring, `Browser/` the pluggable browser backends (CloakBrowser, Scrapling, Camoufox, external) and the agent-browser integration, `Extraction/` schema helpers, `Scripting/` agent-written Playwright scripts, their runner and the local git repository that stores them, `Throttling/` per-host rate limiting and backoff (applied to the browser by `Browser/BrowserThrottle`).
 - `samples/Sanare.Sample/` — console app demonstrating scripted extraction with the `WebPageInfo` schema or a JSON Schema file.
 - `tests/Sanare.Core.Tests.Unit/` — fast, isolated unit tests.
 - `tests/Sanare.Core.Tests.Integration/` — tests with real I/O and wiring.
