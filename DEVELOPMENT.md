@@ -114,7 +114,8 @@ script, with no model tokens spent.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or
    leaves empty a field it filled when it was written. A broken script is
-   rewritten by the agent once (`ExtractionSource.Repaired`); set
+   rewritten by the agent once (`ExtractionSource.Repaired`); one that only threw
+   or timed out is run once more first, in case that was a passing hiccup. Set
    `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead.
 5. Every new or rewritten script is one commit by `Sanare <sanare@localhost>`
    (*Add script for …* or *Rewrite script for …*, with why the old one broke in
