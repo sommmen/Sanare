@@ -1,4 +1,3 @@
-using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
