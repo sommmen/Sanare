@@ -99,9 +99,11 @@ tool calls; the harness's built-in shell and file tools are rejected.
 An agent writes a scraper once; after that, data is gathered by running the
 script, with no model tokens spent.
 
-1. `ScriptedExtractor.ExtractAsync(url, schema)` looks for a stored script for
-   that page and schema in `.sanare/scripts/` (git-ignored; a readable `.csx`
-   plus a `.json` describing it).
+1. `ScriptedExtractor.ExtractAsync(url, schema)` looks for a script for that
+   page and schema in `ScriptStore`, a local git repository at
+   `.sanare/scripts/` (ignored by this repository's git). Each script is a
+   readable `.csx` plus a `.json` describing it, and is read from the latest
+   commit, so uncommitted edits in the working tree never run.
 2. If there is none, `ExtractionScriptAuthor` has the agent inspect the page with
    agent-browser and write a C# Playwright script. The agent tries drafts with
    the `run_script` tool and hands over the result with `submit_script`, which
@@ -116,6 +118,10 @@ script, with no model tokens spent.
    leaves empty a field it filled when it was written. A broken script is
    rewritten by the agent once (`ExtractionSource.Repaired`); set
    `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead.
+5. Every new or rewritten script is one commit by `Sanare <sanare@localhost>`
+   (*Add script for …* or *Rewrite script for …*, with why the old one broke in
+   the body). Running a stored script commits nothing. `ScriptStore.History`,
+   or `git -C .sanare/scripts log`, shows a script's revisions.
 
 The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
@@ -128,16 +134,20 @@ value types): no file, process, network, reflection or environment access, no
 `dynamic`, unsafe code, `#r` or `#load`. That is a compile-time check, not a
 sandbox, so still only run scripts this application wrote or a person reviewed.
 
-The sample takes an optional URL, `--schema <file.schema.json>` and
-`--runs <n>`. Without `--schema` it uses the `WebPageInfo` record. The first run
-writes the script; later runs, including in new processes, only run it:
+The sample makes one Sanare call per run for an optional URL and
+`--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
+run the git store is empty, so the agent writes a script and it is committed;
+later runs read the committed script and call no model. It prints the commit
+it used and the script's history:
 
 ```powershell
 dotnet run --project samples/Sanare.Sample
 dotnet run --project samples/Sanare.Sample -- https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
 ```
 
-Delete a file in `.sanare/scripts/` to make the agent write that script again.
+Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
+write that script again; deleting the whole folder starts a fresh repository.
+
 The integration tests talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
 a sum, appended instructions, multi-turn memory within a session, several

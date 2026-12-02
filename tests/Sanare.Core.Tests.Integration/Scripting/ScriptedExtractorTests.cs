@@ -23,12 +23,14 @@ public sealed class ScriptedExtractorTests : IDisposable
         await using var browser = await TestBrowser.LaunchAsync(ct);
         await using var runner = new PlaywrightScriptRunner(browser);
         var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Create<Product>();
 
         await using (var agents = new CopilotAgentFactory(LocalOmniRoute.Options))
         {
             var authored = await Extractor(agents, browser, runner, store).ExtractAsync<Product>(site.Url, ct);
 
             Assert.Equal(ExtractionSource.Authored, authored.Source);
+            Assert.Equal(authored.Script.Commit, Assert.Single(store.History(site.Url, schema)).Commit);
             AssertMatches(first, authored.Data);
             Assert.True(File.Exists(authored.Script.Path));
         }
@@ -41,6 +43,7 @@ public sealed class ScriptedExtractorTests : IDisposable
             var scripted = await Extractor(offline, browser, runner, store).ExtractAsync<Product>(site.Url, ct);
 
             Assert.Equal(ExtractionSource.StoredScript, scripted.Source);
+            Assert.Single(store.History(site.Url, schema));
             AssertMatches(second, scripted.Data);
         }
 
@@ -50,6 +53,10 @@ public sealed class ScriptedExtractorTests : IDisposable
             var repaired = await Extractor(agents, browser, runner, store).ExtractAsync<Product>(site.Url, ct);
 
             Assert.Equal(ExtractionSource.Repaired, repaired.Source);
+            var history = store.History(site.Url, schema);
+            Assert.Equal(2, history.Count);
+            Assert.Equal(repaired.Script.Commit, history[0].Commit);
+            Assert.Contains("The previous script broke", history[0].Message, StringComparison.Ordinal);
             Assert.NotNull(repaired.Breakage);
             AssertMatches(second, repaired.Data);
         }
@@ -95,6 +102,12 @@ public sealed class ScriptedExtractorTests : IDisposable
     {
         if (Directory.Exists(_scripts))
         {
+            // Git marks object files read-only, which Directory.Delete refuses on Windows.
+            foreach (var file in Directory.EnumerateFiles(_scripts, "*", SearchOption.AllDirectories))
+            {
+                File.SetAttributes(file, FileAttributes.Normal);
+            }
+
             Directory.Delete(_scripts, recursive: true);
         }
     }

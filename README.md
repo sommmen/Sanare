@@ -7,8 +7,9 @@ currently holds the baseline: the `Sanare.Core` library, which creates
 Microsoft Agent Framework agents on the GitHub Copilot harness with completions
 routed through an OmniRoute gateway and browsing through CloakBrowser, Scrapling's
 Chromium or Camoufox and agent-browser, scripted extraction where an agent writes
-a Playwright scraper once and later runs only run the script, a sample console
-app that demonstrates it, and unit and integration test projects.
+a Playwright scraper once, commits it to a local git repository, and later runs
+only run the committed script, a sample console app that demonstrates it, and
+unit and integration test projects.
 The original product idea is kept in [docs/draft.md](docs/draft.md) as
 background, not as a specification.
 
