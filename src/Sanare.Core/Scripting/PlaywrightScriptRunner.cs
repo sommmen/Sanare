@@ -14,7 +14,9 @@ namespace Sanare.Core.Scripting;
 /// that uses <see cref="ScriptGlobals"/> and returns the extracted data as a JSON string.
 /// </summary>
 /// <remarks>
-/// Scripts run in-process with full trust. Only run scripts this application authored or a person reviewed.
+/// Scripts run in-process with full trust and no sandbox. Only run scripts this application authored or a person reviewed.
+/// A timeout abandons the wait but cannot stop a script that ignores its <see cref="CancellationToken"/>, such as a CPU
+/// loop or a blocking call; it keeps running on a pool thread until it returns, while its browser context is closed.
 /// </remarks>
 public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisposable
 {
@@ -125,7 +127,11 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
         IBrowserContext context;
         try
         {
-            context = await _connection.NewContextAsync().ConfigureAwait(false);
+            context = await _connection.NewContextAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new ScriptBrokenException(ScriptFailure.Timeout, $"The browser did not open a page within {timeout.TotalSeconds:0} seconds.");
         }
         catch (PlaywrightException exception)
         {

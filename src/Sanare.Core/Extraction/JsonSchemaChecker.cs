@@ -20,6 +20,8 @@ internal static class JsonSchemaChecker
     /// <remarks>
     /// A script that still runs but finds nothing has usually lost its selectors. Booleans do not count as data when
     /// other values exist, because scripts typically derive them from an element's absence, which a redesign also causes.
+    /// Empty arrays are not data either, but they are not non-boolean leaves, so they never turn a result with
+    /// a <see langword="true"/> boolean into an empty one. A result of only <see langword="false"/> booleans is empty.
     /// </remarks>
     public static bool IsEmpty(JsonElement value) =>
         !FilledPaths(value).Any() && (HasNonBooleanLeaf(value) || !HasLeaf(value, JsonValueKind.True));
@@ -37,7 +39,7 @@ internal static class JsonSchemaChecker
     private static bool HasNonBooleanLeaf(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Object => value.EnumerateObject().Any(property => HasNonBooleanLeaf(property.Value)),
-        JsonValueKind.Array => value.GetArrayLength() == 0 || value.EnumerateArray().Any(HasNonBooleanLeaf),
+        JsonValueKind.Array => value.EnumerateArray().Any(HasNonBooleanLeaf),
         JsonValueKind.True or JsonValueKind.False => false,
         _ => true,
     };
@@ -111,7 +113,8 @@ internal static class JsonSchemaChecker
     private static bool MatchesType(JsonElement value, JsonElement type) => type.ValueKind switch
     {
         JsonValueKind.String => MatchesType(value, type.GetString()),
-        JsonValueKind.Array => type.EnumerateArray().Any(option => MatchesType(value, option.GetString())),
+        JsonValueKind.Array => type.EnumerateArray()
+            .Any(option => MatchesType(value, option.ValueKind == JsonValueKind.String ? option.GetString() : null)),
         _ => true,
     };
 

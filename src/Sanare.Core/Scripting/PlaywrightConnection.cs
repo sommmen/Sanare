@@ -12,9 +12,12 @@ internal sealed class PlaywrightConnection(IBrowserSession browser) : IAsyncDisp
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IPlaywright? _playwright;
     private IBrowser? _browser;
+    private bool _disposed;
 
+    /// <param name="cancellationToken">Abandons the wait for the connection; a connect already under way is not interrupted.</param>
     /// <exception cref="NotSupportedException">The browser does not speak CDP, which Playwright for .NET needs to attach.</exception>
-    public async Task<IBrowserContext> NewContextAsync()
+    /// <exception cref="ObjectDisposedException">The connection has been disposed.</exception>
+    public async Task<IBrowserContext> NewContextAsync(CancellationToken cancellationToken = default)
     {
         if (browser.Protocol != BrowserProtocol.Cdp)
         {
@@ -22,17 +25,20 @@ internal sealed class PlaywrightConnection(IBrowserSession browser) : IAsyncDisp
                 $"Extraction scripts need a CDP browser; {browser.GetType().Name} speaks {browser.Protocol}. Use CloakBrowser, Scrapling or an external Chromium.");
         }
 
-        await _gate.WaitAsync().ConfigureAwait(false);
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+
             if (_browser is not { IsConnected: true })
             {
                 await CloseAsync().ConfigureAwait(false);
                 _playwright = await Playwright.CreateAsync().ConfigureAwait(false);
-                _browser = await _playwright.Chromium.ConnectOverCDPAsync(browser.Endpoint.ToString()).ConfigureAwait(false);
+                _browser = await _playwright.Chromium.ConnectOverCDPAsync(browser.Endpoint.ToString())
+                    .WaitAsync(cancellationToken).ConfigureAwait(false);
             }
 
-            return await _browser.NewContextAsync().ConfigureAwait(false);
+            return await _browser.NewContextAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -40,10 +46,24 @@ internal sealed class PlaywrightConnection(IBrowserSession browser) : IAsyncDisp
         }
     }
 
+    // The semaphore is deliberately not disposed: late waiters must get ObjectDisposedException, not a torn-down gate.
     public async ValueTask DisposeAsync()
     {
-        await CloseAsync().ConfigureAwait(false);
-        _gate.Dispose();
+        await _gate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            await CloseAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     private async Task CloseAsync()
