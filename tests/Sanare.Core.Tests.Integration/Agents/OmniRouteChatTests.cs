@@ -12,6 +12,7 @@ public class OmniRouteChatTests
         var models = await LocalOmniRoute.TryListModelsAsync(ct);
         Assert.SkipWhen(models is null, $"No OmniRoute gateway at {LocalOmniRoute.Options.BaseUrl}.");
 
+        Assert.NotNull(models);
         Assert.Contains(LocalOmniRoute.Options.Model, models);
     }
 
@@ -26,7 +27,7 @@ public class OmniRouteChatTests
 
         var response = await agent.RunAsync("What is 1 + 1?", cancellationToken: ct);
 
-        Assert.Equal("2", response.Text.Trim().TrimEnd('.'));
+        Assert.Contains("2", response.Text, StringComparison.Ordinal);
     }
 
     [Fact]

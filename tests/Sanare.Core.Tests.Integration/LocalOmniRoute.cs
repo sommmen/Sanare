@@ -35,11 +35,35 @@ internal static class LocalOmniRoute
             }
 
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
-            return [.. json.RootElement.GetProperty("data").EnumerateArray().Select(model => model.GetProperty("id").GetString()!)];
+            return ParseModelIds(json.RootElement);
         }
         catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or JsonException && !cancellationToken.IsCancellationRequested)
         {
             return null;
         }
+    }
+
+    private static List<string> ParseModelIds(JsonElement root)
+    {
+        var ids = new List<string>();
+        if (root.ValueKind != JsonValueKind.Object
+            || !root.TryGetProperty("data", out var data)
+            || data.ValueKind != JsonValueKind.Array)
+        {
+            return ids;
+        }
+
+        foreach (var model in data.EnumerateArray())
+        {
+            if (model.ValueKind == JsonValueKind.Object
+                && model.TryGetProperty("id", out var id)
+                && id.ValueKind == JsonValueKind.String
+                && id.GetString() is { } value)
+            {
+                ids.Add(value);
+            }
+        }
+
+        return ids;
     }
 }
