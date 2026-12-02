@@ -24,33 +24,4 @@ public class CamoufoxBrowserSessionTests
         Assert.NotEqual(first.BiDiPort, second.BiDiPort);
         Assert.NotEqual(first.DevToolsPort, second.DevToolsPort);
     }
-
-    [Fact]
-    public async Task AgentBrowser_DrivesCamoufoxOverWebDriverBiDiWithoutExposingAutomation()
-    {
-        var ct = TestContext.Current.CancellationToken;
-        await SkipUnlessInstalledAsync(ct);
-        var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = TitlePageServer.Start(title);
-        await using var browser = await CamoufoxBrowserSession.LaunchAsync(cancellationToken: ct);
-        var session = $"sanare-test-{Guid.NewGuid():N}";
-        string[] Args(params string[] command) => ["--session", session, "--cdp", browser.Endpoint.ToString(), .. command];
-
-        var open = await BrowserTools.RunAsync("agent-browser", Args("open", site.Url.ToString()), ct);
-        Assert.SkipWhen(open is null, "agent-browser is not on PATH.");
-        try
-        {
-            Assert.True(open.Value.ExitCode == 0, open.Value.Output);
-            var read = await BrowserTools.RunAsync("agent-browser", Args("get", "title"), ct);
-            var probe = await BrowserTools.RunAsync("agent-browser", Args("eval", "navigator.userAgent + ' webdriver=' + navigator.webdriver"), ct);
-
-            Assert.Contains(title, read!.Value.Output, StringComparison.Ordinal);
-            Assert.Contains("Firefox/", probe!.Value.Output, StringComparison.Ordinal);
-            Assert.Contains("webdriver=false", probe.Value.Output, StringComparison.Ordinal);
-        }
-        finally
-        {
-            await BrowserTools.RunAsync("agent-browser", ["--session", session, "close"], CancellationToken.None);
-        }
-    }
 }

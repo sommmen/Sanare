@@ -60,7 +60,7 @@ public class WebPageExtractorTests
             </html>
             """);
 
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await Browser.BrowserAvailability.LaunchCloakBrowserOrSkipAsync(ct);
         await using var agents = new CopilotAgentFactory(LocalOmniRoute.Options);
         var extractor = new WebPageExtractor(agents, browser.Endpoint);
 
