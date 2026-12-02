@@ -22,7 +22,6 @@ internal static class ScriptGuard
         "System.Collections.Generic",
         "System.Globalization",
         "System.Linq",
-        "System.Runtime.CompilerServices",
         "System.Text",
         "System.Text.Json",
         "System.Text.Json.Nodes",
@@ -43,7 +42,23 @@ internal static class ScriptGuard
         "System.Span", "System.String", "System.StringComparer", "System.StringComparison", "System.StringSplitOptions",
         "System.TimeOnly", "System.TimeSpan", "System.TimeoutException", "System.Tuple", "System.UInt16",
         "System.UInt32", "System.UInt64", "System.Uri", "System.UriKind", "System.ValueTuple", "System.ValueType",
-        "System.Void", "System.Threading.CancellationToken",
+        "System.Void", "System.Threading.CancellationToken", "System.Runtime.CompilerServices.IsExternalInit",
+    };
+
+    // Playwright types that can launch processes, open other contexts, make requests from the host or write files.
+    private static readonly HashSet<string> DeniedPlaywrightTypes = new(StringComparer.Ordinal)
+    {
+        "Playwright", "IPlaywright", "ICDPSession", "IVideo", "IDownload", "IFileChooser",
+    };
+
+    private static readonly string[] DeniedPlaywrightTypePrefixes =
+        ["Browser", "IBrowser", "APIRequest", "IAPIRequest", "APIResponse", "IAPIResponse", "Tracing", "ITracing"];
+
+    // Members that read or write host files, or reach the browser, context or request APIs from a page.
+    private static readonly HashSet<string> DeniedPlaywrightMembers = new(StringComparer.Ordinal)
+    {
+        "Context", "Browser", "APIRequest", "Tracing", "Video", "SetInputFilesAsync", "SetInputFiles",
+        "RouteFromHARAsync", "RouteFromHAR", "SaveAsAsync", "ExposeBindingAsync", "ExposeFunctionAsync",
     };
 
     /// <summary>Returns why <paramref name="compilation"/> is refused, empty when it only touches allowed APIs.</summary>
@@ -75,9 +90,16 @@ internal static class ScriptGuard
                     {
                         problems.Add(Describe(node, "'dynamic' is not allowed."));
                     }
-                    else if (model.GetSymbolInfo(node).Symbol is { } symbol && TypeOf(symbol) is { } type && !IsAllowed(type))
+                    else if (model.GetSymbolInfo(node).Symbol is { } symbol)
                     {
-                        problems.Add(Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts."));
+                        if (TypeOf(symbol) is { } type && !IsAllowed(type))
+                        {
+                            problems.Add(Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts."));
+                        }
+                        else if (IsDeniedPlaywrightMember(symbol))
+                        {
+                            problems.Add(Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts."));
+                        }
                     }
                 }
             }
@@ -124,7 +146,27 @@ internal static class ScriptGuard
         }
 
         var ns = outermost.ContainingNamespace?.ToDisplayString() ?? "";
+        if (ns == PlaywrightNamespace && IsDeniedPlaywrightType(outermost.Name))
+        {
+            return false;
+        }
+
         return AllowedNamespaces.Contains(ns) || AllowedTypes.Contains($"{ns}.{outermost.Name}");
+    }
+
+    private const string PlaywrightNamespace = "Microsoft.Playwright";
+
+    private static bool IsDeniedPlaywrightType(string name) =>
+        DeniedPlaywrightTypes.Contains(name) || DeniedPlaywrightTypePrefixes.Any(prefix => name.StartsWith(prefix, StringComparison.Ordinal));
+
+    private static bool IsDeniedPlaywrightMember(ISymbol symbol)
+    {
+        if (symbol.ContainingType?.ContainingNamespace?.ToDisplayString() != PlaywrightNamespace || symbol is ITypeSymbol)
+        {
+            return false;
+        }
+
+        return DeniedPlaywrightMembers.Contains(symbol.Name) || symbol.Name.Contains("Path", StringComparison.Ordinal);
     }
 
     private static string Describe(SyntaxNode node, string problem)
