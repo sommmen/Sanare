@@ -2,14 +2,20 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using LibGit2Sharp;
 
 namespace Sanare.Core.Scripting;
 
 /// <summary>
-/// Keeps authored extraction scripts on disk, one per page and schema, so later runs reuse them without a model.
-/// Each script is a readable <c>.csx</c> file next to a <c>.json</c> file describing what it extracts.
+/// Keeps authored extraction scripts in a local git repository, one per page and schema, so later runs reuse them
+/// without a model. Each script is a readable <c>.csx</c> file next to a <c>.json</c> file describing what it extracts,
+/// and every save or delete is one commit, so the repository's log is the history of every script.
 /// </summary>
-/// <param name="directory">The folder to keep scripts in. Keep it out of source control; scripts are generated.</param>
+/// <remarks>
+/// Scripts are read from the latest commit, not the working tree, so only committed scripts ever run. The repository
+/// is created on first use. Keep it out of the host project's source control; scripts are generated.
+/// </remarks>
+/// <param name="directory">The repository folder.</param>
 public sealed partial class ScriptStore(string directory)
 {
     /// <summary>The default folder, relative to the working directory.</summary>
@@ -17,82 +23,165 @@ public sealed partial class ScriptStore(string directory)
 
     private static readonly JsonSerializerOptions MetadataOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
-    /// <summary>Gets the folder scripts are kept in.</summary>
+    // LibGit2Sharp repositories are not thread-safe, and two saves must not interleave their commits.
+    private readonly Lock _gate = new();
+
+    /// <summary>Gets the repository folder.</summary>
     public string Directory { get; } = Path.GetFullPath(directory);
 
-    /// <summary>Returns the stored script for <paramref name="url"/> and <paramref name="schema"/>, or <see langword="null"/>.</summary>
+    /// <summary>Returns the committed script for <paramref name="url"/> and <paramref name="schema"/>, or <see langword="null"/>.</summary>
     public StoredScript? Find(Uri url, JsonElement schema)
     {
-        var path = ScriptPath(url, schema);
-
-        // Unreadable metadata or a concurrent Save/Delete counts as a miss so the script is re-authored rather than run unchecked.
-        try
+        var name = FileName(url, schema);
+        lock (_gate)
         {
-            var metadata = JsonSerializer.Deserialize<ScriptMetadata>(File.ReadAllText(MetadataPath(path)), MetadataOptions);
-            if (metadata is null)
+            if (!Repository.IsValid(Directory))
             {
                 return null;
             }
 
-            return new StoredScript(path, File.ReadAllText(path), metadata.AuthoredAt, metadata.ExpectedFields ?? []);
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
-        {
-            return null;
+            using var repository = new Repository(Directory);
+            var commit = repository.Head.Tip;
+            if (commit?[name]?.Target is not Blob script || commit[MetadataName(name)]?.Target is not Blob metadataBlob)
+            {
+                return null;
+            }
+
+            // Unreadable metadata counts as a miss, so the script is re-authored rather than run unchecked.
+            try
+            {
+                var metadata = JsonSerializer.Deserialize<ScriptMetadata>(metadataBlob.GetContentText(), MetadataOptions);
+                return metadata is null
+                    ? null
+                    : new StoredScript(
+                        Path.Combine(Directory, name),
+                        script.GetContentText(),
+                        metadata.AuthoredAt,
+                        metadata.ExpectedFields ?? [],
+                        LastCommitTouching(repository, name)?.Sha ?? commit.Sha);
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
         }
     }
 
-    /// <summary>Stores <paramref name="script"/> for <paramref name="url"/> and <paramref name="schema"/>, replacing any earlier one.</summary>
+    /// <summary>Stores and commits <paramref name="script"/> for <paramref name="url"/> and <paramref name="schema"/>, replacing any earlier one.</summary>
     /// <param name="url">The page the script extracts from.</param>
     /// <param name="schema">The schema the script returns.</param>
     /// <param name="script">The script source.</param>
     /// <param name="expectedFields">Paths the script filled when it was verified; a later run leaving one empty counts as broken.</param>
-    public StoredScript Save(Uri url, JsonElement schema, string script, IReadOnlyList<string>? expectedFields = null)
+    /// <param name="reason">Why the script was written, recorded in the commit message, for example why the old one broke.</param>
+    public StoredScript Save(
+        Uri url,
+        JsonElement schema,
+        string script,
+        IReadOnlyList<string>? expectedFields = null,
+        string? reason = null)
     {
+        ArgumentNullException.ThrowIfNull(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
 
-        System.IO.Directory.CreateDirectory(Directory);
-        var path = ScriptPath(url, schema);
+        var name = FileName(url, schema);
         var authoredAt = DateTimeOffset.UtcNow;
         expectedFields ??= [];
-        WriteAtomically(path, script);
-        WriteAtomically(
-            MetadataPath(path),
-            JsonSerializer.Serialize(new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields), MetadataOptions));
-        return new StoredScript(path, script, authoredAt, expectedFields);
+
+        lock (_gate)
+        {
+            using var repository = Open();
+            var replaces = repository.Head.Tip?[name] is not null;
+            File.WriteAllText(Path.Combine(Directory, name), script);
+            File.WriteAllText(
+                Path.Combine(Directory, MetadataName(name)),
+                JsonSerializer.Serialize(new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields), MetadataOptions));
+
+            var subject = $"{(replaces ? "Rewrite" : "Add")} script for {url}";
+            var commit = Commit(repository, [name, MetadataName(name)], reason is null ? subject : $"{subject}\n\n{reason}");
+            return new StoredScript(Path.Combine(Directory, name), script, authoredAt, expectedFields, commit.Sha);
+        }
     }
 
-    /// <summary>Removes the stored script for <paramref name="url"/> and <paramref name="schema"/>, if any.</summary>
+    /// <summary>Removes and commits the removal of the script for <paramref name="url"/> and <paramref name="schema"/>, if any.</summary>
     public void Delete(Uri url, JsonElement schema)
     {
-        var path = ScriptPath(url, schema);
-        File.Delete(path);
-        File.Delete(MetadataPath(path));
+        var name = FileName(url, schema);
+        lock (_gate)
+        {
+            if (!Repository.IsValid(Directory))
+            {
+                return;
+            }
+
+            using var repository = new Repository(Directory);
+            if (repository.Head.Tip?[name] is null)
+            {
+                return;
+            }
+
+            File.Delete(Path.Combine(Directory, name));
+            File.Delete(Path.Combine(Directory, MetadataName(name)));
+            Commit(repository, [name, MetadataName(name)], $"Remove script for {url}");
+        }
     }
 
-    internal string ScriptPath(Uri url, JsonElement schema)
+    /// <summary>Returns the commits that changed the script for <paramref name="url"/> and <paramref name="schema"/>, newest first.</summary>
+    public IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema)
+    {
+        var name = FileName(url, schema);
+        lock (_gate)
+        {
+            if (!Repository.IsValid(Directory))
+            {
+                return [];
+            }
+
+            using var repository = new Repository(Directory);
+            return [.. CommitsTouching(repository, name)
+                .Select(commit => new ScriptRevision(commit.Sha, commit.Author.When, commit.Message.TrimEnd()))];
+        }
+    }
+
+    internal string ScriptPath(Uri url, JsonElement schema) => Path.Combine(Directory, FileName(url, schema));
+
+    internal static string FileName(Uri url, JsonElement schema)
     {
         var key = $"{url.AbsoluteUri}\n{JsonSerializer.Serialize(schema)}";
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
         var name = UnsafeChars().Replace($"{url.Host}{url.AbsolutePath}", "-").Trim('-');
-        return Path.Combine(Directory, $"{(name.Length > 60 ? name[..60] : name)}-{hash}.csx");
+        return $"{(name.Length > 60 ? name[..60] : name)}-{hash}.csx";
     }
 
-    private static void WriteAtomically(string path, string content)
+    private Repository Open()
     {
-        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
-        try
+        if (!Repository.IsValid(Directory))
         {
-            File.WriteAllText(temp, content);
-            File.Move(temp, path, overwrite: true);
+            System.IO.Directory.CreateDirectory(Directory);
+            Repository.Init(Directory);
         }
-        finally
-        {
-            File.Delete(temp);
-        }
+
+        return new Repository(Directory);
     }
 
-    private static string MetadataPath(string scriptPath) => Path.ChangeExtension(scriptPath, ".json");
+    private static Commit Commit(Repository repository, IEnumerable<string> paths, string message)
+    {
+        Commands.Stage(repository, paths);
+
+        // A fixed identity keeps commits working on machines without a git user configured, and marks them as generated.
+        var signature = new Signature("Sanare", "sanare@localhost", DateTimeOffset.UtcNow);
+        return repository.Commit(message, signature, signature, new CommitOptions { AllowEmptyCommit = false });
+    }
+
+    private static Commit? LastCommitTouching(Repository repository, string name) =>
+        CommitsTouching(repository, name).FirstOrDefault();
+
+    // The store only ever commits linearly, so each commit has at most one parent to compare the file against.
+    // QueryBy follows a path's history only while it exists, so it misses the commit that deletes it.
+    private static IEnumerable<Commit> CommitsTouching(Repository repository, string name) =>
+        repository.Commits.Where(commit =>
+            commit[name]?.Target.Sha != commit.Parents.FirstOrDefault()?[name]?.Target.Sha);
+
+    private static string MetadataName(string scriptName) => Path.ChangeExtension(scriptName, ".json");
 
     [GeneratedRegex("[^A-Za-z0-9]+")]
     private static partial Regex UnsafeChars();
@@ -101,8 +190,15 @@ public sealed partial class ScriptStore(string directory)
 }
 
 /// <summary>A script kept in a <see cref="ScriptStore"/>.</summary>
-/// <param name="Path">The script file.</param>
-/// <param name="Script">The script source.</param>
+/// <param name="Path">The script file in the repository's working tree.</param>
+/// <param name="Script">The committed script source.</param>
 /// <param name="AuthoredAt">When the agent wrote it.</param>
 /// <param name="ExpectedFields">Paths the script filled when it was verified.</param>
-public sealed record StoredScript(string Path, string Script, DateTimeOffset AuthoredAt, IReadOnlyList<string> ExpectedFields);
+/// <param name="Commit">The id of the commit that last changed the script.</param>
+public sealed record StoredScript(string Path, string Script, DateTimeOffset AuthoredAt, IReadOnlyList<string> ExpectedFields, string Commit);
+
+/// <summary>One commit in a script's history.</summary>
+/// <param name="Commit">The commit id.</param>
+/// <param name="When">When it was committed.</param>
+/// <param name="Message">The commit message.</param>
+public sealed record ScriptRevision(string Commit, DateTimeOffset When, string Message);
