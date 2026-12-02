@@ -4,6 +4,8 @@ namespace Sanare.Core.Tests.Integration.Browser;
 
 public class ScraplingBrowserSessionTests
 {
+    private static readonly HttpClient Http = new();
+
     [Fact]
     public async Task LaunchAsync_RunsSeveralBrowsersSideBySide()
     {
@@ -14,10 +16,9 @@ public class ScraplingBrowserSessionTests
         await using var second = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
 
         Assert.NotEqual(first.CdpPort, second.CdpPort);
-        using var http = new HttpClient();
         foreach (var browser in new[] { first, second })
         {
-            var version = await http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), ct);
+            var version = await Http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), ct);
             Assert.Contains("webSocketDebuggerUrl", version, StringComparison.Ordinal);
         }
     }
@@ -31,8 +32,9 @@ public class ScraplingBrowserSessionTests
         var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
         await browser.DisposeAsync();
 
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
-        await Assert.ThrowsAnyAsync<Exception>(() => http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), ct));
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAnyAsync<Exception>(() => Http.GetStringAsync(new Uri(browser.CdpEndpoint, "json/version"), timeout.Token));
     }
 
     [Fact]

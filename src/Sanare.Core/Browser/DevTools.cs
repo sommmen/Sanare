@@ -5,6 +5,8 @@ namespace Sanare.Core.Browser;
 
 internal static class DevTools
 {
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
+
     public static Uri Endpoint(int port) => new($"http://127.0.0.1:{port}");
 
     public static int FreeLoopbackPort()
@@ -23,14 +25,13 @@ internal static class DevTools
         TimeSpan timeout,
         CancellationToken cancellationToken)
     {
-        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
         var deadline = DateTimeOffset.UtcNow.Add(timeout);
 
         while (DateTimeOffset.UtcNow < deadline)
         {
             try
             {
-                var version = await http.GetStringAsync(new Uri(endpoint, "json/version"), cancellationToken).ConfigureAwait(false);
+                var version = await Http.GetStringAsync(new Uri(endpoint, "json/version"), cancellationToken).ConfigureAwait(false);
                 if (isExpected(version))
                 {
                     return;
