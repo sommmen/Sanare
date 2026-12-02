@@ -30,7 +30,7 @@ public static class BrowserTooling
     // Covers every step of one install (venv, pip, browser download), each of which may take up to StepTimeout.
     private static readonly TimeSpan InstallBudget = TimeSpan.FromMinutes(45);
     private static readonly TimeSpan FailureCooldown = TimeSpan.FromMinutes(10);
-    private static readonly ConcurrentDictionary<string, Lazy<Task<string>>> Installs = new();
+    private static readonly ConcurrentDictionary<string, Lazy<Task<EnsureResult>>> Installs = new();
     private static readonly ConcurrentDictionary<string, (DateTimeOffset At, Exception Error)> Failures = new();
 
     /// <summary>Gets the directory managed tools are installed under.</summary>
@@ -168,10 +168,21 @@ public static class BrowserTooling
             throw new InvalidOperationException(failure.Error.Message, failure.Error);
         }
 
-        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<string>>(() => EnsureUnderLockAsync(tool, manifestFile, ReadManifest(tool, manifestFile), install)));
+        // A cached path is dropped when its files are gone (another process updated the tool) or when it is a fallback
+        // to an old version, so the update is retried once the cooldown has passed.
+        if (Installs.TryGetValue(tool, out var cached)
+            && cached.IsValueCreated
+            && cached.Value.IsCompletedSuccessfully
+            && cached.Value.Result is var result
+            && (!File.Exists(result.Executable) || (result.FellBack && DateTimeOffset.UtcNow - result.At >= FailureCooldown)))
+        {
+            Installs.TryRemove(new(tool, cached));
+        }
+
+        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<EnsureResult>>(() => EnsureCoreAsync(tool, manifestFile, ReadManifest(tool, manifestFile), install)));
         try
         {
-            return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return (await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false)).Executable;
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
@@ -182,6 +193,13 @@ public static class BrowserTooling
     }
 
     internal static async Task<string> EnsureUnderLockAsync(
+        string tool,
+        string manifestFile,
+        string manifest,
+        Func<string, string, CancellationToken, Task<string>> install) =>
+        (await EnsureCoreAsync(tool, manifestFile, manifest, install).ConfigureAwait(false)).Executable;
+
+    private static async Task<EnsureResult> EnsureCoreAsync(
         string tool,
         string manifestFile,
         string manifest,
@@ -200,7 +218,7 @@ public static class BrowserTooling
             var current = await ReadCurrentAsync(currentFile, budget.Token).ConfigureAwait(false);
             if (current is { InstalledStamp: var installed, Executable: var executable } && installed == stamp && File.Exists(executable))
             {
-                return executable;
+                return new EnsureResult(executable, false, DateTimeOffset.UtcNow);
             }
 
             // Each pin installs into its own folder and only replaces the current one once it fully works, so a failed
@@ -214,14 +232,14 @@ public static class BrowserTooling
                 var installedExecutable = await install(versionDir, manifestFile, budget.Token).ConfigureAwait(false);
                 await File.WriteAllTextAsync(currentFile, $"{stamp}\n{installedExecutable}\n", CancellationToken.None).ConfigureAwait(false);
                 RemoveOtherVersions(toolRoot, versionDir);
-                return installedExecutable;
+                return new EnsureResult(installedExecutable, false, DateTimeOffset.UtcNow);
             }
             catch (Exception exception) when (current is { Executable: var previous } && File.Exists(previous)
                 && exception is InvalidOperationException or IOException or UnauthorizedAccessException or OperationCanceledException)
             {
                 TryDeleteDirectory(versionDir);
                 Trace.TraceWarning($"Sanare could not update {tool}, so it keeps using the installed version: {exception.Message}");
-                return previous;
+                return new EnsureResult(previous, true, DateTimeOffset.UtcNow);
             }
             catch
             {
@@ -415,6 +433,8 @@ public static class BrowserTooling
     }
 
     internal sealed record CommandResult(int ExitCode, string Output, string Error);
+
+    private sealed record EnsureResult(string Executable, bool FellBack, DateTimeOffset At);
 
     private sealed record Installed(string InstalledStamp, string Executable);
 }
