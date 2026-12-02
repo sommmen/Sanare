@@ -35,21 +35,21 @@ public sealed partial class ScriptStore(string directory)
         var name = FileName(url, schema);
         lock (_gate)
         {
-            if (!Repository.IsValid(Directory))
-            {
-                return null;
-            }
-
-            using var repository = new Repository(Directory);
-            var commit = repository.Head.Tip;
-            if (commit?[name]?.Target is not Blob script || commit[MetadataName(name)]?.Target is not Blob metadataBlob)
-            {
-                return null;
-            }
-
-            // Unreadable metadata counts as a miss, so the script is re-authored rather than run unchecked.
+            // An unreadable repository or metadata counts as a miss, so the script is re-authored rather than run unchecked.
             try
             {
+                if (!Repository.IsValid(Directory))
+                {
+                    return null;
+                }
+
+                using var repository = new Repository(Directory);
+                var commit = repository.Head.Tip;
+                if (commit?[name]?.Target is not Blob script || commit[MetadataName(name)]?.Target is not Blob metadataBlob)
+                {
+                    return null;
+                }
+
                 var metadata = JsonSerializer.Deserialize<ScriptMetadata>(metadataBlob.GetContentText(), MetadataOptions);
                 return metadata is null
                     ? null
@@ -60,7 +60,7 @@ public sealed partial class ScriptStore(string directory)
                         metadata.ExpectedFields ?? [],
                         LastCommitTouching(repository, name)?.Sha ?? commit.Sha);
             }
-            catch (JsonException)
+            catch (Exception exception) when (exception is JsonException or LibGit2SharpException or IOException)
             {
                 return null;
             }
@@ -165,15 +165,29 @@ public sealed partial class ScriptStore(string directory)
 
     private static Commit Commit(Repository repository, IEnumerable<string> paths, string message)
     {
-        Commands.Stage(repository, paths);
+        var stagedPaths = paths.ToArray();
 
         // A fixed identity keeps commits working on machines without a git user configured, and marks them as generated.
         var signature = new Signature("Sanare", "sanare@localhost", DateTimeOffset.UtcNow);
-        return repository.Commit(message, signature, signature, new CommitOptions { AllowEmptyCommit = false });
+
+        // Another process on the same repository can briefly hold the index lock; retry rather than lose an authored script.
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                Commands.Stage(repository, stagedPaths);
+                return repository.Commit(message, signature, signature, new CommitOptions { AllowEmptyCommit = false });
+            }
+            catch (LockedFileException) when (attempt < 5)
+            {
+                Thread.Sleep(100 * attempt);
+            }
+        }
     }
 
+    // The script exists at HEAD here, so the path-limited log's first entry is its last change, found natively.
     private static Commit? LastCommitTouching(Repository repository, string name) =>
-        CommitsTouching(repository, name).FirstOrDefault();
+        repository.Commits.QueryBy(name).FirstOrDefault()?.Commit;
 
     // The store only ever commits linearly, so each commit has at most one parent to compare the file against.
     // QueryBy follows a path's history only while it exists, so it misses the commit that deletes it.
