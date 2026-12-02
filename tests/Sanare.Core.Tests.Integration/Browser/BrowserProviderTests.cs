@@ -84,7 +84,7 @@ public class BrowserProviderTests
             $"{ExternalBrowserSession.EndpointVariable} is set.");
         var available = await AvailableLaunchedBackendAsync(ct);
 
-        await using var browser = await BrowserLauncher.LaunchAsync([BrowserBackend.External, available], cancellationToken: ct);
+        await using var browser = await LaunchFallbackOrSkipAsync(available, ct);
 
         Assert.Equal(available, BackendOf(browser));
     }
@@ -99,13 +99,41 @@ public class BrowserProviderTests
         }
 
         await BrowserAvailability.SkipUnlessAvailableAsync(backend, ct);
-        return backend == BrowserBackend.CloakBrowser
-            ? await BrowserAvailability.LaunchCloakBrowserOrSkipAsync(ct)
-            : await BrowserLauncher.LaunchAsync(backend, cancellationToken: ct);
+        return await LaunchInstalledAsync(backend, ct);
     }
 
+    private static async Task<IBrowserSession> LaunchInstalledAsync(BrowserBackend backend, CancellationToken ct) =>
+        backend == BrowserBackend.CloakBrowser
+            ? await BrowserAvailability.LaunchCloakBrowserOrSkipAsync(ct)
+            : await BrowserLauncher.LaunchAsync(backend, cancellationToken: ct);
+
     private static async Task<IBrowserSession> LaunchFirstAvailableAsync(CancellationToken ct) =>
-        await BrowserLauncher.LaunchAsync(await AvailableLaunchedBackendAsync(ct), cancellationToken: ct);
+        await LaunchInstalledAsync(await AvailableLaunchedBackendAsync(ct), ct);
+
+    private static async Task<IBrowserSession> LaunchFallbackOrSkipAsync(BrowserBackend available, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(45);
+        while (true)
+        {
+            try
+            {
+                return await BrowserLauncher.LaunchAsync([BrowserBackend.External, available], cancellationToken: ct);
+            }
+            catch (AggregateException exception) when (available == BrowserBackend.CloakBrowser && IsSeatTaken(exception))
+            {
+                if (DateTimeOffset.UtcNow >= deadline)
+                {
+                    Assert.Skip($"The CloakBrowser license's session seat stayed taken: {exception.InnerExceptions[^1].Message}");
+                }
+            }
+
+            await Task.Delay(TimeSpan.FromSeconds(5), ct);
+        }
+    }
+
+    private static bool IsSeatTaken(AggregateException exception) =>
+        exception.InnerExceptions.Any(failure => failure.InnerException is CloakBrowser.CloakBrowserLicenseError license
+            && license.Message.Contains("session limit", StringComparison.OrdinalIgnoreCase));
 
     private static async Task<BrowserBackend> AvailableLaunchedBackendAsync(CancellationToken ct)
     {
