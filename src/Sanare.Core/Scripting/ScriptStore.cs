@@ -24,24 +24,22 @@ public sealed partial class ScriptStore(string directory)
     public StoredScript? Find(Uri url, JsonElement schema)
     {
         var path = ScriptPath(url, schema);
-        if (!File.Exists(path))
+
+        // Unreadable metadata or a concurrent Save/Delete counts as a miss so the script is re-authored rather than run unchecked.
+        try
+        {
+            var metadata = JsonSerializer.Deserialize<ScriptMetadata>(File.ReadAllText(MetadataPath(path)), MetadataOptions);
+            if (metadata is null)
+            {
+                return null;
+            }
+
+            return new StoredScript(path, File.ReadAllText(path), metadata.AuthoredAt, metadata.ExpectedFields ?? []);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
-
-        ScriptMetadata? metadata = null;
-        if (File.Exists(MetadataPath(path)))
-        {
-            try
-            {
-                metadata = JsonSerializer.Deserialize<ScriptMetadata>(File.ReadAllText(MetadataPath(path)), MetadataOptions);
-            }
-            catch (JsonException)
-            {
-            }
-        }
-
-        return new StoredScript(path, File.ReadAllText(path), metadata?.AuthoredAt ?? File.GetLastWriteTimeUtc(path), metadata?.ExpectedFields ?? []);
     }
 
     /// <summary>Stores <paramref name="script"/> for <paramref name="url"/> and <paramref name="schema"/>, replacing any earlier one.</summary>
