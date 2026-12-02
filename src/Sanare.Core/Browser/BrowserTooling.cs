@@ -198,7 +198,7 @@ public static class BrowserTooling
             await using var gate = await AcquireLockAsync(Path.Combine(toolRoot, ".lock"), lockWait.Token).ConfigureAwait(false);
             using var budget = new CancellationTokenSource(InstallBudget);
             var current = await ReadCurrentAsync(currentFile, budget.Token).ConfigureAwait(false);
-            if (current is { Stamp: var installed, Executable: var executable } && installed == stamp && File.Exists(executable))
+            if (current is { InstalledStamp: var installed, Executable: var executable } && installed == stamp && File.Exists(executable))
             {
                 return executable;
             }
@@ -416,5 +416,5 @@ public static class BrowserTooling
 
     internal sealed record CommandResult(int ExitCode, string Output, string Error);
 
-    private sealed record Installed(string Stamp, string Executable);
+    private sealed record Installed(string InstalledStamp, string Executable);
 }
