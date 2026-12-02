@@ -58,12 +58,20 @@ through environment variables:
 Browsing uses [CloakBrowser](https://cloakbrowser.dev) (stealth Chromium)
 launched with a DevTools port, and the agent-browser CLI attached to it as an
 MCP server. `CopilotAgentFactory` registers that server and approves only its
-tool calls; the harness's built-in shell and file tools are rejected. The
-sample opens <https://example.com> through the agent and prints the page title.
+tool calls; the harness's built-in shell and file tools are rejected.
+
+`WebPageExtractor` fills a schema type from a page: the agent opens it with
+agent-browser and submits the result through a host tool whose parameters are
+the schema's JSON Schema, so the result arrives typed and is deserialized
+against the same contract. Schema properties are always nullable, and the agent
+leaves a field `null` when the page does not show it. The sample extracts its
+`WebPageInfo` schema (strings, numbers, booleans) from <https://example.com>,
+or from a URL passed as the first argument, and prints the filled object.
 The integration tests talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
-a sum, appended instructions, multi-turn memory within a session, and several
-agents sharing one runtime. They skip when the gateway does not answer, as in
+a sum, appended instructions, multi-turn memory within a session, several
+agents sharing one runtime, and schema extraction from a local page with random
+values. They skip when the gateway does not answer, as in
 CI, and the browser test also skips without `CLOAKBROWSER_LICENSE_KEY`.
 
 ## Contributing
