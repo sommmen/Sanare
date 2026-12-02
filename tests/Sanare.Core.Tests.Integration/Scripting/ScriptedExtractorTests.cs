@@ -85,6 +85,34 @@ public sealed class ScriptedExtractorTests : IDisposable
         Assert.Equal(ScriptFailure.NoData, broken.Failure);
     }
 
+    [Fact]
+    public async Task ExtractAsync_RewritesAScriptThatKeepsThrowingAfterARedesign()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        await LocalOmniRoute.SkipUnlessReachableAsync(ct);
+        var fixture = ProductFixture.Random() with { OnSale = true };
+        await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Create<Product>();
+        // Waiting for an element the redesign removed makes the script throw rather than return empty data.
+        store.Save(site.Url, schema, """
+            await Page.GotoAsync(Url);
+            await Page.Locator("#product-name").WaitForAsync(new LocatorWaitForOptions { Timeout = 2000 });
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Page.Locator("#product-name").InnerTextAsync() });
+            """);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        await using var agents = new CopilotAgentFactory(LocalOmniRoute.Options);
+
+        var repaired = await Extractor(agents, browser, runner, store).ExtractAsync<Product>(site.Url, ct);
+
+        Assert.Equal(ExtractionSource.Repaired, repaired.Source);
+        Assert.Equal(ScriptFailure.Runtime, repaired.Breakage?.Failure);
+        AssertMatches(fixture, repaired.Data);
+        Assert.Equal(2, store.History(site.Url, schema).Count);
+    }
+
     private static ScriptedExtractor Extractor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
         new(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
 

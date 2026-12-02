@@ -21,9 +21,9 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 
 /// <summary>
 /// Extracts a schema from a page by running a stored Playwright script, so repeated extraction costs no model tokens.
-/// The agent is only called when no script exists yet, or when the stored script breaks because the page probably changed
-/// (it no longer compiles or yields no, invalid or incomplete data) and <see cref="RepairBrokenScripts"/> is on. Timeouts and
-/// runtime errors are thrown as <see cref="ScriptBrokenException"/> without touching the stored script.
+/// The agent is only called when no script exists yet, or when the stored script breaks and <see cref="RepairBrokenScripts"/>
+/// is on. A script that no longer compiles or yields no, invalid or incomplete data is rewritten at once; one that throws
+/// or times out is run once more first, because that can be a passing hiccup, and rewritten only if it fails again.
 /// </summary>
 public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store)
 {
@@ -57,16 +57,42 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             return await AuthorAsync(url, schema, ExtractionSource.Authored, breakage: null, cancellationToken).ConfigureAwait(false);
         }
 
+        ScriptBrokenException breakage;
         try
         {
-            var data = await runner.RunAsync(stored.Script, url, schema, stored.ExpectedFields, cancellationToken: cancellationToken)
-                .ConfigureAwait(false);
-            return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
+            return await RunStoredAsync(stored, url, schema, cancellationToken).ConfigureAwait(false);
         }
-        catch (ScriptBrokenException breakage) when (RepairBrokenScripts && PageProbablyChanged(breakage))
+        catch (ScriptBrokenException exception) when (RepairBrokenScripts)
         {
-            return await AuthorAsync(url, schema, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
+            breakage = exception;
         }
+
+        // A throw or timeout can be a passing network or site hiccup, so the script gets one more run before it is
+        // rewritten. Removed elements also surface this way, which is why a second failure does count as a change.
+        if (!PageProbablyChanged(breakage))
+        {
+            try
+            {
+                return await RunStoredAsync(stored, url, schema, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ScriptBrokenException retryBreakage)
+            {
+                breakage = retryBreakage;
+            }
+        }
+
+        return await AuthorAsync(url, schema, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
+        StoredScript stored,
+        Uri url,
+        JsonElement schema,
+        CancellationToken cancellationToken)
+    {
+        var data = await runner.RunAsync(stored.Script, url, schema, stored.ExpectedFields, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
     }
 
     // Timeouts and runtime errors are often transient (network, navigation), so they are thrown instead of overwriting a good script.
