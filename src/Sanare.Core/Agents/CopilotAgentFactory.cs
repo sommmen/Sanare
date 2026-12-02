@@ -77,9 +77,14 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
             {
                 await client.StartAsync(cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException)
+            catch (Exception exception)
             {
                 await client.DisposeAsync().ConfigureAwait(false);
+                if (exception is OperationCanceledException)
+                {
+                    throw;
+                }
+
                 throw new CopilotRuntimeUnavailableException(
                     $"The Copilot runtime could not be started; an authenticated 'copilot' CLI is required. ({exception.Message})",
                     exception);
