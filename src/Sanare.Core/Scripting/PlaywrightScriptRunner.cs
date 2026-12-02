@@ -16,7 +16,7 @@ namespace Sanare.Core.Scripting;
 /// <remarks>
 /// Scripts run in-process with full trust. Only run scripts this application authored or a person reviewed.
 /// </remarks>
-public sealed class PlaywrightScriptRunner(CloakBrowserSession browser)
+public sealed class PlaywrightScriptRunner(IBrowserSession browser)
 {
     /// <summary>The time a script may take before it counts as broken.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
@@ -32,6 +32,8 @@ public sealed class PlaywrightScriptRunner(CloakBrowserSession browser)
             "System.Text.RegularExpressions",
             "System.Threading.Tasks",
             "Microsoft.Playwright");
+
+    private const int MaxCachedScripts = 64;
 
     private static readonly ConcurrentDictionary<string, Script<string>> Compiled = new(StringComparer.Ordinal);
 
@@ -118,7 +120,16 @@ public sealed class PlaywrightScriptRunner(CloakBrowserSession browser)
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
 
-        var context = await browser.NewContextAsync().ConfigureAwait(false);
+        IBrowserContext context;
+        try
+        {
+            context = await browser.NewContextAsync().ConfigureAwait(false);
+        }
+        catch (PlaywrightException exception)
+        {
+            throw new ScriptBrokenException(ScriptFailure.Runtime, $"The browser could not open a page: {exception.Message}", exception);
+        }
+
         try
         {
             var page = await context.NewPageAsync().ConfigureAwait(false);
@@ -139,10 +150,37 @@ public sealed class PlaywrightScriptRunner(CloakBrowserSession browser)
         }
         finally
         {
-            await context.CloseAsync().ConfigureAwait(false);
+            // A context torn down by a crashed browser or a timed-out script throws on close; that must not replace the real outcome.
+            try
+            {
+                await context.CloseAsync().ConfigureAwait(false);
+            }
+            catch (PlaywrightException)
+            {
+            }
         }
     }
 
-    private static Script<string> Prepare(string script) =>
-        Compiled.GetOrAdd(script, static source => CSharpScript.Create<string>(source, Options, typeof(ScriptGlobals)));
+    private static Script<string> Prepare(string script)
+    {
+        if (Compiled.TryGetValue(script, out var cached))
+        {
+            return cached;
+        }
+
+        var compiled = CSharpScript.Create<string>(script, Options, typeof(ScriptGlobals));
+        if (compiled.Compile().Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error))
+        {
+            return compiled;
+        }
+
+        // Only working scripts are cached, and the cache is bounded so a long-running host that keeps re-authoring
+        // scripts does not hold every old compilation forever.
+        if (Compiled.Count >= MaxCachedScripts)
+        {
+            Compiled.Clear();
+        }
+
+        return Compiled.GetOrAdd(script, compiled);
+    }
 }

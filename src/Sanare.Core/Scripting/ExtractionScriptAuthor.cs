@@ -11,7 +11,7 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, CloakBrowserSession browser)
+public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserSession browser)
 {
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";

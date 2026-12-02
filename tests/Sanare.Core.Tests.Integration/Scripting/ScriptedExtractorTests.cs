@@ -15,12 +15,12 @@ public sealed class ScriptedExtractorTests : IDisposable
     public async Task ExtractAsync_AuthorsOnceThenRunsTheScriptWithoutAModelAndRepairsItWhenThePageChanges()
     {
         var ct = TestContext.Current.CancellationToken;
-        PlaywrightScriptRunnerTests.SkipUnlessCloakBrowser();
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
         await LocalOmniRoute.SkipUnlessReachableAsync(ct);
 
         var first = ProductFixture.Random() with { OnSale = true };
         await using var site = StaticPageServer.Start(first.Html);
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
         var runner = new PlaywrightScriptRunner(browser);
         var store = new ScriptStore(_scripts);
 
@@ -59,10 +59,10 @@ public sealed class ScriptedExtractorTests : IDisposable
     public async Task ExtractAsync_WithRepairOff_ReportsTheBrokenScript()
     {
         var ct = TestContext.Current.CancellationToken;
-        PlaywrightScriptRunnerTests.SkipUnlessCloakBrowser();
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
         var fixture = ProductFixture.Random();
         await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
         await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
         var store = new ScriptStore(_scripts);
         store.Save(site.Url, SchemaJson.Create<Product>(), """
@@ -78,7 +78,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         Assert.Equal(ScriptFailure.NoData, broken.Failure);
     }
 
-    private static ScriptedExtractor Extractor(CopilotAgentFactory agents, CloakBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
+    private static ScriptedExtractor Extractor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
         new(new ExtractionScriptAuthor(agents, browser), runner, store);
 
     private static void AssertMatches(ProductFixture expected, Product actual)

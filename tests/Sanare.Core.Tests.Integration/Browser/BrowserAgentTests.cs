@@ -12,13 +12,29 @@ public class BrowserAgentTests
     {
         var ct = TestContext.Current.CancellationToken;
         Assert.SkipWhen(
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLOAKBROWSER_LICENSE_KEY")),
+            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable)),
             "CLOAKBROWSER_LICENSE_KEY is not set.");
         await LocalOmniRoute.SkipUnlessReachableAsync(ct);
 
-        var title = $"Sanare {Guid.NewGuid():N}";
-        await using var site = StaticPageServer.Start($"<!doctype html><html><head><title>{title}</title></head><body>hi</body></html>");
         await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await AssertAgentReadsPageTitleAsync(browser, ct);
+    }
+
+    [Fact]
+    public async Task Agent_ReadsPageTitleThroughScrapling()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await ScraplingChromium.SkipUnlessInstalledAsync(ct);
+        await LocalOmniRoute.SkipUnlessReachableAsync(ct);
+
+        await using var browser = await ScraplingBrowserSession.LaunchAsync(cancellationToken: ct);
+        await AssertAgentReadsPageTitleAsync(browser, ct);
+    }
+
+    private static async Task AssertAgentReadsPageTitleAsync(IBrowserSession browser, CancellationToken ct)
+    {
+        var title = $"Sanare {Guid.NewGuid():N}";
+        await using var site = StaticPageServer.StartWithTitle(title);
         await using var factory = new CopilotAgentFactory(LocalOmniRoute.Options);
         var agent = await factory.CreateAsync(
             "You browse the web with the agent-browser tools. Reply with the requested value only.",

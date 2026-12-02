@@ -23,6 +23,10 @@ internal sealed class StaticPageServer : IAsyncDisposable
 
     public string Html { get; set; }
 
+    /// <summary>Starts a server whose page carries only <paramref name="title"/>.</summary>
+    public static StaticPageServer StartWithTitle(string title) =>
+        Start($"<!doctype html><html><head><title>{title}</title></head><body>hi</body></html>");
+
     public static StaticPageServer Start(string html)
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);

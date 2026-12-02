@@ -28,11 +28,11 @@ public class PlaywrightScriptRunnerTests
     public async Task RunAsync_ReadsTheCurrentPageOnEveryRunAndReportsALayoutChangeAsBroken()
     {
         var ct = TestContext.Current.CancellationToken;
-        SkipUnlessCloakBrowser();
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
         var schema = SchemaJson.Create<Product>();
         var first = ProductFixture.Random();
         await using var site = StaticPageServer.Start(first.Html);
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
         var runner = new PlaywrightScriptRunner(browser);
 
         var data = await runner.RunAsync(Script, site.Url, schema, cancellationToken: ct);
@@ -55,9 +55,9 @@ public class PlaywrightScriptRunnerTests
     public async Task RunAsync_ReportsAScriptThatThrowsAsARuntimeFailure()
     {
         var ct = TestContext.Current.CancellationToken;
-        SkipUnlessCloakBrowser();
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
         await using var site = StaticPageServer.Start(ProductFixture.Random().Html);
-        await using var browser = await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
 
         var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => new PlaywrightScriptRunner(browser).RunAsync(
             "await Page.GotoAsync(Url); throw new InvalidOperationException(\"selector gone\");",
@@ -68,9 +68,4 @@ public class PlaywrightScriptRunnerTests
         Assert.Equal(ScriptFailure.Runtime, broken.Failure);
         Assert.Contains("selector gone", broken.Message, StringComparison.Ordinal);
     }
-
-    internal static void SkipUnlessCloakBrowser() =>
-        Assert.SkipWhen(
-            string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CLOAKBROWSER_LICENSE_KEY")),
-            "CLOAKBROWSER_LICENSE_KEY is not set.");
 }
