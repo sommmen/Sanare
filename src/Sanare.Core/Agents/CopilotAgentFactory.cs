@@ -1,5 +1,6 @@
 using GitHub.Copilot;
 using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
 
 namespace Sanare.Core.Agents;
 
@@ -32,30 +33,48 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
     /// </param>
     /// <param name="cancellationToken">Cancels starting the runtime.</param>
     /// <exception cref="CopilotRuntimeUnavailableException">The <c>copilot</c> runtime could not be started.</exception>
-    public async Task<AIAgent> CreateAsync(
+    public Task<AIAgent> CreateAsync(
         string instructions,
         IReadOnlyDictionary<string, McpServerConfig>? mcpServers = null,
+        CancellationToken cancellationToken = default) =>
+        CreateAsync(instructions, mcpServers, tools: null, cancellationToken);
+
+    /// <summary>Creates an agent that may also call host-implemented <paramref name="tools"/>.</summary>
+    /// <param name="instructions">Instructions appended to the harness's system message.</param>
+    /// <param name="mcpServers">MCP servers whose tools the agent may call, keyed by server name.</param>
+    /// <param name="tools">Host tools the agent may call, implemented in this process.</param>
+    /// <param name="cancellationToken">Cancels starting the runtime.</param>
+    /// <exception cref="CopilotRuntimeUnavailableException">The <c>copilot</c> runtime could not be started.</exception>
+    public async Task<AIAgent> CreateAsync(
+        string instructions,
+        IReadOnlyDictionary<string, McpServerConfig>? mcpServers,
+        IReadOnlyList<AIFunction>? tools,
         CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(instructions);
 
         var client = await ClientAsync(cancellationToken).ConfigureAwait(false);
-        return client.AsAIAgent(CreateSessionConfig(_options, instructions, mcpServers));
+        return client.AsAIAgent(CreateSessionConfig(_options, instructions, mcpServers, tools));
     }
 
     internal static SessionConfig CreateSessionConfig(
         OmniRouteOptions options,
         string instructions,
-        IReadOnlyDictionary<string, McpServerConfig>? mcpServers = null)
+        IReadOnlyDictionary<string, McpServerConfig>? mcpServers = null,
+        IReadOnlyList<AIFunction>? tools = null)
     {
         var config = CreateBaseSessionConfig(options, instructions);
-        if (mcpServers is { Count: > 0 })
+        mcpServers ??= new Dictionary<string, McpServerConfig>();
+        tools ??= [];
+        if (mcpServers.Count > 0 || tools.Count > 0)
         {
-            // AvailableTools would also filter out MCP tools, so the built-in tools are fenced off by the
+            // AvailableTools would also filter out MCP and host tools, so the built-in tools are fenced off by the
             // permission handler instead.
             config.AvailableTools = null;
             config.McpServers = mcpServers.ToDictionary();
-            config.OnPermissionRequest = new McpOnlyPermissionPolicy(mcpServers.Keys).HandleAsync;
+            config.Tools = [.. tools];
+            config.OnPermissionRequest =
+                new HostToolPermissionPolicy(mcpServers.Keys, tools.Select(tool => tool.Name)).HandleAsync;
         }
 
         return config;

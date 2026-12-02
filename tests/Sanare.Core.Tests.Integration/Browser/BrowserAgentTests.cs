@@ -4,6 +4,7 @@ using Sanare.Core.Browser;
 
 namespace Sanare.Core.Tests.Integration.Browser;
 
+[Collection(CloakBrowserCollection.Name)]
 public class BrowserAgentTests
 {
     [Fact]
