@@ -136,7 +136,7 @@ public sealed class ScraplingBrowserSession : IBrowserSession
             ["-c", ChromiumLocatorScript],
             TimeSpan.FromMinutes(1),
             cancellationToken,
-            BrowserTooling.ScraplingEnvironment).ConfigureAwait(false);
+            BrowserTooling.ScraplingEnvironment(python)).ConfigureAwait(false);
         var path = result is { ExitCode: 0 } ? result.Output.Trim() : null;
         return File.Exists(path)
             ? path

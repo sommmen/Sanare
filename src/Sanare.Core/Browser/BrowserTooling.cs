@@ -25,7 +25,10 @@ public static class BrowserTooling
     /// <summary>The environment variable naming the Python interpreter used to create the managed environments.</summary>
     public const string PythonVariable = "SANARE_PYTHON";
 
-    private static readonly TimeSpan InstallTimeout = TimeSpan.FromMinutes(20);
+    private static readonly TimeSpan StepTimeout = TimeSpan.FromMinutes(20);
+
+    // Covers every step of one install (venv, pip, browser download), each of which may take up to StepTimeout.
+    private static readonly TimeSpan InstallBudget = TimeSpan.FromMinutes(45);
     private static readonly TimeSpan FailureCooldown = TimeSpan.FromMinutes(10);
     private static readonly ConcurrentDictionary<string, Lazy<Task<string>>> Installs = new();
     private static readonly ConcurrentDictionary<string, (DateTimeOffset At, Exception Error)> Failures = new();
@@ -165,7 +168,7 @@ public static class BrowserTooling
             throw new InvalidOperationException(failure.Error.Message, failure.Error);
         }
 
-        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<string>>(() => EnsureUnderLockAsync(tool, manifestFile, install)));
+        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<string>>(() => EnsureUnderLockAsync(tool, manifestFile, ReadManifest(tool, manifestFile), install)));
         try
         {
             return await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -178,56 +181,120 @@ public static class BrowserTooling
         }
     }
 
-    private static async Task<string> EnsureUnderLockAsync(
+    internal static async Task<string> EnsureUnderLockAsync(
         string tool,
         string manifestFile,
+        string manifest,
         Func<string, string, CancellationToken, Task<string>> install)
     {
-        var manifest = ReadManifest(tool, manifestFile);
         var stamp = Stamp(manifest);
-        var root = ToolsDirectory;
-        Directory.CreateDirectory(root);
-        var toolDir = Path.Combine(root, tool);
-        var stampFile = Path.Combine(toolDir, ".sanare-stamp");
-        using var timeout = new CancellationTokenSource(InstallTimeout + TimeSpan.FromMinutes(10));
+        var toolRoot = Path.Combine(ToolsDirectory, tool);
+        Directory.CreateDirectory(toolRoot);
+        var currentFile = Path.Combine(toolRoot, "current");
 
-        await using var gate = await AcquireLockAsync(Path.Combine(root, $"{tool}.lock"), timeout.Token).ConfigureAwait(false);
-        if (File.Exists(stampFile)
-            && (await File.ReadAllTextAsync(stampFile, timeout.Token).ConfigureAwait(false)).Split('\n') is [var installed, var result, ..]
-            && installed == stamp
-            && File.Exists(result))
+        // Another process may be mid-install, so the wait for it gets its own budget on top of this install's.
+        using (var lockWait = new CancellationTokenSource(InstallBudget + TimeSpan.FromMinutes(5)))
         {
-            return result;
-        }
+            await using var gate = await AcquireLockAsync(Path.Combine(toolRoot, ".lock"), lockWait.Token).ConfigureAwait(false);
+            using var budget = new CancellationTokenSource(InstallBudget);
+            var current = await ReadCurrentAsync(currentFile, budget.Token).ConfigureAwait(false);
+            if (current is { Stamp: var installed, Executable: var executable } && installed == stamp && File.Exists(executable))
+            {
+                return executable;
+            }
 
-        if (Directory.Exists(toolDir))
-        {
+            // Each pin installs into its own folder and only replaces the current one once it fully works, so a failed
+            // update (offline, registry error, timeout) leaves the previous version in use.
+            var versionDir = Path.Combine(toolRoot, stamp[..16]);
+            TryDeleteDirectory(versionDir);
+            Directory.CreateDirectory(versionDir);
             try
             {
-                File.Delete(stampFile);
-                Directory.Delete(toolDir, recursive: true);
+                await File.WriteAllTextAsync(Path.Combine(versionDir, manifestFile), manifest, budget.Token).ConfigureAwait(false);
+                var installedExecutable = await install(versionDir, manifestFile, budget.Token).ConfigureAwait(false);
+                await File.WriteAllTextAsync(currentFile, $"{stamp}\n{installedExecutable}\n", CancellationToken.None).ConfigureAwait(false);
+                RemoveOtherVersions(toolRoot, versionDir);
+                return installedExecutable;
             }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            catch (Exception exception) when (current is { Executable: var previous } && File.Exists(previous)
+                && exception is InvalidOperationException or IOException or UnauthorizedAccessException or OperationCanceledException)
             {
-                throw new InvalidOperationException($"Could not replace the outdated {tool} install at {toolDir}; it may be in use. Close anything using it and retry.", exception);
+                TryDeleteDirectory(versionDir);
+                Trace.TraceWarning($"Sanare could not update {tool}, so it keeps using the installed version: {exception.Message}");
+                return previous;
+            }
+            catch
+            {
+                TryDeleteDirectory(versionDir);
+                throw;
             }
         }
-
-        Directory.CreateDirectory(toolDir);
-        await File.WriteAllTextAsync(Path.Combine(toolDir, manifestFile), manifest, timeout.Token).ConfigureAwait(false);
-        var executable = await install(toolDir, manifestFile, timeout.Token).ConfigureAwait(false);
-        await File.WriteAllTextAsync(stampFile, $"{stamp}\n{executable}\n", timeout.Token).ConfigureAwait(false);
-        return executable;
     }
 
     /// <summary>
-    /// Gets the environment Scrapling's Python runs with: Patchright keeps its Chromium inside the managed tool folder, so
-    /// replacing the folder on an update also removes the previous browser build.
+    /// Gets the environment Scrapling's Python at <paramref name="python"/> runs with: Patchright keeps its Chromium inside
+    /// that environment, so removing an outdated install also removes its browser build.
     /// </summary>
-    internal static IReadOnlyDictionary<string, string> ScraplingEnvironment => new Dictionary<string, string>
+    internal static IReadOnlyDictionary<string, string> ScraplingEnvironment(string python) => new Dictionary<string, string>
     {
-        ["PLAYWRIGHT_BROWSERS_PATH"] = Path.Combine(ToolsDirectory, "scrapling", "browsers"),
+        ["PLAYWRIGHT_BROWSERS_PATH"] = Path.Combine(VenvOf(python), "browsers"),
     };
+
+    internal static string VenvOf(string python) =>
+        Path.GetDirectoryName(Path.GetDirectoryName(python))
+            ?? throw new ArgumentException($"{python} is not inside a virtual environment.", nameof(python));
+
+    private static async Task<Installed?> ReadCurrentAsync(string currentFile, CancellationToken cancellationToken)
+    {
+        if (!File.Exists(currentFile))
+        {
+            return null;
+        }
+
+        return (await File.ReadAllTextAsync(currentFile, cancellationToken).ConfigureAwait(false)).Split('\n') is [var stamp, var executable, ..]
+            ? new Installed(stamp, executable)
+            : null;
+    }
+
+    private static void RemoveOtherVersions(string toolRoot, string keep)
+    {
+        foreach (var directory in Directory.EnumerateDirectories(toolRoot))
+        {
+            if (!string.Equals(directory, keep, StringComparison.OrdinalIgnoreCase))
+            {
+                // A running browser can still hold files of the old version; it is removed on a later update instead.
+                TryDeleteDirectory(directory);
+            }
+        }
+
+        foreach (var file in Directory.EnumerateFiles(toolRoot))
+        {
+            if (Path.GetFileName(file) is not ("current" or ".lock"))
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                Directory.Delete(path, recursive: true);
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
 
     private static async Task<string> InstallScraplingAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
@@ -237,7 +304,7 @@ public static class BrowserTooling
             python,
             ["-m", "patchright", "install", "chromium"],
             cancellationToken,
-            ScraplingEnvironment).ConfigureAwait(false);
+            ScraplingEnvironment(python)).ConfigureAwait(false);
         return python;
     }
 
@@ -281,7 +348,7 @@ public static class BrowserTooling
         CancellationToken cancellationToken,
         IReadOnlyDictionary<string, string>? environment = null)
     {
-        var result = await RunAsync(fileName, arguments, InstallTimeout, cancellationToken, environment).ConfigureAwait(false)
+        var result = await RunAsync(fileName, arguments, StepTimeout, cancellationToken, environment).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Could not {description}: '{fileName}' was not found.");
         if (result.ExitCode != 0)
         {
@@ -304,10 +371,11 @@ public static class BrowserTooling
         }
     }
 
-    // Windows reports a held lock as ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33); Unix has no stable code.
-    private static bool IsLockContention(IOException exception) =>
-        exception is not (FileNotFoundException or DirectoryNotFoundException or PathTooLongException or DriveNotFoundException)
-        && (!OperatingSystem.IsWindows() || (exception.HResult & 0xFFFF) is 32 or 33);
+    // Windows reports a held lock as ERROR_SHARING_VIOLATION (32) or ERROR_LOCK_VIOLATION (33); .NET on Unix reports a held
+    // flock as EWOULDBLOCK, which is errno 11 on Linux and 35 on macOS. Anything else (disk full, read-only) fails fast.
+    internal static bool IsLockContention(IOException exception) => OperatingSystem.IsWindows()
+        ? (exception.HResult & 0xFFFF) is 32 or 33
+        : exception.HResult is 11 or 35;
 
     private static string Tail(string text)
     {
@@ -347,4 +415,6 @@ public static class BrowserTooling
     }
 
     internal sealed record CommandResult(int ExitCode, string Output, string Error);
+
+    private sealed record Installed(string Stamp, string Executable);
 }

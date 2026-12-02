@@ -4,6 +4,7 @@ using Sanare.Core.Browser;
 
 namespace Sanare.Core.Tests.Unit.Browser;
 
+[Collection(nameof(BrowserLauncherTests))]
 public partial class BrowserToolingTests
 {
     [Theory]
@@ -65,6 +66,91 @@ public partial class BrowserToolingTests
     {
         Assert.Equal("/opt/sanare-tools", BrowserTooling.ResolveToolsDirectory("/opt/sanare-tools"));
         Assert.EndsWith(Path.Combine("Sanare", "tools"), BrowserTooling.ResolveToolsDirectory(null));
+    }
+
+    [Fact]
+    public async Task EnsureUnderLock_ReinstallsOnAPinChangeAndRemovesTheOldVersion()
+    {
+        await WithToolsDirectoryAsync(async () =>
+        {
+            var installs = 0;
+            Task<string> Install(string dir, string manifestFile, CancellationToken ct)
+            {
+                installs++;
+                var executable = Path.Combine(dir, "tool.exe");
+                File.WriteAllText(executable, string.Empty);
+                return Task.FromResult(executable);
+            }
+
+            var first = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==1.0\n", Install);
+            var again = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==1.0\n", Install);
+            var bumped = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==2.0\n", Install);
+
+            Assert.Equal(first, again);
+            Assert.Equal(2, installs);
+            Assert.NotEqual(first, bumped);
+            Assert.True(File.Exists(bumped));
+            Assert.False(File.Exists(first));
+        });
+    }
+
+    [Fact]
+    public async Task EnsureUnderLock_KeepsTheWorkingVersionWhenAnUpdateFails()
+    {
+        await WithToolsDirectoryAsync(async () =>
+        {
+            var working = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==1.0\n", (dir, _, _) =>
+            {
+                var executable = Path.Combine(dir, "tool.exe");
+                File.WriteAllText(executable, string.Empty);
+                return Task.FromResult(executable);
+            });
+
+            var afterFailure = await BrowserTooling.EnsureUnderLockAsync(
+                "fake", "pins.txt", "fake==2.0\n", (_, _, _) => throw new InvalidOperationException("registry unreachable"));
+
+            Assert.Equal(working, afterFailure);
+            Assert.True(File.Exists(working));
+            Assert.Single(Directory.GetDirectories(Path.Combine(BrowserTooling.ToolsDirectory, "fake")));
+        });
+    }
+
+    [Fact]
+    public async Task EnsureUnderLock_FailsWhenTheFirstInstallFails()
+    {
+        await WithToolsDirectoryAsync(async () =>
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => BrowserTooling.EnsureUnderLockAsync(
+                "fake", "pins.txt", "fake==1.0\n", (_, _, _) => throw new InvalidOperationException("npm not found")));
+
+            Assert.Empty(Directory.GetDirectories(Path.Combine(BrowserTooling.ToolsDirectory, "fake")));
+        });
+    }
+
+    [Fact]
+    public void IsLockContention_RetriesOnlyOnAHeldLock()
+    {
+        var held = OperatingSystem.IsWindows() ? unchecked((int)0x80070020) : 11;
+        var diskFull = OperatingSystem.IsWindows() ? unchecked((int)0x80070070) : 28;
+
+        Assert.True(BrowserTooling.IsLockContention(new IOException("locked", held)));
+        Assert.False(BrowserTooling.IsLockContention(new IOException("disk full", diskFull)));
+    }
+
+    private static async Task WithToolsDirectoryAsync(Func<Task> test)
+    {
+        var previous = Environment.GetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable);
+        var root = Directory.CreateTempSubdirectory("sanare-test-tools-").FullName;
+        Environment.SetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable, root);
+        try
+        {
+            await test();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable, previous);
+            Directory.Delete(root, recursive: true);
+        }
     }
 
     [GeneratedRegex(@"^[a-z0-9_.-]+(\[[a-z0-9_,-]+\])?==\d+(\.\d+)*$")]
