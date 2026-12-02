@@ -29,7 +29,8 @@ public sealed class CloakBrowserSession : IAsyncDisposable
     public Uri CdpEndpoint => new($"http://127.0.0.1:{CdpPort}");
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
-    public static async Task<CloakBrowserSession> LaunchAsync(bool headless = true)
+    /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
+    public static async Task<CloakBrowserSession> LaunchAsync(bool headless = true, CancellationToken cancellationToken = default)
     {
         var port = FreeLoopbackPort();
         var browser = await CloakLauncher.LaunchAsync(new LaunchOptions
@@ -38,11 +39,48 @@ public sealed class CloakBrowserSession : IAsyncDisposable
             Args = [$"--remote-debugging-port={port}"],
         }).ConfigureAwait(false);
 
-        return new CloakBrowserSession(browser, port);
+        var session = new CloakBrowserSession(browser, port);
+        try
+        {
+            // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
+            await session.WaitForDevToolsAsync(cancellationToken).ConfigureAwait(false);
+            return session;
+        }
+        catch
+        {
+            await session.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <summary>Closes the browser, releasing the CloakBrowser session.</summary>
     public async ValueTask DisposeAsync() => await _browser.DisposeAsync().ConfigureAwait(false);
+
+    private async Task WaitForDevToolsAsync(CancellationToken cancellationToken)
+    {
+        var expected = _browser.Browser.Version;
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            try
+            {
+                var version = await http.GetStringAsync(new Uri(CdpEndpoint, "json/version"), cancellationToken).ConfigureAwait(false);
+                if (version.Contains(expected, StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+            catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
+            {
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(200), cancellationToken).ConfigureAwait(false);
+        }
+
+        throw new InvalidOperationException($"CloakBrowser's DevTools endpoint did not answer at {CdpEndpoint}.");
+    }
 
     private static int FreeLoopbackPort()
     {
