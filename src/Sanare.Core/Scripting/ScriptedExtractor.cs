@@ -21,8 +21,9 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 
 /// <summary>
 /// Extracts a schema from a page by running a stored Playwright script, so repeated extraction costs no model tokens.
-/// The agent is only called when no script exists yet, or when the stored script breaks and
-/// <see cref="RepairBrokenScripts"/> is on.
+/// The agent is only called when no script exists yet, or when the stored script breaks because the page probably changed
+/// (it no longer compiles or yields no, invalid or incomplete data) and <see cref="RepairBrokenScripts"/> is on. Timeouts and
+/// runtime errors are thrown as <see cref="ScriptBrokenException"/> without touching the stored script.
 /// </summary>
 public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store)
 {
@@ -62,11 +63,15 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
                 .ConfigureAwait(false);
             return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
         }
-        catch (ScriptBrokenException breakage) when (RepairBrokenScripts)
+        catch (ScriptBrokenException breakage) when (RepairBrokenScripts && PageProbablyChanged(breakage))
         {
             return await AuthorAsync(url, schema, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    // Timeouts and runtime errors are often transient (network, navigation), so they are thrown instead of overwriting a good script.
+    private static bool PageProbablyChanged(ScriptBrokenException breakage) =>
+        breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.MissingFields or ScriptFailure.InvalidOutput;
 
     private async Task<ScriptedExtraction<JsonElement>> AuthorAsync(
         Uri url,

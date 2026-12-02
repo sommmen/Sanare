@@ -161,7 +161,9 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, CloakBrow
         - Prefer stable selectors: semantic tags, ids, labels and visible text patterns, not long CSS chains.
         - Parse numbers and booleans in the script (CultureInfo.InvariantCulture) so the JSON types match the schema.
         - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
-        - No file, process or network access other than through Page.
+        - No file, process, network, reflection or environment access other than through Page. Scripts that use
+          System.IO, System.Diagnostics, System.Net, System.Reflection, System.Type, Environment or similar are rejected
+          as compile errors.
         """;
 }
 

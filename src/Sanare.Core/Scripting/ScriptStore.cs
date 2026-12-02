@@ -29,9 +29,18 @@ public sealed partial class ScriptStore(string directory)
             return null;
         }
 
-        var metadata = File.Exists(MetadataPath(path))
-            ? JsonSerializer.Deserialize<ScriptMetadata>(File.ReadAllText(MetadataPath(path)), MetadataOptions)
-            : null;
+        ScriptMetadata? metadata = null;
+        if (File.Exists(MetadataPath(path)))
+        {
+            try
+            {
+                metadata = JsonSerializer.Deserialize<ScriptMetadata>(File.ReadAllText(MetadataPath(path)), MetadataOptions);
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
         return new StoredScript(path, File.ReadAllText(path), metadata?.AuthoredAt ?? File.GetLastWriteTimeUtc(path), metadata?.ExpectedFields ?? []);
     }
 
@@ -48,8 +57,8 @@ public sealed partial class ScriptStore(string directory)
         var path = ScriptPath(url, schema);
         var authoredAt = DateTimeOffset.UtcNow;
         expectedFields ??= [];
-        File.WriteAllText(path, script);
-        File.WriteAllText(
+        WriteAtomically(path, script);
+        WriteAtomically(
             MetadataPath(path),
             JsonSerializer.Serialize(new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields), MetadataOptions));
         return new StoredScript(path, script, authoredAt, expectedFields);
@@ -69,6 +78,20 @@ public sealed partial class ScriptStore(string directory)
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
         var name = UnsafeChars().Replace($"{url.Host}{url.AbsolutePath}", "-").Trim('-');
         return Path.Combine(Directory, $"{(name.Length > 60 ? name[..60] : name)}-{hash}.csx");
+    }
+
+    private static void WriteAtomically(string path, string content)
+    {
+        var temp = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temp, content);
+            File.Move(temp, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
     }
 
     private static string MetadataPath(string scriptPath) => Path.ChangeExtension(scriptPath, ".json");
