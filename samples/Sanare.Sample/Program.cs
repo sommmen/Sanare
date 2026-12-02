@@ -6,7 +6,7 @@ using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Sample;
 
-// Usage: Sanare.Sample [url] [--schema <file.schema.json>]
+// Usage: Sanare.Sample [url] [--schema <file.schema.json>] [--expect <expected.json>]
 // One call to Sanare per run. On the first run the git script store in .sanare/scripts is empty, so an agent writes a
 // Playwright script and it is committed. Every later run reads the committed script and calls no model at all.
 var url = new Uri(args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "https://example.com");
@@ -34,7 +34,18 @@ Console.WriteLine(result.Source switch
     ExtractionSource.Authored => $"Agent ('{options.Model}') wrote {Path.GetFileName(result.Script.Path)}, committed as {result.Script.Commit[..8]} ({stopwatch.Elapsed.TotalSeconds:0.0}s)",
     _ => $"Committed script broke ({result.Breakage?.Failure}); agent rewrote it, committed as {result.Script.Commit[..8]} ({stopwatch.Elapsed.TotalSeconds:0.0}s)",
 });
-Console.WriteLine(JsonSerializer.Serialize(result.Data, new JsonSerializerOptions { WriteIndented = true }));
+Console.WriteLine(JsonSerializer.Serialize(result.Data, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+
+if (Option("--expect") is { } expectedFile)
+{
+    var comparison = ExpectedComparison.Compare(SchemaJson.Parse(File.ReadAllText(expectedFile)), result.Data);
+    var matched = comparison.Count(field => field.Matches);
+    Console.WriteLine($"\nCompared with {Path.GetFileName(expectedFile)}: {matched} of {comparison.Count} fields match");
+    foreach (var field in comparison.Where(field => !field.Matches))
+    {
+        Console.WriteLine($"  {field.Path}: expected {field.Expected}, got {field.Actual}");
+    }
+}
 
 Console.WriteLine("\nScript history:");
 foreach (var revision in store.History(url, schema))
