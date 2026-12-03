@@ -22,6 +22,12 @@ public static class BrowserTooling
     /// <summary>The environment variable overriding where managed tools are installed.</summary>
     public const string ToolsDirectoryVariable = "SANARE_TOOLS_DIR";
 
+    /// <summary>
+    /// The environment variable holding a GitHub token for <c>camoufox fetch</c>, which lists GitHub releases and is rate limited
+    /// without one. Only that step receives it, as <c>GITHUB_TOKEN</c>; every other install command runs without it.
+    /// </summary>
+    public const string GitHubTokenVariable = "SANARE_GITHUB_TOKEN";
+
     /// <summary>The environment variable naming the Python interpreter used to create the managed environments.</summary>
     public const string PythonVariable = "SANARE_PYTHON";
 
@@ -108,6 +114,7 @@ public static class BrowserTooling
             startInfo.ArgumentList.Add(argument);
         }
 
+        startInfo.Environment.Remove(GitHubTokenVariable);
         foreach (var (name, value) in environment ?? new Dictionary<string, string>())
         {
             startInfo.Environment[name] = value;
@@ -329,9 +336,17 @@ public static class BrowserTooling
     private static async Task<string> InstallCamoufoxAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
         var python = await CreateVenvAsync(toolDir, manifestFile, cancellationToken).ConfigureAwait(false);
-        await StepAsync("fetch the Camoufox browser", python, ["-m", "camoufox", "fetch"], cancellationToken).ConfigureAwait(false);
+        await StepAsync(
+            "fetch the Camoufox browser",
+            python,
+            ["-m", "camoufox", "fetch"],
+            cancellationToken,
+            CamoufoxFetchEnvironment(Environment.GetEnvironmentVariable(GitHubTokenVariable))).ConfigureAwait(false);
         return python;
     }
+
+    internal static IReadOnlyDictionary<string, string>? CamoufoxFetchEnvironment(string? token) =>
+        token is { Length: > 0 } ? new Dictionary<string, string> { ["GITHUB_TOKEN"] = token } : null;
 
     private static async Task<string> InstallAgentBrowserAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {

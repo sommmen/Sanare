@@ -190,8 +190,8 @@ public class BrowserProviderTests
 /// <summary>Which browser backends are installed and configured on this machine.</summary>
 internal static class BrowserAvailability
 {
-    private static readonly Lazy<Task<bool>> Scrapling = new(() => Succeeds(ScraplingBrowserSession.FindChromiumAsync()));
-    private static readonly Lazy<Task<bool>> Camoufox = new(() => Succeeds(BrowserTooling.EnsureCamoufoxAsync()));
+    private static readonly Lazy<Task<string?>> Scrapling = new(() => FailureOf(ScraplingBrowserSession.FindChromiumAsync()));
+    private static readonly Lazy<Task<string?>> Camoufox = new(() => FailureOf(BrowserTooling.EnsureCamoufoxAsync()));
     private static readonly Lazy<Task<string?>> AgentBrowser = new(async () =>
     {
         try
@@ -215,8 +215,8 @@ internal static class BrowserAvailability
     public static async Task<bool> IsAvailableAsync(BrowserBackend backend, CancellationToken ct) => backend switch
     {
         BrowserBackend.CloakBrowser => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable)),
-        BrowserBackend.Scrapling => await Scrapling.Value.WaitAsync(ct),
-        BrowserBackend.Camoufox => await Camoufox.Value.WaitAsync(ct),
+        BrowserBackend.Scrapling => await Scrapling.Value.WaitAsync(ct) is null,
+        BrowserBackend.Camoufox => await Camoufox.Value.WaitAsync(ct) is null,
         _ => !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ExternalBrowserSession.EndpointVariable)),
     };
 
@@ -249,21 +249,22 @@ internal static class BrowserAvailability
         Assert.SkipUnless(await IsAvailableAsync(backend, ct), backend switch
         {
             BrowserBackend.CloakBrowser => $"{BrowserLauncher.CloakBrowserLicenseVariable} is not set.",
-            BrowserBackend.Scrapling => "Scrapling could not be installed (needs Python 3.10+ on PATH or in SANARE_PYTHON).",
-            BrowserBackend.Camoufox => "Camoufox could not be installed (needs Python 3.10+ on PATH or in SANARE_PYTHON).",
+            BrowserBackend.Scrapling => $"Scrapling could not be installed: {await Scrapling.Value.WaitAsync(ct)}",
+            BrowserBackend.Camoufox => $"Camoufox could not be installed: {await Camoufox.Value.WaitAsync(ct)}",
             _ => string.Create(CultureInfo.InvariantCulture, $"{ExternalBrowserSession.EndpointVariable} is not set."),
         });
 
-    private static async Task<bool> Succeeds(Task task)
+    // The message of the install failure, which names the failing step and its output; null when the install worked.
+    private static async Task<string?> FailureOf(Task task)
     {
         try
         {
             await task;
-            return true;
+            return null;
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException exception)
         {
-            return false;
+            return exception.Message;
         }
     }
 }

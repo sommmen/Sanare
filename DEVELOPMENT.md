@@ -63,6 +63,7 @@ through environment variables:
 | `SANARE_BROWSER` | `auto` | Backends the sample tries in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
 | `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
 | `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments. |
+| `SANARE_BROWSER_NO_SANDBOX` | unset | Scrapling's Chromium keeps its sandbox unless it cannot work (running as root, in a container, or user namespaces blocked, as on Ubuntu 23.10+ with AppArmor). `1` forces `--no-sandbox`, `0` forces the sandbox on. |
 | `SANARE_TOOLS_DIR` | `%LOCALAPPDATA%\Sanare\tools` (`~/.local/share/Sanare/tools` off Windows) | Where Sanare installs the browser tooling. |
 | `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend instead of the managed one. |
 
@@ -223,7 +224,8 @@ CI. The CloakBrowser test also skips without `CLOAKBROWSER_LICENSE_KEY`, and
 the Scrapling and Camoufox tests (several browsers at once, agent-browser
 attaching, Scrapling's `RemoteSession`, and an agent run per backend) install
 that tooling on first use and skip when it cannot be installed, for example
-without Python or npm.
+without Python or npm; the skip message quotes the failing install step and its
+output. CI passes a read-only token in `SANARE_GITHUB_TOKEN`, which only the `camoufox fetch` step receives (as `GITHUB_TOKEN`) so it is not rate limited.
 
 ## Browser tooling
 

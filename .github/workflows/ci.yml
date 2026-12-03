@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # The job name is the branch ruleset's single required check.
   ci:
@@ -56,4 +59,7 @@ jobs:
         run: pwsh .a/bin/Sanare.Core.Tests.Integration/release/playwright.ps1 install --with-deps chromium
 
       - name: Run integration tests
+        env:
+          # Only the camoufox fetch step gets it (as GITHUB_TOKEN), to avoid GitHub release rate limits; see BrowserTooling.
+          SANARE_GITHUB_TOKEN: ${{ github.token }}
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh
