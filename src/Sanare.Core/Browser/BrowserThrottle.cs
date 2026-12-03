@@ -74,7 +74,15 @@ public sealed class BrowserThrottle : IAsyncDisposable
         }
         catch
         {
-            await throttle.DisposeAsync().ConfigureAwait(false);
+            // An unresponsive browser is the usual reason attaching failed; bound the cleanup and keep the original exception.
+            try
+            {
+                await throttle.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+            }
+
             throw;
         }
 
