@@ -1,4 +1,6 @@
+using System.Diagnostics;
 using LibGit2Sharp;
+using Microsoft.Extensions.Time.Testing;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
@@ -7,10 +9,11 @@ namespace Sanare.Core.Tests.Unit.Scripting;
 public sealed class ScriptStoreTests : IDisposable
 {
     private readonly string _directory = Path.Combine(Path.GetTempPath(), $"sanare-store-{Guid.NewGuid():N}");
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
     private readonly ScriptStore _store;
     private readonly Uri _url = new("https://shop.example/products/widget?id=1");
 
-    public ScriptStoreTests() => _store = new ScriptStore(_directory);
+    public ScriptStoreTests() => _store = new ScriptStore(_directory, timeProvider: _time);
 
     // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record Product(string? Name);
@@ -127,19 +130,344 @@ public sealed class ScriptStoreTests : IDisposable
         Assert.Single(repository.Commits);
     }
 
-    public void Dispose()
+    [Fact]
+    public void Find_ReturnsTheScriptOfATemplateForAnyPageThatMatchesIt()
     {
-        if (!Directory.Exists(_directory))
+        var schema = SchemaJson.Create<Product>();
+        const string template = "shop.example/products/**";
+        var saved = _store.Save(_url, schema, "return \"template\";", template: template);
+
+        var secondPage = _store.Find(new Uri("https://shop.example/products/gadget/blue"), schema, template);
+
+        Assert.Equal(saved.Commit, secondPage?.Commit);
+        Assert.Null(_store.Find(new Uri("https://shop.example/products/gadget"), schema));
+        Assert.Null(_store.Find(new Uri("https://shop.example/products/gadget"), SchemaJson.Create<Other>(), template));
+        Assert.StartsWith("shop-example-products-", Path.GetFileName(saved.Path), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("https://shop.example/products/*", "https://shop.example/products/widget", true)]
+    [InlineData("https://shop.example/products/*", "https://shop.example/products/widget/blue", false)]
+    [InlineData("shop.example/products/**", "http://shop.example:8080/products?x=1#top", true)]
+    [InlineData("shop.example/products/**", "https://shop.example/other/widget", false)]
+    [InlineData("*.example/p/**", "https://shop.example/p/a/b", true)]
+    [InlineData("*.example/p/**", "https://shop.other/p/a", false)]
+    public void TemplatePatterns_MatchOnHostAndPathOnly(string pattern, string url, bool matches)
+    {
+        Assert.Equal(matches, ScriptTemplate.Matches(pattern.Replace("https://", "", StringComparison.Ordinal), new Uri(url)));
+    }
+
+    [Fact]
+    public void Find_RefusesATemplatePatternThatDoesNotMatchThePage()
+    {
+        var schema = SchemaJson.Create<Product>();
+
+        Assert.Throws<ArgumentException>(() => _store.Find(_url, schema, "other.example/**"));
+        Assert.Throws<ArgumentException>(() => _store.Save(_url, schema, "return \"x\";", template: "other.example/**"));
+    }
+
+    [Fact]
+    public void ACallerKeyIsAnyTextAndNeedsNoMatchingUrl()
+    {
+        var schema = SchemaJson.Create<Product>();
+        _store.Save(_url, schema, "return \"keyed\";", template: "shop-product");
+
+        Assert.Equal("return \"keyed\";", _store.Find(new Uri("https://elsewhere.example/a"), schema, "shop-product")?.Script);
+        Assert.Null(_store.Find(new Uri("https://elsewhere.example/a"), schema, "other-key"));
+    }
+
+    [Fact]
+    public void Save_RecordsTheAuthoringPageAsVerifiedInTheCommitMessage()
+    {
+        var saved = _store.Save(_url, SchemaJson.Create<Product>(), "return \"{}\";", template: "shop.example/products/**");
+
+        Assert.Equal([_url.AbsoluteUri], saved.VerifiedUrls);
+        Assert.Contains($"Verified on {_url}", _store.History(_url, SchemaJson.Create<Product>(), "shop.example/products/**")[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecordVerification_CommitsOnceForEachNewPage()
+    {
+        var schema = SchemaJson.Create<Product>();
+        const string template = "shop.example/products/**";
+        var saved = _store.Save(_url, schema, "return \"{}\";", template: template);
+        var second = new Uri("https://shop.example/products/gadget");
+
+        Assert.True(_store.RecordVerification(second, schema, template));
+        Assert.False(_store.RecordVerification(second, schema, template));
+
+        var found = _store.Find(second, schema, template);
+        Assert.Equal([_url.AbsoluteUri, second.AbsoluteUri], found?.VerifiedUrls);
+        Assert.Equal(saved.Commit, found?.Commit);
+        var history = _store.History(second, schema, template);
+        Assert.Equal(2, history.Count);
+        Assert.StartsWith($"Verify script on {second}", history[0].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecordVerification_RefreshesAKnownPageOnlyOncePerDay()
+    {
+        var schema = SchemaJson.Create<Product>();
+        _store.Save(_url, schema, "return \"{}\";");
+
+        _time.Advance(TimeSpan.FromHours(2));
+        Assert.False(_store.RecordVerification(_url, schema));
+
+        _time.Advance(TimeSpan.FromDays(1));
+        Assert.True(_store.RecordVerification(_url, schema));
+        Assert.Equal(_time.GetUtcNow(), _store.Find(_url, schema)?.VerifiedAt);
+    }
+
+    [Fact]
+    public void RecordVerification_KeepsOnlyTheNewestTwentyPages()
+    {
+        var schema = SchemaJson.Create<Product>();
+        const string template = "shop.example/**";
+        _store.Save(_url, schema, "return \"{}\";", template: template);
+
+        for (var page = 0; page < 25; page++)
+        {
+            _store.RecordVerification(new Uri($"https://shop.example/p/{page}"), schema, template);
+        }
+
+        var urls = _store.Find(_url, schema, template)!.VerifiedUrls;
+        Assert.Equal(20, urls.Count);
+        Assert.Equal("https://shop.example/p/24", urls[^1]);
+    }
+
+    [Fact]
+    public void RecordVerification_OfAMissingScriptCommitsNothing()
+    {
+        Assert.False(_store.RecordVerification(_url, SchemaJson.Create<Product>()));
+        Assert.False(Directory.Exists(_directory));
+    }
+
+    [Fact]
+    public void Prune_RemovesScriptsNotVerifiedWithinTheGivenTimeInOneCommit()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var oldUrl = new Uri("https://shop.example/old");
+        var oldTemplateUrl = new Uri("https://shop.example/gone/1");
+        _store.Save(oldUrl, schema, "return \"old\";");
+        _store.Save(oldTemplateUrl, schema, "return \"gone\";", template: "shop.example/gone/**");
+        _time.Advance(TimeSpan.FromDays(40));
+        _store.Save(_url, schema, "return \"fresh\";");
+        var workingOld = new Uri("https://shop.example/working");
+        _store.Save(workingOld, schema, "return \"working\";");
+        _time.Advance(TimeSpan.FromDays(40));
+        _store.RecordVerification(workingOld, schema);
+
+        var removed = _store.Prune(TimeSpan.FromDays(60));
+
+        Assert.Equal(2, removed);
+        Assert.Null(_store.Find(oldUrl, schema));
+        Assert.Null(_store.Find(oldTemplateUrl, schema, "shop.example/gone/**"));
+        Assert.NotNull(_store.Find(_url, schema));
+        Assert.NotNull(_store.Find(workingOld, schema));
+        using var repository = new Repository(_directory);
+        Assert.StartsWith("Prune 2 unused scripts", repository.Head.Tip.MessageShort, StringComparison.Ordinal);
+        Assert.False(repository.RetrieveStatus().IsDirty);
+    }
+
+    [Fact]
+    public void Prune_WithNothingStaleCommitsNothing()
+    {
+        _store.Save(_url, SchemaJson.Create<Product>(), "return \"{}\";");
+
+        Assert.Equal(0, _store.Prune(TimeSpan.FromDays(30)));
+
+        using var repository = new Repository(_directory);
+        Assert.Single(repository.Commits);
+    }
+
+    [Fact]
+    public void Saves_FromSeveralStoreInstancesOnOneFolderAllLand()
+    {
+        var schema = SchemaJson.Create<Product>();
+        const int perStore = 8;
+
+        Parallel.For(0, 4, store =>
+        {
+            var instance = new ScriptStore(_directory);
+            for (var index = 0; index < perStore; index++)
+            {
+                instance.Save(new Uri($"https://shop.example/{store}/{index}"), schema, $"return \"{store}-{index}\";");
+            }
+        });
+
+        AssertAllSaved(4 * perStore);
+    }
+
+    [Fact]
+    public async Task Saves_FromTwoProcessesOnOneFolderAllLand()
+    {
+        if (Environment.GetEnvironmentVariable(WorkerDirectoryVariable) is not null)
+        {
+            return;
+        }
+
+        var ct = TestContext.Current.CancellationToken;
+        var processes = Enumerable.Range(0, 2).Select(index => StartWorker(index, _directory)).ToList();
+
+        try
+        {
+            // Reading output concurrently keeps a chatty child from blocking on a full pipe.
+            var outputs = processes.Select(process => process.StandardOutput.ReadToEndAsync(ct)).ToList();
+            for (var index = 0; index < processes.Count; index++)
+            {
+                await processes[index].WaitForExitAsync(ct);
+                Assert.True(processes[index].ExitCode == 0, await outputs[index]);
+            }
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit();
+                }
+
+                process.Dispose();
+            }
+        }
+
+        AssertAllSaved(2 * WorkerSaves);
+    }
+
+    // The two-process test runs this same test assembly again; the child runs only this method, and only when told to.
+    [Fact]
+    public void SaveWorker_RunsOnlyInAChildOfTheTwoProcessTest()
+    {
+        if (Environment.GetEnvironmentVariable(WorkerDirectoryVariable) is not { } directory)
+        {
+            return;
+        }
+
+        var worker = Environment.GetEnvironmentVariable(WorkerIndexVariable);
+        var store = new ScriptStore(directory);
+        for (var index = 0; index < WorkerSaves; index++)
+        {
+            store.Save(new Uri($"https://shop.example/{worker}/{index}"), SchemaJson.Create<Product>(), $"return \"{worker}-{index}\";");
+        }
+    }
+
+    [Fact]
+    public void Remote_SharesScriptsBetweenStoresAndMergesBothSides()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var remote = Path.Combine(Path.GetTempPath(), $"sanare-remote-{Guid.NewGuid():N}");
+        var otherDirectory = Path.Combine(Path.GetTempPath(), $"sanare-store-{Guid.NewGuid():N}");
+        try
+        {
+            Repository.Init(remote, isBare: true);
+            var first = new ScriptStore(_directory, new Uri(remote).AbsoluteUri);
+            var other = new ScriptStore(otherDirectory, new Uri(remote).AbsoluteUri);
+            var otherUrl = new Uri("https://shop.example/products/gadget");
+            first.Save(_url, schema, "return \"first\";");
+            Assert.Null(first.LastSyncError);
+
+            other.Sync();
+            other.Save(otherUrl, schema, "return \"other\";");
+            first.Sync();
+
+            Assert.Null(other.LastSyncError);
+            Assert.Equal("return \"first\";", other.Find(_url, schema)?.Script);
+            Assert.Equal("return \"other\";", first.Find(otherUrl, schema)?.Script);
+            Assert.Null(first.LastSyncError);
+        }
+        finally
+        {
+            ForceDelete(remote);
+            ForceDelete(otherDirectory);
+        }
+    }
+
+    [Fact]
+    public void Remote_KeepsSyncingAfterTwoMachinesVerifiedTheSameScriptOnDifferentPages()
+    {
+        var schema = SchemaJson.Create<Product>();
+        const string template = "shop.example/products/**";
+        var remote = Path.Combine(Path.GetTempPath(), $"sanare-remote-{Guid.NewGuid():N}");
+        var otherDirectory = Path.Combine(Path.GetTempPath(), $"sanare-store-{Guid.NewGuid():N}");
+        try
+        {
+            Repository.Init(remote, isBare: true);
+            var remoteUrl = new Uri(remote).AbsoluteUri;
+            var first = new ScriptStore(_directory, remoteUrl);
+            var other = new ScriptStore(otherDirectory, remoteUrl);
+            first.Save(_url, schema, "return \"shared\";", template: template);
+            other.Sync();
+
+            first.RecordVerification(new Uri("https://shop.example/products/a"), schema, template);
+            other.RecordVerification(new Uri("https://shop.example/products/b"), schema, template);
+            first.Sync();
+            other.Sync();
+            first.Save(new Uri("https://shop.example/later"), schema, "return \"later\";");
+            other.Sync();
+
+            Assert.NotNull(other.Find(new Uri("https://shop.example/later"), schema));
+            Assert.Equal("return \"shared\";", other.Find(_url, schema, template)?.Script);
+        }
+        finally
+        {
+            ForceDelete(remote);
+            ForceDelete(otherDirectory);
+        }
+    }
+
+    [Fact]
+    public void Remote_FailureNeverFailsTheSaveAndIsReported()
+    {
+        var store = new ScriptStore(_directory, new Uri(Path.Combine(Path.GetTempPath(), $"sanare-missing-{Guid.NewGuid():N}")).AbsoluteUri);
+
+        var saved = store.Save(_url, SchemaJson.Create<Product>(), "return \"{}\";");
+
+        Assert.Equal("return \"{}\";", store.Find(_url, SchemaJson.Create<Product>())?.Script);
+        Assert.NotNull(saved.Commit);
+        Assert.NotNull(store.LastSyncError);
+    }
+
+    private const int WorkerSaves = 6;
+    private const string WorkerDirectoryVariable = "SANARE_STORE_WORKER_DIRECTORY";
+    private const string WorkerIndexVariable = "SANARE_STORE_WORKER_INDEX";
+
+    private static Process StartWorker(int index, string directory)
+    {
+        var info = new ProcessStartInfo(Environment.ProcessPath!, ["-method", $"{typeof(ScriptStoreTests).FullName}.{nameof(SaveWorker_RunsOnlyInAChildOfTheTwoProcessTest)}"])
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        info.Environment[WorkerDirectoryVariable] = directory;
+        info.Environment[WorkerIndexVariable] = index.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Process.Start(info)!;
+    }
+
+    private void AssertAllSaved(int expected)
+    {
+        using var repository = new Repository(_directory);
+        Assert.Equal(expected, repository.Commits.Count());
+        Assert.Equal(expected * 2, repository.Head.Tip.Tree.Count);
+        Assert.False(repository.RetrieveStatus().IsDirty);
+    }
+
+    private static void ForceDelete(string directory)
+    {
+        if (!Directory.Exists(directory))
         {
             return;
         }
 
         // Git marks object files read-only, which Directory.Delete refuses on Windows.
-        foreach (var file in Directory.EnumerateFiles(_directory, "*", SearchOption.AllDirectories))
+        foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
         {
             File.SetAttributes(file, FileAttributes.Normal);
         }
 
-        Directory.Delete(_directory, recursive: true);
+        Directory.Delete(directory, recursive: true);
     }
+
+    public void Dispose() => ForceDelete(_directory);
 }
