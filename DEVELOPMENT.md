@@ -107,9 +107,10 @@ script, with no model tokens spent.
    agent-browser and write a C# Playwright script. The agent tries drafts with
    the `run_script` tool and hands over the result with `submit_script`, which
    runs it once more and accepts it only if its output matches the schema.
-3. `PlaywrightScriptRunner` attaches Playwright to the browser session over CDP
-   and runs the script there (Roslyn scripting, globals `Page`, `Url`,
-   `CancellationToken`), then checks its JSON output against the schema. Scripts
+3. `PlaywrightScriptRunner` starts a `Sanare.ScriptHost` process, which attaches
+   Playwright to the browser session over CDP and runs the script there (Roslyn
+   scripting, globals `Page`, `Url`, `CancellationToken`); the runner then checks
+   its JSON output against the schema. Scripts
    need a CDP backend (CloakBrowser, Scrapling or a Chromium-based external
    browser); Camoufox speaks WebDriver BiDi and is refused.
 4. A script counts as broken when it fails to compile, throws, times out,
@@ -127,13 +128,21 @@ The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
 script returns `null` for anything the page does not show.
 
-Scripts run in-process. Because the agent writes them while reading untrusted
-pages, `PlaywrightScriptRunner.Compile` refuses any script that touches an API
-outside an allow-list (Playwright, text, JSON, regex, LINQ, collections and basic
-value types): no file, process, network, reflection or environment access, no
-`dynamic`, unsafe code, `#r` or `#load`. That is a compile-time check, not a
-sandbox, so still only run scripts this application wrote or a person reviewed.
-
+Scripts never run in the host application. Each run starts a throwaway
+`Sanare.ScriptHost` process with an empty working directory and an environment
+stripped of everything but what .NET needs (no API keys or tokens), hands it the
+browser endpoint, script and URL on standard input, and reads one JSON result
+back. The process is killed with its children when the timeout passes or the
+caller cancels, so a script that ignores its `CancellationToken` (a CPU loop or
+a blocking call) cannot outlive the run. Because the agent writes scripts while
+reading untrusted pages, `PlaywrightScriptRunner.Compile` also refuses any script
+that touches an API outside an allow-list (Playwright, text, JSON, regex, LINQ,
+collections and basic value types): no file, process, network, reflection or
+environment access, no `dynamic`, unsafe code, `#r` or `#load`. The host still
+runs as the current user, so this limits what a script can reach and for how
+long but is not an operating-system sandbox; run Sanare in a container or as a
+low-privilege account where scripts must be fully contained, and only run
+scripts this application wrote or a person reviewed.
 The sample makes one Sanare call per run for an optional URL and
 `--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
 run the git store is empty, so the agent writes a script and it is committed;

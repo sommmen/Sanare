@@ -1,0 +1,39 @@
+using System.Text.Json.Serialization;
+
+namespace Sanare.ScriptHost;
+
+/// <summary>What the host was asked to run, sent as one JSON document on its standard input.</summary>
+/// <param name="Endpoint">The DevTools HTTP endpoint of the browser to attach to.</param>
+/// <param name="Url">The page the script extracts from.</param>
+/// <param name="Script">The script source.</param>
+/// <param name="TimeoutMilliseconds">How long the whole run, including attaching to the browser, may take.</param>
+internal sealed record ScriptRequest(string Endpoint, string Url, string Script, int TimeoutMilliseconds);
+
+/// <summary>Why a run produced no output.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<HostFailure>))]
+internal enum HostFailure
+{
+    Compilation,
+    Runtime,
+    Timeout,
+}
+
+/// <summary>
+/// How a run ended, written as one JSON line after <see cref="ScriptProtocol.ResultMarker"/> on the host's standard output.
+/// </summary>
+/// <param name="Output">The script's return value, when it ran to the end.</param>
+/// <param name="Failure">Why there is no output, otherwise <see langword="null"/>.</param>
+/// <param name="Message">A description of the failure.</param>
+/// <param name="NavigationStatus">The status of the last main-frame navigation response the page saw, if any.</param>
+/// <param name="NavigationUrl">The URL that status belongs to.</param>
+internal sealed record ScriptResponse(
+    string? Output,
+    HostFailure? Failure,
+    string? Message,
+    int? NavigationStatus,
+    string? NavigationUrl);
+
+internal static class ScriptProtocol
+{
+    public const string ResultMarker = "SANARE-SCRIPT-RESULT:";
+}
