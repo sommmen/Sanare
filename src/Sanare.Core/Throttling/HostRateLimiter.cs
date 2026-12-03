@@ -5,6 +5,7 @@ namespace Sanare.Core.Throttling;
 /// <summary>
 /// Paces requests per host: consecutive requests to one host are spaced by <see cref="RateLimitOptions.MinDelay"/> plus
 /// random jitter, and a 429, 403 or 5xx response pauses the host with exponential backoff, honouring <c>Retry-After</c>.
+/// Pacing (a queue of ordinary requests) and the pause (a server-requested backoff) are tracked separately.
 /// </summary>
 /// <remarks>
 /// Hosts are keyed by scheme-less authority (host and non-default port), so different hosts never wait on each other.
@@ -36,10 +37,19 @@ public sealed class HostRateLimiter
     public static bool IsThrottleStatus(int statusCode) => statusCode is 429 or 403 or >= 500 and < 600;
 
     /// <summary>Waits for <paramref name="url"/>'s host to allow another request, then claims that turn.</summary>
-    public Task WaitTurnAsync(Uri url, CancellationToken cancellationToken = default)
+    public async Task WaitTurnAsync(Uri url, CancellationToken cancellationToken = default)
     {
-        TryReserve(url, TimeSpan.MaxValue, out var wait);
-        return Task.Delay(wait, _time, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var reservation = Reserve(url, TimeSpan.MaxValue, out var wait);
+        try
+        {
+            await Task.Delay(wait, _time, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            Release(reservation);
+            throw;
+        }
     }
 
     /// <summary>
@@ -47,33 +57,38 @@ public sealed class HostRateLimiter
     /// must then wait <paramref name="wait"/> before sending. Nothing is claimed when the turn is further away.
     /// </summary>
     /// <returns><see langword="true"/> when the turn was claimed.</returns>
-    public bool TryReserve(Uri url, TimeSpan maxWait, out TimeSpan wait)
+    public bool TryReserve(Uri url, TimeSpan maxWait, out TimeSpan wait) =>
+        Reserve(url, maxWait, out wait) is not null;
+
+    /// <summary>
+    /// Claims the next turn for <paramref name="url"/>'s host unless the host is paused for longer than
+    /// <paramref name="maxPause"/>. The turn may sit behind any number of ordinarily paced requests; only the server-requested
+    /// pause is bounded. Nothing is claimed when the pause is too long.
+    /// </summary>
+    /// <returns><see langword="true"/> when the turn was claimed.</returns>
+    public bool TryReserveUnlessPaused(Uri url, TimeSpan maxPause, out TimeSpan wait)
     {
         var key = HostKey(url);
         lock (_gate)
         {
-            var host = State(key);
             var now = _time.GetUtcNow();
-            var start = host.NextAllowed > now ? host.NextAllowed : now;
-            wait = start - now;
-            if (wait > maxWait)
+            if (State(key).PausedUntil - now > maxPause)
             {
+                wait = Pause(State(key), now);
                 return false;
             }
 
-            host.NextAllowed = start + Options.MinDelay + Jitter();
-            return true;
+            return Reserve(url, TimeSpan.MaxValue, out wait) is not null;
         }
     }
 
-    /// <summary>Returns how long <paramref name="url"/>'s host is still paused, or <see cref="TimeSpan.Zero"/>.</summary>
+    /// <summary>Returns how long <paramref name="url"/>'s host is still paused by a backoff, or <see cref="TimeSpan.Zero"/>; pacing is not a pause.</summary>
     public TimeSpan Cooldown(Uri url)
     {
         var key = HostKey(url);
         lock (_gate)
         {
-            var remaining = State(key).NextAllowed - _time.GetUtcNow();
-            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+            return Pause(State(key), _time.GetUtcNow());
         }
     }
 
@@ -111,9 +126,9 @@ public sealed class HostRateLimiter
             }
 
             var until = now + backoff;
-            if (until > host.NextAllowed)
+            if (until > host.PausedUntil)
             {
-                host.NextAllowed = until;
+                host.PausedUntil = until;
             }
 
             return backoff;
@@ -138,9 +153,9 @@ public sealed class HostRateLimiter
             return null;
         }
 
-        if (int.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds))
+        if (double.TryParse(value.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && double.IsFinite(seconds) && seconds >= 0)
         {
-            return TimeSpan.FromSeconds(seconds);
+            return seconds >= TimeSpan.MaxValue.TotalSeconds ? TimeSpan.MaxValue : TimeSpan.FromSeconds(seconds);
         }
 
         if (DateTimeOffset.TryParseExact(value.Trim(), "r", CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var date))
@@ -173,9 +188,58 @@ public sealed class HostRateLimiter
         return host;
     }
 
+    private static TimeSpan Pause(HostState host, DateTimeOffset now) =>
+        host.PausedUntil > now ? host.PausedUntil - now : TimeSpan.Zero;
+
+    private Reservation? Reserve(Uri url, TimeSpan maxWait, out TimeSpan wait)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            var now = _time.GetUtcNow();
+            var start = host.NextAllowed > now ? host.NextAllowed : now;
+            if (host.PausedUntil > start)
+            {
+                start = host.PausedUntil;
+            }
+
+            wait = start - now;
+            if (wait > maxWait)
+            {
+                return null;
+            }
+
+            var previous = host.NextAllowed;
+            host.NextAllowed = start + Options.MinDelay + Jitter();
+            return new Reservation(host, previous, host.NextAllowed);
+        }
+    }
+
+    // Only the newest reservation can be given back; an earlier one has later turns queued behind it.
+    private void Release(Reservation? reservation)
+    {
+        if (reservation is null)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (reservation.Host.NextAllowed == reservation.Next)
+            {
+                reservation.Host.NextAllowed = reservation.Previous;
+            }
+        }
+    }
+
+    private sealed record Reservation(HostState Host, DateTimeOffset Previous, DateTimeOffset Next);
+
     private sealed class HostState
     {
         public DateTimeOffset NextAllowed { get; set; } = DateTimeOffset.MinValue;
+
+        public DateTimeOffset PausedUntil { get; set; } = DateTimeOffset.MinValue;
 
         public int Failures { get; set; }
     }

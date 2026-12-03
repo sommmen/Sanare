@@ -41,25 +41,65 @@ public sealed class BrowserThrottle : IAsyncDisposable
     /// <summary>Starts throttling navigations in <paramref name="browser"/>.</summary>
     /// <param name="browser">A Chromium browser; it stays connected and owned by the caller.</param>
     /// <param name="limiter">The limiter to apply; share one instance between browsers that visit the same sites.</param>
-    public static async Task<BrowserThrottle> AttachAsync(IBrowser browser, HostRateLimiter limiter)
+    /// <param name="cancellationToken">Cancels attaching.</param>
+    public static async Task<BrowserThrottle> AttachAsync(IBrowser browser, HostRateLimiter limiter, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(browser);
         ArgumentNullException.ThrowIfNull(limiter);
 
-        var cdp = await browser.NewBrowserCDPSessionAsync().ConfigureAwait(false);
-        var throttle = new BrowserThrottle(cdp, limiter);
-        cdp.Event("Fetch.requestPaused").OnEvent += throttle.OnRequestPaused;
-        await cdp.SendAsync("Fetch.enable", new Dictionary<string, object>
+        var creating = browser.NewBrowserCDPSessionAsync();
+        ICDPSession cdp;
+        try
         {
-            ["patterns"] = new object[]
+            cdp = await creating.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = DetachLateAsync(creating);
+            throw;
+        }
+        var throttle = new BrowserThrottle(cdp, limiter);
+        try
+        {
+            cdp.Event("Fetch.requestPaused").OnEvent += throttle.OnRequestPaused;
+            await cdp.SendAsync("Fetch.enable", new Dictionary<string, object>
             {
-                new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
-                new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" },
-            },
-        }).ConfigureAwait(false);
+                ["patterns"] = new object[]
+                {
+                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
+                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" },
+                },
+            }).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            // An unresponsive browser is the usual reason attaching failed; bound the cleanup and keep the original exception.
+            try
+            {
+                await throttle.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+            }
+
+            throw;
+        }
+
         return throttle;
     }
 
+    // Playwright cannot cancel the creation itself, so a session that arrives after cancellation must still be detached.
+    private static async Task DetachLateAsync(Task<ICDPSession> creating)
+    {
+        try
+        {
+            var late = await creating.ConfigureAwait(false);
+            await late.DetachAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+        }
+    }
     /// <summary>
     /// Starts throttling navigations in the browser at <paramref name="session"/>'s endpoint, over a CDP connection the
     /// throttle owns and closes on dispose. The browser itself keeps running.
@@ -80,7 +120,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
         {
             browser = await playwright.Chromium.ConnectOverCDPAsync(session.Endpoint.ToString())
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
-            var throttle = await AttachAsync(browser, limiter).ConfigureAwait(false);
+            var throttle = await AttachAsync(browser, limiter, cancellationToken).ConfigureAwait(false);
             throttle._ownedPlaywright = playwright;
             throttle._ownedBrowser = browser;
             return throttle;
@@ -180,15 +220,19 @@ public sealed class BrowserThrottle : IAsyncDisposable
             return;
         }
 
-        var requestId = paused.GetProperty("requestId").GetString()!;
+        string? requestId = null;
         try
         {
-            await HandleAsync(requestId, paused).ConfigureAwait(false);
+            requestId = paused.GetProperty("requestId").GetString();
+            await HandleAsync(requestId!, paused).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // A paused request must always be released, or the page hangs until its navigation times out.
-            await TrySendAsync("Fetch.continueRequest", new() { ["requestId"] = requestId }).ConfigureAwait(false);
+            if (requestId is not null)
+            {
+                await TrySendAsync("Fetch.continueRequest", new() { ["requestId"] = requestId }).ConfigureAwait(false);
+            }
         }
     }
 
@@ -210,11 +254,19 @@ public sealed class BrowserThrottle : IAsyncDisposable
             return;
         }
 
+        // A failed load has no status to record and must not claim another turn.
+        if (paused.TryGetProperty("responseErrorReason", out _))
+        {
+            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
+            return;
+        }
+
         if (await NavigationGate.AdmitAsync(Limiter, url, _stop.Token).ConfigureAwait(false) is not { } cooldown)
         {
             await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
             return;
         }
+
         await TrySendAsync("Fetch.fulfillRequest", new()
         {
             ["requestId"] = requestId,
@@ -230,13 +282,18 @@ public sealed class BrowserThrottle : IAsyncDisposable
 
     private async Task TrySendAsync(string method, Dictionary<string, object> parameters)
     {
+        if (_stop.IsCancellationRequested)
+        {
+            return;
+        }
+
         try
         {
             await _cdp.SendAsync(method, parameters).ConfigureAwait(false);
         }
-        catch (PlaywrightException)
+        catch (Exception exception) when (exception is PlaywrightException or ObjectDisposedException or InvalidOperationException)
         {
-            // The request's target closed, or the throttle was detached, while the request was held.
+            // The request's target closed, or the throttle was detached or disposed, while the request was held.
         }
     }
 }

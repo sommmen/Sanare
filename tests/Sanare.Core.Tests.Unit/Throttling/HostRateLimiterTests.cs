@@ -178,6 +178,121 @@ public class HostRateLimiterTests
     }
 
     [Fact]
+    public void Cooldown_IgnoresTheQueueOfOrdinaryRequests()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0.5));
+
+        for (var i = 0; i < 10; i++)
+        {
+            Assert.True(limiter.TryReserve(Shop, TimeSpan.MaxValue, out _));
+        }
+
+        Assert.Equal(TimeSpan.Zero, limiter.Cooldown(Shop));
+    }
+
+    [Fact]
+    public void TryReserveUnlessPaused_QueuesBehindPacingButRefusesALongBackoff()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        for (var i = 0; i < 10; i++)
+        {
+            limiter.TryReserve(Shop, TimeSpan.MaxValue, out _);
+        }
+
+        Assert.True(limiter.TryReserveUnlessPaused(Shop, TimeSpan.FromSeconds(1), out var queued));
+        Assert.Equal(TimeSpan.FromSeconds(20), queued);
+
+        limiter.RecordResponse(Blog, 429, "30");
+        Assert.False(limiter.TryReserveUnlessPaused(Blog, TimeSpan.FromSeconds(10), out var refused));
+        Assert.Equal(TimeSpan.FromSeconds(30), refused);
+        Assert.Equal(TimeSpan.FromSeconds(30), limiter.Cooldown(Blog));
+    }
+
+    [Fact]
+    public void TryReserve_StartsAfterTheBackoffThenResumesPacing()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        limiter.RecordResponse(Shop, 429);
+
+        limiter.TryReserve(Shop, TimeSpan.MaxValue, out var first);
+        limiter.TryReserve(Shop, TimeSpan.MaxValue, out var second);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), first);
+        Assert.Equal(TimeSpan.FromSeconds(7), second);
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Shop));
+    }
+
+    [Theory]
+    [InlineData("99999999999")]
+    [InlineData("2147483648")]
+    [InlineData("99999999999999999999999999999999")]
+    public void RecordResponse_CapsAnOutOfRangeRetryAfterAtMaxBackoff(string retryAfter)
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        Assert.Equal(TimeSpan.FromSeconds(60), limiter.RecordResponse(Shop, 429, retryAfter));
+    }
+
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    [InlineData("-5")]
+    public void RecordResponse_IgnoresANonNumericRetryAfter(string retryAfter)
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.RecordResponse(Shop, 429, retryAfter));
+    }
+
+    [Fact]
+    public async Task WaitTurnAsync_AlreadyCancelledDoesNotConsumeTheTurn()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        await limiter.WaitTurnAsync(Shop, TestContext.Current.CancellationToken);
+        using var cancelled = new CancellationTokenSource(0);
+
+        for (var i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => limiter.WaitTurnAsync(Shop, cancelled.Token));
+        }
+
+        limiter.TryReserve(Shop, TimeSpan.MaxValue, out var wait);
+        Assert.Equal(TimeSpan.FromSeconds(2), wait);
+    }
+
+    [Fact]
+    public async Task WaitTurnAsync_CancelledWhileWaitingGivesTheTurnBack()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        await limiter.WaitTurnAsync(Shop, TestContext.Current.CancellationToken);
+        using var cts = new CancellationTokenSource();
+
+        var waiting = limiter.WaitTurnAsync(Shop, cts.Token);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        limiter.TryReserve(Shop, TimeSpan.MaxValue, out var wait);
+        Assert.Equal(TimeSpan.FromSeconds(2), wait);
+    }
+
+    [Fact]
+    public async Task WaitTurnAsync_CancelledBehindALaterWaiterKeepsTheLaterWaitersTurn()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        await limiter.WaitTurnAsync(Shop, TestContext.Current.CancellationToken);
+        using var cts = new CancellationTokenSource();
+
+        var cancelled = limiter.WaitTurnAsync(Shop, cts.Token);
+        var later = limiter.WaitTurnAsync(Shop, TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        _time.Advance(TimeSpan.FromSeconds(4));
+
+        await later.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
     public async Task WaitTurnAsync_CompletesOnlyAfterTheHostsTurn()
     {
         var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));

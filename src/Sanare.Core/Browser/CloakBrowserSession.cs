@@ -40,7 +40,7 @@ public sealed class CloakBrowserSession : IBrowserSession
     /// The per-host limiter every navigation goes through; a new one with <see cref="RateLimitOptions.Default"/> when
     /// omitted. Share one instance between sessions that visit the same sites.
     /// </param>
-    /// <param name="cancellationToken">Cancels waiting for the DevTools endpoint.</param>
+    /// <param name="cancellationToken">Cancels waiting for the DevTools endpoint and attaching the throttle.</param>
     /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
     public static async Task<CloakBrowserSession> LaunchAsync(
         bool headless = true,
@@ -65,7 +65,7 @@ public sealed class CloakBrowserSession : IBrowserSession
                 "CloakBrowser",
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
-            session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter()).ConfigureAwait(false);
+            session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter(), cancellationToken).ConfigureAwait(false);
             return session;
         }
         catch

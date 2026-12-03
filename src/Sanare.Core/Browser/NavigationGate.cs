@@ -1,5 +1,3 @@
-using System.Collections.Concurrent;
-using System.Runtime.CompilerServices;
 using System.Text;
 using Sanare.Core.Throttling;
 
@@ -8,23 +6,9 @@ namespace Sanare.Core.Browser;
 /// <summary>The navigation admission rules shared by every browser throttle, whatever protocol intercepts the requests.</summary>
 internal static class NavigationGate
 {
-    // Keyed by limiter so throttles sharing one limiter agree on which hosts are backing off.
-    private static readonly ConditionalWeakTable<HostRateLimiter, ConcurrentDictionary<string, bool>> BackingOff = new();
-
-    /// <summary>Reports a document response to <paramref name="limiter"/> and remembers whether its host is now backing off.</summary>
-    public static void Record(HostRateLimiter limiter, Uri url, int statusCode, string? retryAfter)
-    {
-        var backoff = limiter.RecordResponse(url, statusCode, retryAfter);
-        var hosts = BackingOff.GetOrCreateValue(limiter);
-        if (backoff is not null)
-        {
-            hosts[HostRateLimiter.HostKey(url)] = true;
-        }
-        else
-        {
-            hosts.TryRemove(HostRateLimiter.HostKey(url), out _);
-        }
-    }
+    /// <summary>Reports a document response to <paramref name="limiter"/>.</summary>
+    public static void Record(HostRateLimiter limiter, Uri url, int statusCode, string? retryAfter) =>
+        limiter.RecordResponse(url, statusCode, retryAfter);
 
     /// <summary>
     /// Holds a navigation until its host's turn.
@@ -35,10 +19,8 @@ internal static class NavigationGate
     /// </returns>
     public static async Task<TimeSpan?> AdmitAsync(HostRateLimiter limiter, Uri url, CancellationToken cancellationToken)
     {
-        // Only a host that answered with a throttle status is answered locally; an ordinary pacing queue just waits its turn.
-        var reserved = limiter.TryReserve(url, limiter.Options.MaxHold, out var wait)
-            || (!IsBackingOff(limiter, url) && limiter.TryReserve(url, TimeSpan.MaxValue, out wait));
-        if (!reserved)
+        // Only a server-requested pause is bounded by MaxHold; an ordinary pacing queue just waits its turn.
+        if (!limiter.TryReserveUnlessPaused(url, limiter.Options.MaxHold, out var wait))
         {
             return limiter.Cooldown(url);
         }
@@ -60,7 +42,4 @@ internal static class NavigationGate
         $"Retry after {RetrySeconds(retryAfter)} seconds.</p></body></html>");
 
     public static int RetrySeconds(TimeSpan retryAfter) => (int)Math.Ceiling(retryAfter.TotalSeconds);
-
-    private static bool IsBackingOff(HostRateLimiter limiter, Uri url) =>
-        BackingOff.TryGetValue(limiter, out var hosts) && hosts.ContainsKey(HostRateLimiter.HostKey(url));
 }

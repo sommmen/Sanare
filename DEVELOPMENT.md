@@ -217,7 +217,7 @@ license needed) against a loopback site that scripts statuses and records when
 each request arrived, and drive it from both Playwright and the agent-browser
 CLI. Install the browser once with
 `pwsh .a/bin/Sanare.Core.Tests.Integration/debug/playwright.ps1 install chromium`;
-the agent-browser tests skip when the CLI is not on `PATH`.
+the agent-browser tests skip when the CLI is not on `PATH`, and CI installs it globally so they run on every pull request. `BackendThrottleTests` repeats the pacing and cross-surface checks on the launched CloakBrowser and Scrapling sessions, and skips a backend that is not installed.
 
 ## Integration tests
 
