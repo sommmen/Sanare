@@ -246,8 +246,9 @@ still gates the merge. The manifests are embedded in `Sanare.Core`, and
 `BrowserTooling` installs each tool into `SANARE_TOOLS_DIR` the first time it
 is needed. It records a hash of the manifest it installed, so the first launch
 after an updated Sanare reinstalls that tool from scratch, removing the old
-browser build. Installs are serialized across processes with a lock file; a
-failed install is retried after ten minutes. The first launch of a fresh or
+browser build. Folders of old versions that a running browser kept alive are
+removed on the next launch. Installs are serialized across processes with a lock
+file; a failed install is retried after ten minutes. The first launch of a fresh or
 updated tool therefore takes a few minutes while it downloads.
 ## Contributing
 
