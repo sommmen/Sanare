@@ -15,10 +15,10 @@ loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas
 | `properties`, `required` | Declared properties are checked; missing required ones are reported. |
 | `additionalProperties` | `false` rejects keys the schema does not declare, which catches a misspelt key. A schema value checks the undeclared keys against it. |
 | `items`, `enum` | Every array item is checked; `null` is always accepted for an enum so nullable fields stay nullable. |
-| `$ref` | Document-local references only (`#`, `#/$defs/name`, `#/definitions/name`). A reference that does not resolve or loops is reported. |
-| `anyOf`, `oneOf` | `anyOf` needs at least one matching alternative, `oneOf` exactly one. The problem lists why each alternative failed. |
+| `$ref` | Document-local references only (`#`, `#/$defs/name`, `#/definitions/name`). A reference that does not resolve, loops or points outside the document is skipped rather than failing the page. |
+| `anyOf`, `oneOf` | `anyOf` needs at least one matching alternative, `oneOf` exactly one. The problem lists why each alternative failed. A `false` alternative never matches. |
 | `format` | `uri` (absolute, with a scheme), `uri-reference`, `date` and `date-time`. |
-| `pattern` | An unanchored regular expression on strings, with a one-second timeout. An invalid pattern is reported as a problem. |
+| `pattern` | An unanchored regular expression on strings, with a one-second timeout. A pattern that is invalid or times out is skipped. |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | Numeric bounds. |
 
 Keep the fields nullable (`"type": ["string", "null"]`) when the page may not show them, so a script can return `null`

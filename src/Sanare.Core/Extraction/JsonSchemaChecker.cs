@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Globalization;
+using System.Numerics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
@@ -14,7 +15,7 @@ namespace Sanare.Core.Extraction;
 /// </summary>
 internal static partial class JsonSchemaChecker
 {
-    private const int MaxExactDigits = 28;
+    private const int MaxExactExponentGap = 4096;
 
     private static readonly TimeSpan PatternTimeout = TimeSpan.FromSeconds(1);
 
@@ -23,6 +24,9 @@ internal static partial class JsonSchemaChecker
         "yyyy-MM-dd'T'HH:mm:ssK",
         "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK",
     ];
+
+    [GeneratedRegex(@"(?<=\.\d{7})\d+")]
+    private static partial Regex ExtraFractionDigits();
 
     /// <summary>Returns the problems found, empty when <paramref name="value"/> matches <paramref name="schema"/>.</summary>
     public static IReadOnlyList<string> Check(JsonElement value, JsonElement schema)
@@ -69,6 +73,12 @@ internal static partial class JsonSchemaChecker
 
     private static void Check(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed)
     {
+        if (schema.ValueKind == JsonValueKind.False)
+        {
+            problems.Add($"{path} is not allowed by the schema.");
+            return;
+        }
+
         if (schema.ValueKind != JsonValueKind.Object)
         {
             return;
@@ -123,15 +133,8 @@ internal static partial class JsonSchemaChecker
             return;
         }
 
-        if (followed.Contains(reference))
+        if (followed.Contains(reference) || !TryResolve(root, reference, out var target))
         {
-            problems.Add($"{path} follows $ref {reference} in a loop.");
-            return;
-        }
-
-        if (!TryResolve(root, reference, out var target))
-        {
-            problems.Add($"{path} uses $ref {reference}, which does not exist in the schema.");
             return;
         }
 
@@ -289,13 +292,8 @@ internal static partial class JsonSchemaChecker
                 problems.Add($"{path} should match the pattern {pattern.GetRawText()} but is {value.GetRawText()}.");
             }
         }
-        catch (ArgumentException)
+        catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
         {
-            problems.Add($"{path} is checked against the pattern {pattern.GetRawText()}, which is not a valid regular expression.");
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            problems.Add($"{path} could not be checked against the pattern {pattern.GetRawText()} in time.");
         }
     }
 
@@ -325,23 +323,57 @@ internal static partial class JsonSchemaChecker
     private static JsonElement? Bound(JsonElement schema, string keyword) =>
         schema.TryGetProperty(keyword, out var bound) && bound.ValueKind == JsonValueKind.Number ? bound : null;
 
-    private static int Compare(JsonElement value, JsonElement bound) =>
-        IsExactDecimal(value) && IsExactDecimal(bound) && value.TryGetDecimal(out var number) && bound.TryGetDecimal(out var limit)
-            ? number.CompareTo(limit)
-            : value.GetDouble().CompareTo(bound.GetDouble());
-
-    private static bool IsExactDecimal(JsonElement number)
+    private static int Compare(JsonElement value, JsonElement bound)
     {
-        var raw = number.GetRawText();
-        return !raw.Contains('e', StringComparison.OrdinalIgnoreCase) && raw.Count(char.IsAsciiDigit) <= MaxExactDigits;
+        if (TryCompareExactly(value.GetRawText(), bound.GetRawText(), out var order))
+        {
+            return order;
+        }
+
+        return value.TryGetDouble(out var number) && bound.TryGetDouble(out var limit) ? number.CompareTo(limit) : 0;
     }
 
+    private static bool TryCompareExactly(string left, string right, out int order)
+    {
+        order = 0;
+        if (!TryParseDecimalNumber(left, out var leftMantissa, out var leftExponent)
+            || !TryParseDecimalNumber(right, out var rightMantissa, out var rightExponent)
+            || Math.Abs((long)leftExponent - rightExponent) > MaxExactExponentGap)
+        {
+            return false;
+        }
+
+        var exponent = Math.Min(leftExponent, rightExponent);
+        order = (leftMantissa * BigInteger.Pow(10, leftExponent - exponent)).CompareTo(rightMantissa * BigInteger.Pow(10, rightExponent - exponent));
+        return true;
+    }
+
+    private static bool TryParseDecimalNumber(string raw, out BigInteger mantissa, out int exponent)
+    {
+        mantissa = default;
+        exponent = 0;
+        var exponentStart = raw.IndexOfAny(['e', 'E']);
+        var significand = exponentStart < 0 ? raw : raw[..exponentStart];
+        if (exponentStart >= 0 && !int.TryParse(raw[(exponentStart + 1)..], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out exponent))
+        {
+            return false;
+        }
+
+        var point = significand.IndexOf('.', StringComparison.Ordinal);
+        if (point >= 0)
+        {
+            exponent -= significand.Length - point - 1;
+            significand = significand.Remove(point, 1);
+        }
+
+        return BigInteger.TryParse(significand, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out mantissa);
+    }
     private static bool MatchesFormat(string text, string? format) => format switch
     {
         "uri" => UriWithScheme().IsMatch(text) && Uri.TryCreate(text, UriKind.Absolute, out _),
         "uri-reference" => !text.Any(char.IsWhiteSpace) && Uri.TryCreate(text, UriKind.RelativeOrAbsolute, out _),
         "date" => DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
-        "date-time" => DateTimeOffset.TryParseExact(text, DateTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
+        "date-time" => DateTimeOffset.TryParseExact(ExtraFractionDigits().Replace(text, string.Empty), DateTimeFormats, CultureInfo.InvariantCulture, DateTimeStyles.None, out _),
         _ => true,
     };
 

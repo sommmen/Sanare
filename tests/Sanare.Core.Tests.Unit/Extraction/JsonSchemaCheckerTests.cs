@@ -71,21 +71,22 @@ public class JsonSchemaCheckerTests
     }
 
     [Theory]
-    [InlineData("#/$defs/missing", "does not exist")]
-    [InlineData("#/$defs/loop", "in a loop")]
-    public void Check_ReportsReferencesItCannotFollow(string reference, string expected)
+    [InlineData("#/$defs/missing")]
+    [InlineData("#/$defs/loop")]
+    [InlineData("https://example.com/other.json")]
+    public void Check_IgnoresReferencesItCannotFollow(string reference)
     {
         var schema = SchemaJson.Parse("""{"$ref":"REF","$defs":{"loop":{"$ref":"#/$defs/loop"}}}""".Replace("REF", reference, StringComparison.Ordinal));
 
-        Assert.Contains(expected, Assert.Single(JsonSchemaChecker.Check(Json("1"), schema)), StringComparison.Ordinal);
+        Assert.Empty(JsonSchemaChecker.Check(Json("1"), schema));
     }
 
     [Fact]
-    public void Check_ReportsBranchingReferenceLoopsWithoutHanging()
+    public void Check_FinishesBranchingReferenceLoopsWithoutHanging()
     {
         var schema = SchemaJson.Parse("""{"$ref":"#/$defs/a","$defs":{"a":{"anyOf":[{"$ref":"#/$defs/a"},{"$ref":"#/$defs/a"}]}}}""");
 
-        Assert.Contains("in a loop", Assert.Single(JsonSchemaChecker.Check(Json("1"), schema)), StringComparison.Ordinal);
+        Assert.Empty(JsonSchemaChecker.Check(Json("1"), schema));
     }
     [Fact]
     public void Check_AcceptsTheRecursiveRootReference()
@@ -153,6 +154,7 @@ public class JsonSchemaCheckerTests
     [InlineData("date", "03-12-2026", false)]
     [InlineData("date-time", "2026-12-03T09:08:14Z", true)]
     [InlineData("date-time", "2026-12-03T09:08:14.5+01:00", true)]
+    [InlineData("date-time", "2026-12-03T09:08:14.123456789Z", true)]
     [InlineData("date-time", "2026-12-03", false)]
     [InlineData("uri-reference", "/relative/path?q=1", true)]
     [InlineData("uri-reference", "a b", false)]
@@ -175,6 +177,11 @@ public class JsonSchemaCheckerTests
     [InlineData("exclusiveMaximum", "5", "4", true)]
     [InlineData("maximum", "1e3", "2000", false)]
     [InlineData("exclusiveMinimum", "0", "1e-30", true)]
+    [InlineData("maximum", "1e30", "1000000000000000000000000000001", false)]
+    [InlineData("maximum", "1e30", "1000000000000000000000000000000", true)]
+    [InlineData("minimum", "0.1", "0.10000000000000000000000000000000001", true)]
+    [InlineData("maximum", "1", "1.00000000000000000000000000000001", false)]
+    [InlineData("maximum", "1e400", "1e399", true)]
     public void Check_EnforcesNumericBounds(string keyword, string bound, string value, bool valid)
     {
         var schema = SchemaJson.Parse($$"""{"type":"number","{{keyword}}":{{bound}}}""");
@@ -202,14 +209,22 @@ public class JsonSchemaCheckerTests
         Assert.Equal(valid, JsonSchemaChecker.Check(Json(json), schema).Count == 0);
     }
 
-    [Fact]
-    public void Check_ReportsAnInvalidPatternInsteadOfThrowing()
+    [Theory]
+    [InlineData("(")]
+    [InlineData("^(a+)+$")]
+    public void Check_IgnoresAPatternItCannotEvaluate(string pattern)
     {
-        var schema = SchemaJson.Parse("""{"type":"string","pattern":"("}""");
+        var schema = SchemaJson.Parse("""{"type":"string","pattern":"PATTERN"}""".Replace("PATTERN", pattern, StringComparison.Ordinal));
 
-        Assert.Contains("not a valid regular expression", Assert.Single(JsonSchemaChecker.Check(Json("\"a\""), schema)), StringComparison.Ordinal);
+        Assert.Empty(JsonSchemaChecker.Check(Json("\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!\""), schema));
     }
 
+    [Theory]
+    [InlineData("""{"oneOf":[false,{"type":"string"}]}""", "\"a\"", true)]
+    [InlineData("""{"oneOf":[false,{"type":"string"}]}""", "1", false)]
+    [InlineData("""{"anyOf":[false,{"type":"string"}]}""", "1", false)]
+    public void Check_TreatsAFalseSchemaAsNeverMatching(string schemaJson, string value, bool valid) =>
+        Assert.Equal(valid, JsonSchemaChecker.Check(Json(value), SchemaJson.Parse(schemaJson)).Count == 0);
     [Fact]
     public void Check_RejectsUndeclaredPropertiesWhenAdditionalPropertiesIsFalse()
     {
