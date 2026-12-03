@@ -225,7 +225,7 @@ the Scrapling and Camoufox tests (several browsers at once, agent-browser
 attaching, Scrapling's `RemoteSession`, and an agent run per backend) install
 that tooling on first use and skip when it cannot be installed, for example
 without Python or npm; the skip message quotes the failing install step and its
-output. CI passes GITHUB_TOKEN so camoufox fetch is not rate limited.
+output. CI passes a read-only token in `SANARE_GITHUB_TOKEN`, which only the `camoufox fetch` step receives (as `GITHUB_TOKEN`) so it is not rate limited.
 
 ## Browser tooling
 

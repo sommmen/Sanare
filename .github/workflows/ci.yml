@@ -17,6 +17,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 jobs:
   # The job name is the branch ruleset's single required check.
   ci:
@@ -57,6 +60,6 @@ jobs:
 
       - name: Run integration tests
         env:
-          # camoufox fetch lists GitHub releases; unauthenticated calls from a shared runner IP can hit the rate limit.
-          GITHUB_TOKEN: ${{ github.token }}
+          # Only the camoufox fetch step gets it (as GITHUB_TOKEN), to avoid GitHub release rate limits; see BrowserTooling.
+          SANARE_GITHUB_TOKEN: ${{ github.token }}
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh
