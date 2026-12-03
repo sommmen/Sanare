@@ -304,11 +304,28 @@ public sealed class ScriptStoreTests : IDisposable
         var ct = TestContext.Current.CancellationToken;
         var processes = Enumerable.Range(0, 2).Select(index => StartWorker(index, _directory)).ToList();
 
-        foreach (var process in processes)
+        try
         {
-            await process.WaitForExitAsync(ct);
-            Assert.True(process.ExitCode == 0, await process.StandardOutput.ReadToEndAsync(ct));
-            process.Dispose();
+            // Reading output concurrently keeps a chatty child from blocking on a full pipe.
+            var outputs = processes.Select(process => process.StandardOutput.ReadToEndAsync(ct)).ToList();
+            for (var index = 0; index < processes.Count; index++)
+            {
+                await processes[index].WaitForExitAsync(ct);
+                Assert.True(processes[index].ExitCode == 0, await outputs[index]);
+            }
+        }
+        finally
+        {
+            foreach (var process in processes)
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    process.WaitForExit();
+                }
+
+                process.Dispose();
+            }
         }
 
         AssertAllSaved(2 * WorkerSaves);

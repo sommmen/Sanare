@@ -47,6 +47,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     // LibGit2Sharp repositories are not thread-safe, and two saves must not interleave their commits.
     private readonly Lock _gate = new();
     private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
+    private readonly Dictionary<string, string> _authoringCommits = [];
+    private string? _authoringCommitsHead;
 
     /// <summary>Gets the repository folder.</summary>
     public string Directory { get; } = Path.GetFullPath(directory);
@@ -82,7 +84,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
                 var metadata = JsonSerializer.Deserialize<ScriptMetadata>(metadataBlob.GetContentText(), MetadataOptions);
                 return metadata is null
                     ? null
-                    : ToStoredScript(name, script.GetContentText(), metadata, LastCommitTouching(repository, name)?.Sha ?? commit.Sha);
+                    : ToStoredScript(name, script.GetContentText(), metadata, AuthoringCommit(repository, commit, name));
             }
             catch (Exception exception) when (exception is JsonException or LibGit2SharpException or IOException)
             {
@@ -402,7 +404,9 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         try
         {
             EnsureRemote(repository);
-            repository.Network.Push(repository.Network.Remotes[RemoteName], repository.Head.CanonicalName);
+            // Push does not throw when the server rejects a ref, for example a non-fast-forward; it only reports it here.
+            var options = new PushOptions { OnPushStatusError = error => LastSyncError = error.Message };
+            repository.Network.Push(repository.Network.Remotes[RemoteName], repository.Head.CanonicalName, options);
         }
         catch (LibGit2SharpException exception)
         {
@@ -473,6 +477,24 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         {
             return null;
         }
+    }
+
+    // Called under _gate. The history walk is cached per head, because Find runs on every extraction.
+    private string AuthoringCommit(Repository repository, Commit head, string name)
+    {
+        if (_authoringCommitsHead != head.Sha)
+        {
+            _authoringCommits.Clear();
+            _authoringCommitsHead = head.Sha;
+        }
+
+        if (!_authoringCommits.TryGetValue(name, out var sha))
+        {
+            sha = LastCommitTouching(repository, name)?.Sha ?? head.Sha;
+            _authoringCommits[name] = sha;
+        }
+
+        return sha;
     }
 
     // The script file itself, not its metadata, so a verification commit does not count as a new version. QueryBy is
