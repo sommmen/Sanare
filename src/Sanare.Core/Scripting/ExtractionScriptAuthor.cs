@@ -1,5 +1,6 @@
 using System.Text.Json;
 using GitHub.Copilot;
+using Microsoft.Extensions.AI;
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
@@ -30,12 +31,14 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
     /// <param name="url">The page the script must extract from.</param>
     /// <param name="schema">The JSON Schema of the data to extract. Every field should be nullable.</param>
     /// <param name="previousFailure">Why the previous script for this page broke, when repairing one.</param>
+    /// <param name="previousScript">The script that broke, when repairing one; the agent patches it instead of starting over.</param>
     /// <param name="cancellationToken">Cancels authoring.</param>
     /// <exception cref="ScriptAuthoringException">The agent finished without submitting a working script.</exception>
     public async Task<AuthoredScript> AuthorAsync(
         Uri url,
         JsonElement schema,
         string? previousFailure = null,
+        string? previousScript = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
@@ -99,24 +102,33 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
             ],
             cancellationToken).ConfigureAwait(false);
 
-        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure), cancellationToken: cancellationToken)
+        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return accepted
-            ?? throw new ScriptAuthoringException(
+        return accepted is null
+            ? throw new ScriptAuthoringException(
                 $"The agent did not submit a working script for {url}. Last response: {response.Text}",
-                lastRejection);
+                lastRejection)
+            : accepted with { Usage = response.Usage };
     }
 
-    internal static string BuildPrompt(Uri url, JsonElement schema, string? previousFailure)
+    internal static string BuildPrompt(Uri url, JsonElement schema, string? previousFailure, string? previousScript = null)
     {
         var prompt =
             $"Write an extraction script for {url}.\n\n" +
             $"JSON Schema of the data the script must return:\n{schema.GetRawText()}\n";
 
-        return previousFailure is null
+        if (previousFailure is null)
+        {
+            return prompt;
+        }
+
+        prompt += $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";
+        return previousScript is null
             ? prompt
-            : prompt + $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";
+            : prompt +
+              $"\nThe script that broke:\n{previousScript}\n\nPatch it: keep the parts that still work and change only what the page change or the failure requires. " +
+              "Write a new script only when most of it no longer applies.\n";
     }
 
     private static bool TryGetScript(JsonElement arguments, out string script)
@@ -171,7 +183,10 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
 }
 
 /// <summary>A script that passed verification, with the data it extracted when it was accepted.</summary>
-public sealed record AuthoredScript(string Script, JsonElement SampleData);
+/// <param name="Script">The script source.</param>
+/// <param name="SampleData">The data the script extracted when it was accepted.</param>
+/// <param name="Usage">The model usage of the authoring run, when the harness reports it.</param>
+public sealed record AuthoredScript(string Script, JsonElement SampleData, UsageDetails? Usage = null);
 
 /// <summary>Thrown when the agent finishes without submitting a script that works.</summary>
 public sealed class ScriptAuthoringException : InvalidOperationException

@@ -37,6 +37,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <summary>The default folder, relative to the working directory.</summary>
     public const string DefaultDirectory = ".sanare/scripts";
 
+    private const string RewriteSubject = "Rewrite script for ";
+
     private const string RemoteName = "origin";
     private const int MaxVerifiedUrls = 20;
     private static readonly TimeSpan VerificationRefresh = TimeSpan.FromDays(1);
@@ -123,7 +125,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             File.WriteAllText(Path.Combine(Directory, name), script);
             WriteMetadata(name, metadata);
 
-            var subject = $"{(replaces ? "Rewrite" : "Add")} script for {key ?? url.ToString()}";
+            var subject = $"{(replaces ? RewriteSubject : "Add script for ")}{key ?? url.ToString()}";
             var verified = $"Verified on {url}";
             var message = string.Join("\n\n", new[] { subject, reason, verified }.Where(part => part is not null));
             var commit = Commit(repository, [name, MetadataName(name)], message);
@@ -267,6 +269,11 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
                 .Select(commit => new ScriptRevision(commit.Sha, commit.Author.When, commit.Message.TrimEnd()))];
         }
     }
+
+    /// <summary>Counts how often the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> was rewritten since <paramref name="since"/>.</summary>
+    public int CountRewrites(Uri url, JsonElement schema, DateTimeOffset since, string? template = null) =>
+        History(url, schema, template)
+            .Count(revision => revision.When >= since && revision.Message.StartsWith(RewriteSubject, StringComparison.Ordinal));
 
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
         Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
@@ -429,9 +436,9 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         }
     }
 
-    private static Signature Signature() =>
+    private Signature Signature() =>
         // A fixed identity keeps commits working on machines without a git user configured, and marks them as generated.
-        new("Sanare", "sanare@localhost", DateTimeOffset.UtcNow);
+        new("Sanare", "sanare@localhost", _time.GetUtcNow());
 
     private Commit Commit(Repository repository, IEnumerable<string> paths, string message)
     {

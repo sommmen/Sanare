@@ -86,6 +86,34 @@ public sealed class ScriptedExtractorTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtractAsync_WhenTheRewriteBudgetIsSpent_ReportsTheBrokenScriptInsteadOfCallingTheAgent()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Create<Product>();
+        const string broken = """
+            await Page.GotoAsync(Url);
+            var name = await Page.Locator("#product-name").CountAsync() == 0 ? null : await Page.Locator("#product-name").InnerTextAsync();
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = name });
+            """;
+        store.Save(site.Url, schema, "return \"{}\";");
+        store.Save(site.Url, schema, broken);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        var extractor = Extractor(offline, browser, runner, store);
+        extractor.MaxRewrites = 1;
+
+        var thrown = await Assert.ThrowsAsync<ScriptBrokenException>(() => extractor.ExtractAsync<Product>(site.Url, ct));
+
+        Assert.Equal(ScriptFailure.NoData, thrown.Failure);
+        Assert.Equal(2, store.History(site.Url, schema).Count);
+    }
+
+    [Fact]
     public async Task ExtractAsync_RewritesAScriptThatKeepsThrowingAfterARedesign()
     {
         var ct = TestContext.Current.CancellationToken;

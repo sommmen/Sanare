@@ -115,9 +115,14 @@ script, with no model tokens spent.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or
    leaves empty a field it filled when it was written. A broken script is
-   rewritten by the agent once (`ExtractionSource.Repaired`); one that only threw
+   rewritten by the agent once (`ExtractionSource.Repaired`), which is given the
+   broken script and the failure and asked to patch it; one that only threw
    or timed out is run once more first, in case that was a passing hiccup. Set
-   `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead.
+   `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead. A
+   script is rewritten at most `MaxRewrites` times (default 3) per
+   `RewriteWindow` (default one day); past that the break is thrown instead of
+   calling the model again. `ScriptedExtraction.Usage` reports the model usage
+   of an authoring or repair run.
 5. Every new or rewritten script is one commit by `Sanare <sanare@localhost>`
    (*Add script for …* or *Rewrite script for …*, with why the old one broke in
    the body). Running a stored script commits nothing. `ScriptStore.History`,
