@@ -5,7 +5,7 @@ using Sanare.Core.Tests.Integration.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Scripting;
 
-/// <summary>Proves scripts run out of process: one that ignores cancellation is stopped, and the host's secrets stay out of reach.</summary>
+/// <summary>Proves scripts run out of process: one that ignores cancellation is stopped at its timeout.</summary>
 [Collection(ChromiumCollection.Name)]
 public class ScriptIsolationTests
 {
@@ -27,7 +27,7 @@ public class ScriptIsolationTests
             () => runner.RunAsync(script, site.Page("loop"), Schema, timeout: TimeSpan.FromSeconds(3), cancellationToken: ct));
 
         Assert.Equal(ScriptFailure.Timeout, broken.Failure);
-        Assert.InRange(clock.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(30));
+        Assert.InRange(clock.Elapsed, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(30));
     }
 
     [Fact]

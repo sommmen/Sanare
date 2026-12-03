@@ -42,40 +42,62 @@ internal static class ScriptProcess
         process.OutputDataReceived += (_, args) => Append(output, args.Data);
         process.ErrorDataReceived += (_, args) => Append(errors, args.Data);
 
-        try
-        {
-            process.BeginOutputReadLine();
-            process.BeginErrorReadLine();
-            await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request)).ConfigureAwait(false);
-            process.StandardInput.Close();
-        }
-        catch (IOException)
-        {
-            // The host exited before reading the request; its exit code and error output explain why below.
-        }
-
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout + Grace);
         try
         {
-            await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            Kill(process);
-            cancellationToken.ThrowIfCancellationRequested();
-            return new ScriptResponse(null, HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds.", null, null);
-        }
+            try
+            {
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
+                try
+                {
+                    await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request).AsMemory(), deadline.Token).ConfigureAwait(false);
+                    process.StandardInput.Close();
+                }
+                catch (IOException)
+                {
+                    // The host exited before reading the request; its exit code and error output explain why below.
+                }
 
-        // Output events can trail the exit; the parameterless overload waits until they have all been delivered.
-        process.WaitForExit();
-        var result = Result(output.ToString());
-        return result ?? new ScriptResponse(
-            null,
-            HostFailure.Runtime,
-            $"The script host exited with code {process.ExitCode} without a result. {Tail(errors.ToString())}".TrimEnd(),
-            null,
-            null);
+                await process.WaitForExitAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                Kill(process);
+                cancellationToken.ThrowIfCancellationRequested();
+                return new ScriptResponse(null, HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds.", null, null);
+            }
+
+            // Output events can trail the exit; the parameterless overload waits until they have all been delivered.
+            process.WaitForExit();
+            var result = Result(output.ToString());
+            return result ?? new ScriptResponse(
+                null,
+                HostFailure.Runtime,
+                $"The script host exited with code {process.ExitCode} without a result. {Tail(errors.ToString())}".TrimEnd(),
+                null,
+                null);
+        }
+        finally
+        {
+            if (!HasExited(process))
+            {
+                Kill(process);
+            }
+        }
+    }
+
+    private static bool HasExited(Process process)
+    {
+        try
+        {
+            return process.HasExited;
+        }
+        catch (InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     private static Process Start(string workingDirectory)
