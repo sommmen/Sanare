@@ -56,4 +56,7 @@ jobs:
         run: pwsh .a/bin/Sanare.Core.Tests.Integration/release/playwright.ps1 install --with-deps chromium
 
       - name: Run integration tests
+        env:
+          # camoufox fetch lists GitHub releases; unauthenticated calls from a shared runner IP can hit the rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh

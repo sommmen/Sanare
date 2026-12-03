@@ -36,8 +36,8 @@ public class ScraplingBrowserSessionTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void BuildArguments_DisablesTheSandboxOnlyOnLinux(bool linux) =>
-        Assert.Equal(linux, ScraplingBrowserSession.BuildArguments("/tmp/profile", headless: true, linux).Contains("--no-sandbox"));
+    public void BuildArguments_DisablesTheSandboxOnlyWhenAskedTo(bool disableSandbox) =>
+        Assert.Equal(disableSandbox, ScraplingBrowserSession.BuildArguments("/tmp/profile", headless: true, disableSandbox).Contains("--no-sandbox"));
 
     [Fact]
     public void BuildArguments_OmitsHeadlessForAHeadedBrowser() =>
