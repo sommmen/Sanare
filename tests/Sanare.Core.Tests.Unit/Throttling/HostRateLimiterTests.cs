@@ -233,6 +233,18 @@ public class HostRateLimiterTests
         Assert.Equal(TimeSpan.FromSeconds(60), limiter.RecordResponse(Shop, 429, retryAfter));
     }
 
+    [Theory]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    [InlineData("-Infinity")]
+    [InlineData("-5")]
+    public void RecordResponse_IgnoresANonNumericRetryAfter(string retryAfter)
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.RecordResponse(Shop, 429, retryAfter));
+    }
+
     [Fact]
     public async Task WaitTurnAsync_AlreadyCancelledDoesNotConsumeTheTurn()
     {

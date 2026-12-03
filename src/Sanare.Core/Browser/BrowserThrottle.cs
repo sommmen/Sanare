@@ -48,7 +48,17 @@ public sealed class BrowserThrottle : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(browser);
         ArgumentNullException.ThrowIfNull(limiter);
 
-        var cdp = await browser.NewBrowserCDPSessionAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+        var creating = browser.NewBrowserCDPSessionAsync();
+        ICDPSession cdp;
+        try
+        {
+            cdp = await creating.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            _ = DetachLateAsync(creating);
+            throw;
+        }
         var throttle = new BrowserThrottle(cdp, limiter);
         try
         {
@@ -71,6 +81,18 @@ public sealed class BrowserThrottle : IAsyncDisposable
         return throttle;
     }
 
+    // Playwright cannot cancel the creation itself, so a session that arrives after cancellation must still be detached.
+    private static async Task DetachLateAsync(Task<ICDPSession> creating)
+    {
+        try
+        {
+            var late = await creating.ConfigureAwait(false);
+            await late.DetachAsync().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+        }
+    }
     /// <summary>
     /// Starts throttling navigations in the browser at <paramref name="session"/>'s endpoint, over a CDP connection the
     /// throttle owns and closes on dispose. The browser itself keeps running.
