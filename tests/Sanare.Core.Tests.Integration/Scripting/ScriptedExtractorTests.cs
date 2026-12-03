@@ -113,6 +113,71 @@ public sealed class ScriptedExtractorTests : IDisposable
         Assert.Equal(2, store.History(site.Url, schema).Count);
     }
 
+    [Fact]
+    public async Task ExtractAsync_RunsAStoredTemplateScriptOnAnotherPageWithoutAModelAndRecordsTheVerification()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        var first = new Uri(site.Url, "products/one");
+        var second = new Uri(site.Url, "products/two");
+        const string template = "127.0.0.1/products/**";
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Create<Product>();
+        var saved = store.Save(first, schema, """
+            await Page.GotoAsync(Url);
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Page.Locator("#product-name").InnerTextAsync() });
+            """, ["$.name"], template: template);
+
+        var result = await Extractor(offline, browser, runner, store).ExtractAsync<Product>(second, template, ct);
+
+        Assert.Equal(ExtractionSource.StoredScript, result.Source);
+        Assert.Equal(fixture.Name, result.Data.Name);
+        Assert.Equal(saved.Commit, result.Script.Commit);
+        var history = store.History(second, schema, template);
+        Assert.Equal(2, history.Count);
+        Assert.StartsWith($"Verify script on {second}", history[0].Message, StringComparison.Ordinal);
+        Assert.Equal([first.AbsoluteUri, second.AbsoluteUri], store.Find(second, schema, template)?.VerifiedUrls);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_AuthorsOnceForATemplateAndReusesTheScriptOnASecondPage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        await LocalOmniRoute.SkipUnlessReachableAsync(ct);
+        var firstPage = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(firstPage.Html);
+        var first = new Uri(site.Url, "products/one");
+        var second = new Uri(site.Url, "products/two");
+        const string template = "127.0.0.1/products/**";
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        var store = new ScriptStore(_scripts);
+
+        await using (var agents = new CopilotAgentFactory(LocalOmniRoute.Options))
+        {
+            var authored = await Extractor(agents, browser, runner, store).ExtractAsync<Product>(first, template, ct);
+
+            Assert.Equal(ExtractionSource.Authored, authored.Source);
+            AssertMatches(firstPage, authored.Data);
+        }
+
+        // An unreachable gateway proves the second page cannot have used a model.
+        var secondPage = ProductFixture.Random();
+        site.Html = secondPage.Html;
+        await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
+        var scripted = await Extractor(offline, browser, runner, store).ExtractAsync<Product>(second, template, ct);
+
+        Assert.Equal(ExtractionSource.StoredScript, scripted.Source);
+        AssertMatches(secondPage, scripted.Data);
+        Assert.Contains(second.AbsoluteUri, store.Find(second, SchemaJson.Create<Product>(), template)!.VerifiedUrls);
+    }
+
     private static ScriptedExtractor Extractor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
         new(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
 

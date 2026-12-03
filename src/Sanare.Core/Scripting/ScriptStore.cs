@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,32 +8,60 @@ using LibGit2Sharp;
 namespace Sanare.Core.Scripting;
 
 /// <summary>
-/// Keeps authored extraction scripts in a local git repository, one per page and schema, so later runs reuse them
-/// without a model. Each script is a readable <c>.csx</c> file next to a <c>.json</c> file describing what it extracts,
-/// and every save or delete is one commit, so the repository's log is the history of every script.
+/// Keeps authored extraction scripts in a local git repository, one per page template (or page) and schema, so later
+/// runs reuse them without a model. Each script is a readable <c>.csx</c> file next to a <c>.json</c> file describing what
+/// it extracts, and every save, verification or delete is one commit, so the repository's log is the history of every script.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Scripts are read from the latest commit, not the working tree, so only committed scripts ever run. The repository
 /// is created on first use. Keep it out of the host project's source control; scripts are generated.
+/// </para>
+/// <para>
+/// A <em>template</em> names the pages that share one layout: a URL pattern over host and path such as
+/// <c>www.lenovo.com/nl/nl/p/tablets/**</c> (<c>*</c> matches within a path segment, <c>**</c> across segments), or any
+/// other text the caller chooses as a key. Scripts stored under a template run on every page of it; without one, a script
+/// belongs to its exact URL.
+/// </para>
+/// <para>
+/// Writes are safe across threads, store instances and processes on the same folder: each takes a lock file inside
+/// <c>.git</c> first. Reads are lock-free. With a <c>remote</c>, every write first merges what the remote has and then
+/// pushes, and <see cref="Sync"/> does the same on demand; sync never fails a write, see <see cref="LastSyncError"/>.
+/// </para>
 /// </remarks>
 /// <param name="directory">The repository folder.</param>
-public sealed partial class ScriptStore(string directory)
+/// <param name="remote">A git remote URL or path to share scripts through, or <see langword="null"/> to keep them local. Only credential-less remotes are supported.</param>
+/// <param name="timeProvider">The clock used for authoring and verification times, or <see langword="null"/> for the system clock.</param>
+public sealed partial class ScriptStore(string directory, string? remote = null, TimeProvider? timeProvider = null)
 {
     /// <summary>The default folder, relative to the working directory.</summary>
     public const string DefaultDirectory = ".sanare/scripts";
+
+    private const string RemoteName = "origin";
+    private const int MaxVerifiedUrls = 20;
+    private static readonly TimeSpan VerificationRefresh = TimeSpan.FromDays(1);
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
 
     private static readonly JsonSerializerOptions MetadataOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
     // LibGit2Sharp repositories are not thread-safe, and two saves must not interleave their commits.
     private readonly Lock _gate = new();
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     /// <summary>Gets the repository folder.</summary>
     public string Directory { get; } = Path.GetFullPath(directory);
 
-    /// <summary>Returns the committed script for <paramref name="url"/> and <paramref name="schema"/>, or <see langword="null"/>.</summary>
-    public StoredScript? Find(Uri url, JsonElement schema)
+    /// <summary>Gets why the last sync with the remote failed, or <see langword="null"/> when it succeeded or there is no remote.</summary>
+    public string? LastSyncError { get; private set; }
+
+    /// <summary>Returns the committed script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, or <see langword="null"/>.</summary>
+    /// <param name="url">The page being extracted.</param>
+    /// <param name="schema">The schema the script returns.</param>
+    /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public StoredScript? Find(Uri url, JsonElement schema, string? template = null)
     {
-        var name = FileName(url, schema);
+        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template));
         lock (_gate)
         {
             // An unreadable repository or metadata counts as a miss, so the script is re-authored rather than run unchecked.
@@ -53,12 +82,7 @@ public sealed partial class ScriptStore(string directory)
                 var metadata = JsonSerializer.Deserialize<ScriptMetadata>(metadataBlob.GetContentText(), MetadataOptions);
                 return metadata is null
                     ? null
-                    : new StoredScript(
-                        Path.Combine(Directory, name),
-                        script.GetContentText(),
-                        metadata.AuthoredAt,
-                        metadata.ExpectedFields ?? [],
-                        LastCommitTouching(repository, name)?.Sha ?? commit.Sha);
+                    : ToStoredScript(name, script.GetContentText(), metadata, LastCommitTouching(repository, name)?.Sha ?? commit.Sha);
             }
             catch (Exception exception) when (exception is JsonException or LibGit2SharpException or IOException)
             {
@@ -67,68 +91,166 @@ public sealed partial class ScriptStore(string directory)
         }
     }
 
-    /// <summary>Stores and commits <paramref name="script"/> for <paramref name="url"/> and <paramref name="schema"/>, replacing any earlier one.</summary>
-    /// <param name="url">The page the script extracts from.</param>
+    /// <summary>Stores and commits <paramref name="script"/> for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, replacing any earlier one.</summary>
+    /// <param name="url">The page the script was verified on.</param>
     /// <param name="schema">The schema the script returns.</param>
     /// <param name="script">The script source.</param>
     /// <param name="expectedFields">Paths the script filled when it was verified; a later run leaving one empty counts as broken.</param>
     /// <param name="reason">Why the script was written, recorded in the commit message, for example why the old one broke.</param>
+    /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
     public StoredScript Save(
         Uri url,
         JsonElement schema,
         string script,
         IReadOnlyList<string>? expectedFields = null,
-        string? reason = null)
+        string? reason = null,
+        string? template = null)
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
 
-        var name = FileName(url, schema);
-        var authoredAt = DateTimeOffset.UtcNow;
-        expectedFields ??= [];
+        var key = ScriptTemplate.KeyFor(url, template);
+        var name = FileName(url, schema, key);
+        var authoredAt = _time.GetUtcNow();
+        var metadata = new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields ?? [], key, [url.AbsoluteUri], authoredAt);
 
-        lock (_gate)
+        return Write(repository =>
         {
-            using var repository = Open();
             var replaces = repository.Head.Tip?[name] is not null;
             File.WriteAllText(Path.Combine(Directory, name), script);
-            File.WriteAllText(
-                Path.Combine(Directory, MetadataName(name)),
-                JsonSerializer.Serialize(new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields), MetadataOptions));
+            WriteMetadata(name, metadata);
 
-            var subject = $"{(replaces ? "Rewrite" : "Add")} script for {url}";
-            var commit = Commit(repository, [name, MetadataName(name)], reason is null ? subject : $"{subject}\n\n{reason}");
-            return new StoredScript(Path.Combine(Directory, name), script, authoredAt, expectedFields, commit.Sha);
-        }
+            var subject = $"{(replaces ? "Rewrite" : "Add")} script for {key ?? url.ToString()}";
+            var verified = $"Verified on {url}";
+            var message = string.Join("\n\n", new[] { subject, reason, verified }.Where(part => part is not null));
+            var commit = Commit(repository, [name, MetadataName(name)], message);
+            return ToStoredScript(name, script, metadata, commit.Sha);
+        });
     }
 
-    /// <summary>Removes and commits the removal of the script for <paramref name="url"/> and <paramref name="schema"/>, if any.</summary>
-    public void Delete(Uri url, JsonElement schema)
+    /// <summary>
+    /// Notes that the stored script just ran successfully on <paramref name="url"/>. A page the script has not been seen on
+    /// is added to its verified pages in a commit of its own; a page already listed only refreshes the last verified time,
+    /// at most once a day, so pruning does not remove a script that is still working.
+    /// </summary>
+    /// <returns><see langword="true"/> when a commit was made.</returns>
+    public bool RecordVerification(Uri url, JsonElement schema, string? template = null)
     {
-        var name = FileName(url, schema);
-        lock (_gate)
+        ArgumentNullException.ThrowIfNull(url);
+
+        var key = ScriptTemplate.KeyFor(url, template);
+        var name = FileName(url, schema, key);
+
+        // Most runs change nothing, so decide from the local commit first and skip the lock and the remote entirely.
+        if (!NeedsVerification(name, url))
         {
-            if (!Repository.IsValid(Directory))
+            return false;
+        }
+
+        return Write(repository =>
+        {
+            if (ReadMetadata(repository, name) is not { } metadata || !NeedsVerification(metadata, url))
             {
-                return;
+                return false;
             }
 
-            using var repository = new Repository(Directory);
+            var now = _time.GetUtcNow();
+            var verified = metadata.VerifiedUrls ?? [];
+            var isNewPage = !verified.Contains(url.AbsoluteUri, StringComparer.Ordinal);
+
+            var urls = isNewPage ? [.. verified, url.AbsoluteUri] : verified;
+            WriteMetadata(name, metadata with { VerifiedUrls = [.. urls.TakeLast(MaxVerifiedUrls)], VerifiedAt = now });
+            Commit(repository, [MetadataName(name)], isNewPage ? $"Verify script on {url}" : $"Refresh verification of script for {url}");
+            return true;
+        });
+    }
+
+    /// <summary>Removes and commits the removal of the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, if any.</summary>
+    public void Delete(Uri url, JsonElement schema, string? template = null)
+    {
+        var key = ScriptTemplate.KeyFor(url, template);
+        var name = FileName(url, schema, key);
+        if (!Repository.IsValid(Directory))
+        {
+            return;
+        }
+
+        Write(repository =>
+        {
             if (repository.Head.Tip?[name] is null)
             {
-                return;
+                return false;
             }
 
             File.Delete(Path.Combine(Directory, name));
             File.Delete(Path.Combine(Directory, MetadataName(name)));
-            Commit(repository, [name, MetadataName(name)], $"Remove script for {url}");
-        }
+            Commit(repository, [name, MetadataName(name)], $"Remove script for {key ?? url.ToString()}");
+            return true;
+        });
     }
 
-    /// <summary>Returns the commits that changed the script for <paramref name="url"/> and <paramref name="schema"/>, newest first.</summary>
-    public IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema)
+    /// <summary>
+    /// Removes every script that was last verified, or if it never was, authored, longer than <paramref name="unusedFor"/> ago,
+    /// in one commit, so scripts for pages that no longer exist do not pile up.
+    /// </summary>
+    /// <returns>The number of scripts removed.</returns>
+    public int Prune(TimeSpan unusedFor)
     {
-        var name = FileName(url, schema);
+        if (!Repository.IsValid(Directory))
+        {
+            return 0;
+        }
+
+        return Write(repository =>
+        {
+            var cutoff = _time.GetUtcNow() - unusedFor;
+            var stale = new List<string>();
+            foreach (var entry in repository.Head.Tip?.Tree ?? Enumerable.Empty<TreeEntry>())
+            {
+                if (!entry.Name.EndsWith(".json", StringComparison.Ordinal) || entry.Target is not Blob blob)
+                {
+                    continue;
+                }
+
+                var metadata = TryDeserialize(blob);
+                if (metadata is not null && (metadata.VerifiedAt ?? metadata.AuthoredAt) < cutoff)
+                {
+                    stale.Add(Path.ChangeExtension(entry.Name, ".csx"));
+                }
+            }
+
+            if (stale.Count == 0)
+            {
+                return 0;
+            }
+
+            var paths = stale.SelectMany(name => new[] { name, MetadataName(name) }).ToArray();
+            foreach (var path in paths)
+            {
+                File.Delete(Path.Combine(Directory, path));
+            }
+
+            Commit(repository, paths, $"Prune {stale.Count} unused script{(stale.Count == 1 ? "" : "s")}");
+            return stale.Count;
+        });
+    }
+
+    /// <summary>Merges what the remote has and pushes what it lacks. Does nothing without a remote; a failure is reported in <see cref="LastSyncError"/>.</summary>
+    public void Sync()
+    {
+        if (remote is null)
+        {
+            return;
+        }
+
+        Write(_ => true);
+    }
+
+    /// <summary>Returns the commits that changed the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> or its verification, newest first.</summary>
+    public IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema, string? template = null)
+    {
+        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template));
         lock (_gate)
         {
             if (!Repository.IsValid(Directory))
@@ -142,35 +264,176 @@ public sealed partial class ScriptStore(string directory)
         }
     }
 
-    internal string ScriptPath(Uri url, JsonElement schema) => Path.Combine(Directory, FileName(url, schema));
+    internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
+        Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
 
-    internal static string FileName(Uri url, JsonElement schema)
+    internal static string FileName(Uri url, JsonElement schema, string? templateKey = null)
     {
-        var key = $"{url.AbsoluteUri}\n{JsonSerializer.Serialize(schema)}";
+        var identity = templateKey is null ? url.AbsoluteUri : $"template:{templateKey}";
+        var key = $"{identity}\n{JsonSerializer.Serialize(schema)}";
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
-        var name = UnsafeChars().Replace($"{url.Host}{url.AbsolutePath}", "-").Trim('-');
+        var name = UnsafeChars().Replace(templateKey ?? $"{url.Host}{url.AbsolutePath}", "-").Trim('-');
         return $"{(name.Length > 60 ? name[..60] : name)}-{hash}.csx";
     }
 
-    private Repository Open()
+    private bool NeedsVerification(string name, Uri url)
     {
-        if (!Repository.IsValid(Directory))
+        lock (_gate)
         {
-            System.IO.Directory.CreateDirectory(Directory);
-            Repository.Init(Directory);
-        }
+            try
+            {
+                if (!Repository.IsValid(Directory))
+                {
+                    return false;
+                }
 
-        return new Repository(Directory);
+                using var repository = new Repository(Directory);
+                return ReadMetadata(repository, name) is { } metadata && NeedsVerification(metadata, url);
+            }
+            catch (LibGit2SharpException)
+            {
+                return false;
+            }
+        }
     }
 
-    private static Commit Commit(Repository repository, IEnumerable<string> paths, string message)
+    private bool NeedsVerification(ScriptMetadata metadata, Uri url) =>
+        !(metadata.VerifiedUrls ?? []).Contains(url.AbsoluteUri, StringComparer.Ordinal)
+        || _time.GetUtcNow() - (metadata.VerifiedAt ?? metadata.AuthoredAt) >= VerificationRefresh;
+
+    // Opens the repository for a write while holding the in-process and the cross-process lock, after bringing it up to
+    // date with the remote, and pushes the result.
+    private T Write<T>(Func<Repository, T> action)
+    {
+        lock (_gate)
+        {
+            Initialize();
+            LastSyncError = null;
+            using var fileLock = AcquireFileLock();
+            using var repository = new Repository(Directory);
+            if (remote is not null)
+            {
+                Pull(repository);
+            }
+
+            var result = action(repository);
+            if (remote is not null)
+            {
+                Push(repository);
+            }
+
+            return result;
+        }
+    }
+
+    // Two writers may initialize at once, before there is a lock file to wait on; the loser sees a locked config.
+    private void Initialize()
+    {
+        for (var attempt = 1; !Repository.IsValid(Directory); attempt++)
+        {
+            try
+            {
+                System.IO.Directory.CreateDirectory(Directory);
+                Repository.Init(Directory);
+            }
+            catch (LibGit2SharpException) when (attempt < 20)
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    // The lock lives in .git so it never shows up as an untracked file in the working tree.
+    private FileStream AcquireFileLock()
+    {
+        var path = Path.Combine(Directory, ".git", "sanare.lock");
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (waited.Elapsed < LockTimeout)
+            {
+                Thread.Sleep(25);
+            }
+        }
+    }
+
+    private void Pull(Repository repository)
+    {
+        try
+        {
+            EnsureRemote(repository);
+            var origin = repository.Network.Remotes[RemoteName];
+            Commands.Fetch(repository, RemoteName, origin.FetchRefSpecs.Select(spec => spec.Specification), new FetchOptions(), null);
+
+            var tip = repository.Branches[$"{RemoteName}/{repository.Head.FriendlyName}"]?.Tip;
+            if (tip is null)
+            {
+                return;
+            }
+
+            if (repository.Head.Tip is null)
+            {
+                repository.Refs.Add(repository.Head.CanonicalName, tip.Id);
+                repository.Reset(ResetMode.Hard, tip);
+            }
+            else if (repository.Merge(tip, Signature(), new MergeOptions { FileConflictStrategy = CheckoutFileConflictStrategy.Ours }).Status == MergeStatus.Conflicts)
+            {
+                repository.Reset(ResetMode.Hard, repository.Head.Tip);
+                LastSyncError = "The remote could not be merged; the local scripts were kept.";
+                return;
+            }
+        }
+        catch (LibGit2SharpException exception)
+        {
+            LastSyncError = exception.Message;
+        }
+    }
+
+    private void Push(Repository repository)
+    {
+        if (repository.Head.Tip is null)
+        {
+            return;
+        }
+
+        try
+        {
+            EnsureRemote(repository);
+            repository.Network.Push(repository.Network.Remotes[RemoteName], repository.Head.CanonicalName);
+        }
+        catch (LibGit2SharpException exception)
+        {
+            LastSyncError = exception.Message;
+        }
+    }
+
+    private void EnsureRemote(Repository repository)
+    {
+        var existing = repository.Network.Remotes[RemoteName];
+        if (existing is null)
+        {
+            repository.Network.Remotes.Add(RemoteName, remote);
+        }
+        else if (existing.Url != remote)
+        {
+            repository.Network.Remotes.Update(RemoteName, updater => updater.Url = remote);
+        }
+    }
+
+    private static Signature Signature() =>
+        // A fixed identity keeps commits working on machines without a git user configured, and marks them as generated.
+        new("Sanare", "sanare@localhost", DateTimeOffset.UtcNow);
+
+    private Commit Commit(Repository repository, IEnumerable<string> paths, string message)
     {
         var stagedPaths = paths.ToArray();
+        var signature = Signature();
 
-        // A fixed identity keeps commits working on machines without a git user configured, and marks them as generated.
-        var signature = new Signature("Sanare", "sanare@localhost", DateTimeOffset.UtcNow);
-
-        // Another process on the same repository can briefly hold the index lock; retry rather than lose an authored script.
+        // An external git process can briefly hold the index lock even though writers of this store are serialized.
         for (var attempt = 1; ; attempt++)
         {
             try
@@ -185,31 +448,85 @@ public sealed partial class ScriptStore(string directory)
         }
     }
 
-    // The script exists at HEAD here, so the path-limited log's first entry is its last change, found natively.
-    private static Commit? LastCommitTouching(Repository repository, string name) =>
-        repository.Commits.QueryBy(name).FirstOrDefault()?.Commit;
+    private StoredScript ToStoredScript(string name, string script, ScriptMetadata metadata, string commit) =>
+        new(
+            Path.Combine(Directory, name),
+            script,
+            metadata.AuthoredAt,
+            metadata.ExpectedFields ?? [],
+            commit,
+            metadata.VerifiedUrls ?? [],
+            metadata.VerifiedAt);
 
-    // The store only ever commits linearly, so each commit has at most one parent to compare the file against.
+    private void WriteMetadata(string scriptName, ScriptMetadata metadata) =>
+        File.WriteAllText(Path.Combine(Directory, MetadataName(scriptName)), JsonSerializer.Serialize(metadata, MetadataOptions));
+
+    private static ScriptMetadata? ReadMetadata(Repository repository, string scriptName) =>
+        repository.Head.Tip?[MetadataName(scriptName)]?.Target is Blob blob ? TryDeserialize(blob) : null;
+
+    private static ScriptMetadata? TryDeserialize(Blob blob)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<ScriptMetadata>(blob.GetContentText(), MetadataOptions);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    // The script file itself, not its metadata, so a verification commit does not count as a new version. QueryBy is
+    // not used because LibGit2Sharp's file history throws on some histories.
+    private static Commit? LastCommitTouching(Repository repository, string name) =>
+        repository.Commits.FirstOrDefault(commit => commit.Parents.Count() < 2
+            && commit[name]?.Target.Sha != commit.Parents.FirstOrDefault()?[name]?.Target.Sha);
+
+    // Compares each commit with its first parent (merge commits from a sync carry no change of their own).
     // QueryBy follows a path's history only while it exists, so it misses the commit that deletes it.
-    private static IEnumerable<Commit> CommitsTouching(Repository repository, string name) =>
-        repository.Commits.Where(commit =>
-            commit[name]?.Target.Sha != commit.Parents.FirstOrDefault()?[name]?.Target.Sha);
+    private static IEnumerable<Commit> CommitsTouching(Repository repository, string name)
+    {
+        var metadataName = MetadataName(name);
+        return repository.Commits.Where(commit =>
+        {
+            var parent = commit.Parents.FirstOrDefault();
+            return commit.Parents.Count() < 2
+                && (commit[name]?.Target.Sha != parent?[name]?.Target.Sha
+                    || commit[metadataName]?.Target.Sha != parent?[metadataName]?.Target.Sha);
+        });
+    }
 
     private static string MetadataName(string scriptName) => Path.ChangeExtension(scriptName, ".json");
 
     [GeneratedRegex("[^A-Za-z0-9]+")]
     private static partial Regex UnsafeChars();
 
-    private sealed record ScriptMetadata(string Url, JsonElement Schema, DateTimeOffset AuthoredAt, IReadOnlyList<string>? ExpectedFields);
+    private sealed record ScriptMetadata(
+        string Url,
+        JsonElement Schema,
+        DateTimeOffset AuthoredAt,
+        IReadOnlyList<string>? ExpectedFields,
+        string? Template = null,
+        IReadOnlyList<string>? VerifiedUrls = null,
+        DateTimeOffset? VerifiedAt = null);
 }
 
 /// <summary>A script kept in a <see cref="ScriptStore"/>.</summary>
 /// <param name="Path">The script file in the repository's working tree.</param>
 /// <param name="Script">The committed script source.</param>
-/// <param name="AuthoredAt">When the agent wrote it.</param>
+/// <param name="AuthoredAt">When the agent wrote it; <see cref="ScriptStore.Prune"/> falls back to it for a script never verified since.</param>
 /// <param name="ExpectedFields">Paths the script filled when it was verified.</param>
 /// <param name="Commit">The id of the commit that last changed the script.</param>
-public sealed record StoredScript(string Path, string Script, DateTimeOffset AuthoredAt, IReadOnlyList<string> ExpectedFields, string Commit);
+/// <param name="VerifiedUrls">The pages it was seen working on, oldest first, at most 20.</param>
+/// <param name="VerifiedAt">When it was last seen working.</param>
+public sealed record StoredScript(
+    string Path,
+    string Script,
+    DateTimeOffset AuthoredAt,
+    IReadOnlyList<string> ExpectedFields,
+    string Commit,
+    IReadOnlyList<string> VerifiedUrls,
+    DateTimeOffset? VerifiedAt);
 
 /// <summary>One commit in a script's history.</summary>
 /// <param name="Commit">The commit id.</param>
