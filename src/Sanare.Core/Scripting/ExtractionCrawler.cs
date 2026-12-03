@@ -38,8 +38,8 @@ internal static class ExtractionCrawler
         return results;
     }
 
-    // The next link comes from a page this application does not control, so it must stay on the start page's host
-    // over http(s) and may not revisit a page.
+    // The next link comes from a page this application does not control, so it must stay on the start page's scheme,
+    // host and port (http or https only) and may not revisit a page.
     public static async IAsyncEnumerable<ScriptedExtraction<JsonElement>> ExtractPagesAsync(
         Uri start,
         Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
@@ -64,6 +64,8 @@ internal static class ExtractionCrawler
 
             var resolved = next.IsAbsoluteUri ? next : new Uri(current, next);
             if (resolved.Scheme is not ("http" or "https")
+                || !string.Equals(resolved.Scheme, start.Scheme, StringComparison.OrdinalIgnoreCase)
+                || resolved.Port != start.Port
                 || !string.Equals(resolved.Host, start.Host, StringComparison.OrdinalIgnoreCase)
                 || !visited.Add(resolved))
             {

@@ -74,7 +74,10 @@ public class ExtractionCrawlerTests
     [InlineData("https://other.example/2")]
     [InlineData("file:///etc/passwd")]
     [InlineData("ftp://shop.example/2")]
-    public async Task ExtractPages_DoesNotLeaveTheStartHostOrScheme(string link)
+    [InlineData("http://shop.example/2")]
+    [InlineData("https://shop.example:8080/2")]
+    [InlineData("//other.example/2")]
+    public async Task ExtractPages_DoesNotLeaveTheStartHostSchemeOrPort(string link)
     {
         var requested = new List<Uri>();
         var pages = new Dictionary<string, string> { ["https://shop.example/1"] = $$"""{"title":"one","next":"{{link}}"}""" };
