@@ -81,7 +81,7 @@ public sealed class ScriptStoreTests : IDisposable
         var schema = SchemaJson.Create<Product>();
         _store.Save(_url, schema, "return \"v1\";");
         _store.Save(_url, schema, "return \"v2\";");
-                _time.Advance(TimeSpan.FromHours(3));
+        _time.Advance(TimeSpan.FromHours(3));
         _store.Save(_url, schema, "return \"v3\";");
 
         Assert.Equal(2, _store.CountRewrites(_url, schema, _time.GetUtcNow() - TimeSpan.FromDays(1)));
