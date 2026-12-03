@@ -48,6 +48,24 @@ internal static class ScriptTemplate
             key = key[(scheme + 3)..];
         }
 
+        // A plain key is opaque; only a URL or pattern has a port, query and fragment to ignore.
+        if (scheme >= 0 || key.Contains('*', StringComparison.Ordinal))
+        {
+            var suffix = key.IndexOfAny(['?', '#']);
+            if (suffix >= 0)
+            {
+                key = key[..suffix];
+            }
+
+            var authorityEnd = key.IndexOf('/', StringComparison.Ordinal);
+            var authority = authorityEnd < 0 ? key : key[..authorityEnd];
+            var port = authority.LastIndexOf(':');
+            if (port >= 0 && authority.AsSpan(port + 1).IndexOfAnyExceptInRange('0', '9') < 0)
+            {
+                key = authority[..port] + (authorityEnd < 0 ? string.Empty : key[authorityEnd..]);
+            }
+        }
+
         return key.TrimEnd('/');
     }
 

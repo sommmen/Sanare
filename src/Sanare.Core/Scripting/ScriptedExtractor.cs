@@ -40,10 +40,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <summary>Extracts <typeparamref name="T"/> from <paramref name="url"/>, sharing one script across the pages of a template.</summary>
     /// <param name="url">The page to extract from.</param>
     /// <param name="template">The page template whose script to reuse: a URL pattern such as <c>shop.example/products/**</c> or a key of your choosing, or <see langword="null"/> for one script per exact URL.</param>
-    /// <param name="cancellationToken">Cancels extraction.</param>
+    /// <param name="cancellationToken">Cancels extraction; required so a call passing only a token keeps binding to the overload without a template.</param>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
     /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
-    public async Task<ScriptedExtraction<T>> ExtractAsync<T>(Uri url, string? template, CancellationToken cancellationToken = default)
+    public async Task<ScriptedExtraction<T>> ExtractAsync<T>(Uri url, string? template, CancellationToken cancellationToken)
     {
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
@@ -61,14 +61,14 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="url">The page to extract from.</param>
     /// <param name="schema">The JSON Schema of the data to extract.</param>
     /// <param name="template">The page template whose script to reuse: a URL pattern such as <c>shop.example/products/**</c> or a key of your choosing, or <see langword="null"/> for one script per exact URL.</param>
-    /// <param name="cancellationToken">Cancels extraction.</param>
+    /// <param name="cancellationToken">Cancels extraction; required so a call passing only a token keeps binding to the overload without a template.</param>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
     /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
     public async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
         Uri url,
         JsonElement schema,
         string? template,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
 
