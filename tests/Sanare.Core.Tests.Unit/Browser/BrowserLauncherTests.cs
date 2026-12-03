@@ -64,4 +64,92 @@ public class BrowserLauncherTests
             Environment.SetEnvironmentVariable(ExternalBrowserSession.EndpointVariable, previous);
         }
     }
+
+    [Fact]
+    public async Task LaunchAsync_RetriesTheOrderWhileCloakBrowsersSeatIsTaken()
+    {
+        var attempts = new List<BrowserBackend>();
+        await using var expected = new StubSession();
+
+        await using var browser = await WithCloakBrowserLicenseAsync(() => BrowserLauncher.LaunchAsync(
+            [BrowserBackend.CloakBrowser],
+            true,
+            (backend, _, _) =>
+            {
+                attempts.Add(backend);
+                return attempts.Count < 3
+                    ? Task.FromException<IBrowserSession>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."))
+                    : Task.FromResult<IBrowserSession>(expected);
+            },
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(1),
+            TestContext.Current.CancellationToken));
+
+        Assert.Same(expected, browser);
+        Assert.Equal(3, attempts.Count);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_GivesUpOnATakenSeatAfterTheTimeout()
+    {
+        var attempts = 0;
+
+        var failure = await WithCloakBrowserLicenseAsync(() => Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
+            [BrowserBackend.CloakBrowser],
+            true,
+            (_, _, _) =>
+            {
+                attempts++;
+                return Task.FromException<IBrowserSession>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."));
+            },
+            TimeSpan.FromMilliseconds(50),
+            TimeSpan.FromMilliseconds(10),
+            TestContext.Current.CancellationToken)));
+
+        Assert.True(attempts > 1);
+        Assert.Contains("Session limit", failure.InnerExceptions[^1].Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_DoesNotRetryOtherFailures()
+    {
+        var attempts = 0;
+
+        await WithCloakBrowserLicenseAsync(() => Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
+            [BrowserBackend.CloakBrowser],
+            true,
+            (_, _, _) =>
+            {
+                attempts++;
+                return Task.FromException<IBrowserSession>(new InvalidOperationException("Chromium is missing."));
+            },
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(1),
+            TestContext.Current.CancellationToken)));
+
+        Assert.Equal(1, attempts);
+    }
+
+    private static async Task<T> WithCloakBrowserLicenseAsync<T>(Func<Task<T>> action)
+    {
+        var license = Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable);
+        Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, "test-key");
+        try
+        {
+            return await action();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, license);
+        }
+    }
+
+    private sealed class StubSession : IBrowserSession
+    {
+        public BrowserProtocol Protocol => BrowserProtocol.Cdp;
+
+        public Uri Endpoint => new("http://127.0.0.1:9");
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }

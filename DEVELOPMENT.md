@@ -83,7 +83,9 @@ WebDriver BiDi):
 that starts. The default order is CloakBrowser, then Scrapling, then Camoufox:
 it skips CloakBrowser without a license key and moves on when a backend is
 missing or fails to start, for example because the free CloakBrowser session
-is taken. Pass your own order, or set `SANARE_BROWSER`, to mix and match
+is taken. When every backend failed and CloakBrowser's failure was a taken seat,
+which a browser that has just closed still holds briefly, it tries the whole order
+again for up to 45 seconds (BrowserLauncher.SeatRetryTimeout). Pass your own order, or set `SANARE_BROWSER`, to mix and match
 backends; `LaunchAsync(BrowserBackend)` launches exactly one. Scrapling and
 Camoufox use throwaway profiles, so any number can run side by side.
 CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
