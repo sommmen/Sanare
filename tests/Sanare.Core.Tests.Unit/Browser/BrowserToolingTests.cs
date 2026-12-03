@@ -137,6 +137,14 @@ public partial class BrowserToolingTests
         Assert.False(BrowserTooling.IsLockContention(new IOException("disk full", diskFull)));
     }
 
+    [Fact]
+    public void CamoufoxFetchEnvironment_PassesTheTokenAsGitHubTokenOnlyWhenSet()
+    {
+        Assert.Null(BrowserTooling.CamoufoxFetchEnvironment(null));
+        Assert.Null(BrowserTooling.CamoufoxFetchEnvironment(""));
+        Assert.Equal("secret", BrowserTooling.CamoufoxFetchEnvironment("secret")!["GITHUB_TOKEN"]);
+    }
+
     private static async Task WithToolsDirectoryAsync(Func<Task> test)
     {
         var previous = Environment.GetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable);
