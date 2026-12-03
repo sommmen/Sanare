@@ -301,6 +301,11 @@ public sealed class ScriptStoreTests : IDisposable
     [Fact]
     public async Task Saves_FromTwoProcessesOnOneFolderAllLand()
     {
+        if (Environment.GetEnvironmentVariable(WorkerDirectoryVariable) is not null)
+        {
+            return;
+        }
+
         var ct = TestContext.Current.CancellationToken;
         var processes = Enumerable.Range(0, 2).Select(index => StartWorker(index, _directory)).ToList();
 

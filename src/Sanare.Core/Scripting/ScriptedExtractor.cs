@@ -130,8 +130,9 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         {
             store.RecordVerification(url, schema, template);
         }
-        catch (Exception exception) when (exception is IOException or LibGit2Sharp.LibGit2SharpException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LibGit2Sharp.LibGit2SharpException)
         {
+            // Best effort: the next successful run records the page again.
         }
     }
 

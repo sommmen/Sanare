@@ -199,6 +199,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <returns>The number of scripts removed.</returns>
     public int Prune(TimeSpan unusedFor)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(unusedFor, TimeSpan.Zero);
+
         if (!Repository.IsValid(Directory))
         {
             return 0;
