@@ -384,7 +384,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             {
                 repository.Reset(ResetMode.Hard, repository.Head.Tip);
                 LastSyncError = "The remote could not be merged; the local scripts were kept.";
-                return;
             }
         }
         catch (LibGit2SharpException exception)
