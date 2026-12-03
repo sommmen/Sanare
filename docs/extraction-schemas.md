@@ -1,0 +1,63 @@
+# Extraction schemas
+
+Scripted extraction returns one JSON document per page, and `PlaywrightScriptRunner` rejects any script output that
+does not match the schema you pass in. A schema is either generated from a C# type with `SchemaJson.Create<T>()` or
+loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas in
+[`samples/Sanare.Sample/Schemas`](../samples/Sanare.Sample/Schemas) show the file form.
+
+## Supported keywords
+
+`JsonSchemaChecker` checks these keywords. Anything else, and any unknown `format`, is ignored.
+
+| Keyword | Checked |
+| --- | --- |
+| `type` | A single type or a list that may include `null`. |
+| `properties`, `required` | Declared properties are checked; missing required ones are reported. |
+| `additionalProperties` | `false` rejects keys the schema does not declare, which catches a misspelt key. A schema value checks the undeclared keys against it. |
+| `items`, `enum` | Every array item is checked; `null` is always accepted for an enum so nullable fields stay nullable. |
+| `$ref` | Document-local references only (`#`, `#/$defs/name`, `#/definitions/name`). A reference that does not resolve or loops is reported. |
+| `anyOf`, `oneOf` | `anyOf` needs at least one matching alternative, `oneOf` exactly one. The problem lists why each alternative failed. |
+| `format` | `uri` (absolute, with a scheme), `uri-reference`, `date` and `date-time`. |
+| `pattern` | An unanchored regular expression on strings, with a one-second timeout. An invalid pattern is reported as a problem. |
+| `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | Numeric bounds. |
+
+Keep the fields nullable (`"type": ["string", "null"]`) when the page may not show them, so a script can return `null`
+instead of guessing. `format`, `pattern` and the bounds are skipped for `null`.
+
+## List pages
+
+A page that lists items, such as every product in a category, is an object with an array of objects:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "products": {
+      "type": "array",
+      "description": "Every product card on the page, in page order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "url"],
+        "properties": {
+          "name": { "type": "string" },
+          "url": { "type": "string", "format": "uri", "description": "Absolute link to the product page." },
+          "price": { "type": ["number", "null"], "minimum": 0 },
+          "sku": { "type": ["string", "null"], "pattern": "^[A-Z0-9-]+$" }
+        }
+      }
+    }
+  }
+}
+```
+
+The same shape comes from a C# type with a `List<Product>` property. Put the repeated item in `$defs` and point to it
+with `"items": { "$ref": "#/$defs/product" }` when several lists share it. Each item is reported with its index, for
+example `$.products[2].url is required.`, so a failing selector is easy to locate.
+
+An empty list is always valid, because `minItems` is not enforced; a script that finds nothing is caught by the
+empty-result check instead.
+
+Following "next" links across pages, crawling detail pages and scheduled runs are not supported yet; callers loop
+over `ExtractAsync` themselves (see [#90](https://github.com/sommmen/Sanare/issues/90)).
+
