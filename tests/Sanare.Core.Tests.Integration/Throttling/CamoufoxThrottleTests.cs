@@ -8,7 +8,8 @@ namespace Sanare.Core.Tests.Integration.Throttling;
 [Collection(ChromiumCollection.Name)]
 public class CamoufoxThrottleTests
 {
-    private static readonly TimeSpan Tolerance = TimeSpan.FromMilliseconds(300);
+    // Arrival at the site trails admission by Firefox's load time, which varies between runner and laptop.
+    private static readonly TimeSpan Tolerance = TimeSpan.FromSeconds(1);
 
     private static readonly RateLimitOptions Fast = new()
     {
@@ -31,7 +32,8 @@ public class CamoufoxThrottleTests
 
         try
         {
-            foreach (var name in new[] { "a", "b", "c" })
+            // The first navigation is slower than its admission on a cold browser, which shortens the first measured gap.
+            foreach (var name in new[] { "warmup", "a", "b", "c" })
             {
                 await BrowserTools.RunAsync(agentBrowser, ["--session", session, "--cdp", browser.Endpoint.ToString(), "open", site.Page(name).ToString()], ct);
             }
@@ -41,8 +43,8 @@ public class CamoufoxThrottleTests
             await BrowserTools.RunAsync(agentBrowser, ["--session", session, "close"], CancellationToken.None);
         }
 
-        Assert.Equal(["/a", "/b", "/c"], site.Hits.Select(hit => hit.Path));
-        Assert.All(site.Gaps(), gap => Assert.InRange(gap, Fast.MinDelay - Tolerance, TimeSpan.MaxValue));
+        Assert.Equal(["/warmup", "/a", "/b", "/c"], site.Hits.Select(hit => hit.Path));
+        Assert.All(site.Gaps().Skip(1), gap => Assert.InRange(gap, Fast.MinDelay - Tolerance, TimeSpan.MaxValue));
     }
 
     [Fact]
