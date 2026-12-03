@@ -110,9 +110,10 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
             throw;
         }
 
-        var gate = NavigationGateServer.Start(rateLimiter);
+        NavigationGateServer? gate = null;
         try
         {
+            gate = NavigationGateServer.Start(rateLimiter);
             var bidiPort = await BrowserProcess.WaitForAsync(
                 process,
                 ct => ReadBiDiPortAsync(profileDir, ct),
@@ -131,7 +132,11 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         catch
         {
             await BrowserProcess.StopAsync(process, profileDir).ConfigureAwait(false);
-            await gate.DisposeAsync().ConfigureAwait(false);
+            if (gate is not null)
+            {
+                await gate.DisposeAsync().ConfigureAwait(false);
+            }
+
             throw;
         }
     }
