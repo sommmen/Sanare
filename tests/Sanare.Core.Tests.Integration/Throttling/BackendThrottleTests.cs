@@ -64,11 +64,19 @@ public class BackendThrottleTests
         string[] Args(params string[] command) => ["--session", agentSession, "--cdp", session.Endpoint.ToString(), .. command];
 
         var failed = await page.GotoAsync(site.Page("playwright").ToString());
-        var open = await BrowserTools.RunAsync(agentBrowser, Args("open", site.Page("agent").ToString()), ct);
-        await BrowserTools.RunAsync(agentBrowser, ["--session", agentSession, "close"], CancellationToken.None);
+        (int ExitCode, string Output)? open;
+        try
+        {
+            open = await BrowserTools.RunAsync(agentBrowser, Args("open", site.Page("agent").ToString()), ct);
+        }
+        finally
+        {
+            await BrowserTools.RunAsync(agentBrowser, ["--session", agentSession, "close"], CancellationToken.None);
+        }
 
         Assert.Equal(503, failed!.Status);
-        Assert.True(open!.Value.ExitCode == 0, open.Value.Output);
+        Assert.NotNull(open);
+        Assert.True(open.Value.ExitCode == 0, open.Value.Output);
         Assert.Equal(["/playwright", "/agent"], site.Hits.Select(hit => hit.Path));
         Assert.InRange(site.Gaps().Single(), Fast.BackoffBase - Tolerance, TimeSpan.MaxValue);
     }
