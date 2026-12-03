@@ -81,6 +81,13 @@ public class JsonSchemaCheckerTests
     }
 
     [Fact]
+    public void Check_ReportsBranchingReferenceLoopsWithoutHanging()
+    {
+        var schema = SchemaJson.Parse("""{"$ref":"#/$defs/a","$defs":{"a":{"anyOf":[{"$ref":"#/$defs/a"},{"$ref":"#/$defs/a"}]}}}""");
+
+        Assert.Contains("in a loop", Assert.Single(JsonSchemaChecker.Check(Json("1"), schema)), StringComparison.Ordinal);
+    }
+    [Fact]
     public void Check_AcceptsTheRecursiveRootReference()
     {
         var schema = SchemaJson.Parse("""{"type":"object","properties":{"name":{"type":"string"},"children":{"type":"array","items":{"$ref":"#"}}}}""");
@@ -167,6 +174,7 @@ public class JsonSchemaCheckerTests
     [InlineData("exclusiveMaximum", "5", "5", false)]
     [InlineData("exclusiveMaximum", "5", "4", true)]
     [InlineData("maximum", "1e3", "2000", false)]
+    [InlineData("exclusiveMinimum", "0", "1e-30", true)]
     public void Check_EnforcesNumericBounds(string keyword, string bound, string value, bool valid)
     {
         var schema = SchemaJson.Parse($$"""{"type":"number","{{keyword}}":{{bound}}}""");

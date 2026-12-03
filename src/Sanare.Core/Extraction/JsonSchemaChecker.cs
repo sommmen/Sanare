@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -13,7 +14,7 @@ namespace Sanare.Core.Extraction;
 /// </summary>
 internal static partial class JsonSchemaChecker
 {
-    private const int MaxReferenceHops = 32;
+    private const int MaxExactDigits = 28;
 
     private static readonly TimeSpan PatternTimeout = TimeSpan.FromSeconds(1);
 
@@ -27,7 +28,7 @@ internal static partial class JsonSchemaChecker
     public static IReadOnlyList<string> Check(JsonElement value, JsonElement schema)
     {
         var problems = new List<string>();
-        Check(value, schema, schema, "$", problems, 0);
+        Check(value, schema, schema, "$", problems, []);
         return problems;
     }
 
@@ -66,7 +67,7 @@ internal static partial class JsonSchemaChecker
         _ => value.ValueKind == kind,
     };
 
-    private static void Check(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, int refHops)
+    private static void Check(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed)
     {
         if (schema.ValueKind != JsonValueKind.Object)
         {
@@ -75,7 +76,7 @@ internal static partial class JsonSchemaChecker
 
         if (schema.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
         {
-            CheckReference(value, reference.GetString()!, root, path, problems, refHops);
+            CheckReference(value, reference.GetString()!, root, path, problems, followed);
         }
 
         if (schema.TryGetProperty("type", out var type) && !MatchesType(value, type))
@@ -91,7 +92,7 @@ internal static partial class JsonSchemaChecker
             problems.Add($"{path} should be one of {allowed.GetRawText()}.");
         }
 
-        CheckAlternatives(value, schema, root, path, problems, refHops);
+        CheckAlternatives(value, schema, root, path, problems, followed);
 
         switch (value.ValueKind)
         {
@@ -102,7 +103,7 @@ internal static partial class JsonSchemaChecker
                 var index = 0;
                 foreach (var item in value.EnumerateArray())
                 {
-                    Check(item, items, root, $"{path}[{index++}]", problems, 0);
+                    Check(item, items, root, $"{path}[{index++}]", problems, []);
                 }
 
                 break;
@@ -115,14 +116,14 @@ internal static partial class JsonSchemaChecker
         }
     }
 
-    private static void CheckReference(JsonElement value, string reference, JsonElement root, string path, List<string> problems, int refHops)
+    private static void CheckReference(JsonElement value, string reference, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed)
     {
         if (reference != "#" && !reference.StartsWith("#/", StringComparison.Ordinal))
         {
             return;
         }
 
-        if (refHops >= MaxReferenceHops)
+        if (followed.Contains(reference))
         {
             problems.Add($"{path} follows $ref {reference} in a loop.");
             return;
@@ -134,7 +135,7 @@ internal static partial class JsonSchemaChecker
             return;
         }
 
-        Check(value, target, root, path, problems, refHops + 1);
+        Check(value, target, root, path, problems, followed.Add(reference));
     }
 
     private static bool TryResolve(JsonElement root, string reference, out JsonElement target)
@@ -167,12 +168,12 @@ internal static partial class JsonSchemaChecker
         return true;
     }
 
-    private static void CheckAlternatives(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, int refHops)
+    private static void CheckAlternatives(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed)
     {
         if (schema.TryGetProperty("anyOf", out var anyOf) && anyOf.ValueKind == JsonValueKind.Array && anyOf.GetArrayLength() > 0)
         {
             var failures = new List<string>();
-            if (CountMatches(value, anyOf, root, path, failures, refHops, stopAtFirst: true) == 0)
+            if (CountMatches(value, anyOf, root, path, failures, followed, stopAtFirst: true) == 0)
             {
                 problems.Add($"{path} should match at least one of the anyOf schemas: {string.Join(" ", failures)}");
             }
@@ -181,7 +182,7 @@ internal static partial class JsonSchemaChecker
         if (schema.TryGetProperty("oneOf", out var oneOf) && oneOf.ValueKind == JsonValueKind.Array && oneOf.GetArrayLength() > 0)
         {
             var failures = new List<string>();
-            var matching = CountMatches(value, oneOf, root, path, failures, refHops, stopAtFirst: false);
+            var matching = CountMatches(value, oneOf, root, path, failures, followed, stopAtFirst: false);
             if (matching == 0)
             {
                 problems.Add($"{path} should match exactly one of the oneOf schemas, but matches none: {string.Join(" ", failures)}");
@@ -194,13 +195,13 @@ internal static partial class JsonSchemaChecker
     }
 
     private static int CountMatches(
-        JsonElement value, JsonElement alternatives, JsonElement root, string path, List<string> failures, int refHops, bool stopAtFirst)
+        JsonElement value, JsonElement alternatives, JsonElement root, string path, List<string> failures, ImmutableHashSet<string> followed, bool stopAtFirst)
     {
         var matching = 0;
         foreach (var alternative in alternatives.EnumerateArray())
         {
             var branch = new List<string>();
-            Check(value, alternative, root, path, branch, refHops);
+            Check(value, alternative, root, path, branch, followed);
             if (branch.Count == 0)
             {
                 matching++;
@@ -238,7 +239,7 @@ internal static partial class JsonSchemaChecker
             {
                 if (value.TryGetProperty(property.Name, out var child))
                 {
-                    Check(child, property.Value, root, $"{path}.{property.Name}", problems, 0);
+                    Check(child, property.Value, root, $"{path}.{property.Name}", problems, []);
                 }
             }
         }
@@ -261,7 +262,7 @@ internal static partial class JsonSchemaChecker
             }
             else if (additional.ValueKind == JsonValueKind.Object)
             {
-                Check(property.Value, additional, root, $"{path}.{property.Name}", problems, 0);
+                Check(property.Value, additional, root, $"{path}.{property.Name}", problems, []);
             }
         }
     }
@@ -325,9 +326,15 @@ internal static partial class JsonSchemaChecker
         schema.TryGetProperty(keyword, out var bound) && bound.ValueKind == JsonValueKind.Number ? bound : null;
 
     private static int Compare(JsonElement value, JsonElement bound) =>
-        value.TryGetDecimal(out var number) && bound.TryGetDecimal(out var limit)
+        IsExactDecimal(value) && IsExactDecimal(bound) && value.TryGetDecimal(out var number) && bound.TryGetDecimal(out var limit)
             ? number.CompareTo(limit)
             : value.GetDouble().CompareTo(bound.GetDouble());
+
+    private static bool IsExactDecimal(JsonElement number)
+    {
+        var raw = number.GetRawText();
+        return !raw.Contains('e', StringComparison.OrdinalIgnoreCase) && raw.Count(char.IsAsciiDigit) <= MaxExactDigits;
+    }
 
     private static bool MatchesFormat(string text, string? format) => format switch
     {
