@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
 
@@ -11,11 +13,21 @@ namespace Sanare.Core.Browser;
 /// so Sanare does not depend on Chromium alone.
 /// </summary>
 /// <remarks>
+/// <para>
 /// The executable, the generated fingerprint (passed as <c>CAMOU_CONFIG_*</c> environment variables) and the Firefox
 /// preferences all come from the pinned <c>camoufox</c> Python package, which <see cref="BrowserTooling"/> installs with
 /// its browser into a Sanare-managed environment on first use and reinstalls whenever Renovate bumps the pin. Each
 /// launch gets a fresh fingerprint.
+/// </para>
+/// <para>
 /// Playwright drives Camoufox through its own Juggler pipe rather than an endpoint, so attach with agent-browser.
+/// </para>
+/// <para>
+/// Firefox has no CDP <c>Fetch</c> interception and allows a single WebDriver BiDi session, which agent-browser needs. So
+/// the launch installs a small WebExtension, with a one-off BiDi session it ends again, that asks a loopback
+/// <see cref="NavigationGateServer"/> before every document request. The gate applies the same <see cref="HostRateLimiter"/>
+/// rules as <see cref="BrowserThrottle"/>, so navigations from any client are paced and a 429, 403 or 5xx backs the host off.
+/// </para>
 /// </remarks>
 public sealed class CamoufoxBrowserSession : IBrowserSession
 {
@@ -38,14 +50,20 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
 
     private readonly Process _process;
     private readonly string _profileDir;
+    private readonly NavigationGateServer _gate;
 
-    private CamoufoxBrowserSession(Process process, string profileDir, int bidiPort, int devToolsPort)
+    private CamoufoxBrowserSession(Process process, string profileDir, int bidiPort, int devToolsPort, NavigationGateServer gate, HostRateLimiter rateLimiter)
     {
         _process = process;
         _profileDir = profileDir;
+        _gate = gate;
         BiDiPort = bidiPort;
         DevToolsPort = devToolsPort;
+        RateLimiter = rateLimiter;
     }
+
+    /// <summary>Gets the limiter every navigation in this browser goes through, from agent-browser and any other client.</summary>
+    public HostRateLimiter RateLimiter { get; }
 
     /// <summary>Gets the loopback port of the WebDriver BiDi socket.</summary>
     public int BiDiPort { get; }
@@ -60,10 +78,20 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     public Uri Endpoint => BuildEndpoint(BiDiPort, DevToolsPort);
 
     /// <summary>Launches Camoufox with WebDriver BiDi and DevTools servers on free loopback ports.</summary>
+    /// <param name="headless">Whether to run without a window.</param>
+    /// <param name="rateLimiter">
+    /// The per-host limiter every navigation goes through; a new one with <see cref="RateLimitOptions.Default"/> when
+    /// omitted. Share one instance between sessions that visit the same sites.
+    /// </param>
+    /// <param name="cancellationToken">Cancels the launch.</param>
     /// <exception cref="InvalidOperationException">Camoufox is not installed or never opened its remote endpoints.</exception>
-    public static async Task<CamoufoxBrowserSession> LaunchAsync(bool headless = true, CancellationToken cancellationToken = default)
+    public static async Task<CamoufoxBrowserSession> LaunchAsync(
+        bool headless = true,
+        HostRateLimiter? rateLimiter = null,
+        CancellationToken cancellationToken = default)
     {
         var options = await GetLaunchOptionsAsync(headless, cancellationToken).ConfigureAwait(false);
+        rateLimiter ??= new HostRateLimiter();
 
         var profileDir = Directory.CreateTempSubdirectory("sanare-camoufox-").FullName;
         int devToolsPort;
@@ -82,6 +110,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
             throw;
         }
 
+        var gate = NavigationGateServer.Start(rateLimiter);
         try
         {
             var bidiPort = await BrowserProcess.WaitForAsync(
@@ -96,13 +125,28 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
                 "Camoufox opened its DevTools server",
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
-            return new CamoufoxBrowserSession(process, profileDir, bidiPort, devToolsPort);
+            await InstallThrottleAsync(bidiPort, profileDir, gate.BaseUri, cancellationToken).ConfigureAwait(false);
+            return new CamoufoxBrowserSession(process, profileDir, bidiPort, devToolsPort, gate, rateLimiter);
         }
         catch
         {
             await BrowserProcess.StopAsync(process, profileDir).ConfigureAwait(false);
+            await gate.DisposeAsync().ConfigureAwait(false);
             throw;
         }
+    }
+
+    // Firefox allows one BiDi session; the extension outlives it, so the session is ended for agent-browser to take.
+    private static async Task InstallThrottleAsync(int bidiPort, string profileDir, Uri gate, CancellationToken cancellationToken)
+    {
+        var extensionDir = Path.Combine(profileDir, "sanare-throttle");
+        FirefoxThrottleExtension.Write(extensionDir, gate);
+
+        await using var connection = await BiDiConnection.OpenSessionAsync(new Uri($"ws://127.0.0.1:{bidiPort}/session"), cancellationToken).ConfigureAwait(false);
+        await connection.SendAsync(
+            "webExtension.install",
+            new JsonObject { ["extensionData"] = new JsonObject { ["type"] = "path", ["path"] = extensionDir } },
+            cancellationToken).ConfigureAwait(false);
     }
 
     private static void TryDeleteProfile(string profileDir)
@@ -117,7 +161,11 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     }
 
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
-    public async ValueTask DisposeAsync() => await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+    public async ValueTask DisposeAsync()
+    {
+        await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        await _gate.DisposeAsync().ConfigureAwait(false);
+    }
 
     internal static Uri BuildEndpoint(int bidiPort, int devToolsPort) => new($"ws://127.0.0.1:{bidiPort}/session?devtools={devToolsPort}");
 

@@ -184,9 +184,16 @@ request interception (`Fetch.enable`) on the browser target, so every document
 request from any client, any tab, is paused inside Chromium before it leaves.
 For an `ExternalBrowserSession` with a CDP endpoint, attach one yourself with
 `BrowserThrottle.AttachAsync(session, limiter)`. Camoufox speaks WebDriver
-BiDi, which has no equivalent interception, so it is not throttled.
+BiDi, which has no request interception, and allows only one BiDi session, which
+agent-browser needs. So `CamoufoxBrowserSession` (also taking an optional shared
+`HostRateLimiter`) installs a small WebExtension at launch, through a one-off BiDi
+session it ends again. The extension's blocking `webRequest` listeners ask a
+loopback gate (`NavigationGateServer`, behind a secret path) before every document
+request and report every response status back, so the same rules below apply:
+the gate holds the request, or redirects it to a local 429 page. It fails open when
+the gate is unreachable, and a Firefox `ExternalBrowserSession` is not throttled.
 
-- A request is held until its host's next turn, then released.
+- A request is held until its host's next turn, then released (in Chromium by CDP interception, in Camoufox by the extension).
 - When the host is backing off for longer than `MaxHold` (20 s), the request is
   answered locally with a 429 page carrying `Retry-After`; the site is not
   contacted, and agent-browser does not time out waiting.

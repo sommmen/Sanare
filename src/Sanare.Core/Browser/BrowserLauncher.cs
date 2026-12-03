@@ -84,7 +84,7 @@ public static class BrowserLauncher
         {
             BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
-            BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken).ConfigureAwait(false),
+            BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, null),
         };
