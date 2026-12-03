@@ -42,22 +42,32 @@ public sealed class BrowserThrottle : IAsyncDisposable
     /// <summary>Starts throttling navigations in <paramref name="browser"/>.</summary>
     /// <param name="browser">A Chromium browser; it stays connected and owned by the caller.</param>
     /// <param name="limiter">The limiter to apply; share one instance between browsers that visit the same sites.</param>
-    public static async Task<BrowserThrottle> AttachAsync(IBrowser browser, HostRateLimiter limiter)
+    /// <param name="cancellationToken">Cancels attaching.</param>
+    public static async Task<BrowserThrottle> AttachAsync(IBrowser browser, HostRateLimiter limiter, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(browser);
         ArgumentNullException.ThrowIfNull(limiter);
 
-        var cdp = await browser.NewBrowserCDPSessionAsync().ConfigureAwait(false);
+        var cdp = await browser.NewBrowserCDPSessionAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
         var throttle = new BrowserThrottle(cdp, limiter);
-        cdp.Event("Fetch.requestPaused").OnEvent += throttle.OnRequestPaused;
-        await cdp.SendAsync("Fetch.enable", new Dictionary<string, object>
+        try
         {
-            ["patterns"] = new object[]
+            cdp.Event("Fetch.requestPaused").OnEvent += throttle.OnRequestPaused;
+            await cdp.SendAsync("Fetch.enable", new Dictionary<string, object>
             {
-                new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
-                new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" },
-            },
-        }).ConfigureAwait(false);
+                ["patterns"] = new object[]
+                {
+                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
+                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" },
+                },
+            }).WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await throttle.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+
         return throttle;
     }
 
@@ -81,7 +91,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
         {
             browser = await playwright.Chromium.ConnectOverCDPAsync(session.Endpoint.ToString())
                 .WaitAsync(cancellationToken).ConfigureAwait(false);
-            var throttle = await AttachAsync(browser, limiter).ConfigureAwait(false);
+            var throttle = await AttachAsync(browser, limiter, cancellationToken).ConfigureAwait(false);
             throttle._ownedPlaywright = playwright;
             throttle._ownedBrowser = browser;
             return throttle;
@@ -160,23 +170,6 @@ public sealed class BrowserThrottle : IAsyncDisposable
         $"<p>Sanare paused requests to {System.Net.WebUtility.HtmlEncode(url.Host)} because the site asked it to slow down. " +
         $"Retry after {RetrySeconds(retryAfter)} seconds.</p></body></html>");
 
-    // Keyed by limiter so throttles sharing one limiter agree on which hosts are backing off.
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<HostRateLimiter, System.Collections.Concurrent.ConcurrentDictionary<string, bool>> BackingOff = new();
-
-    private bool IsBackingOff(Uri url) => BackingOff.TryGetValue(Limiter, out var hosts) && hosts.ContainsKey(HostRateLimiter.HostKey(url));
-
-    private void SetBackingOff(Uri url, bool backingOff)
-    {
-        var hosts = BackingOff.GetOrCreateValue(Limiter);
-        if (backingOff)
-        {
-            hosts[HostRateLimiter.HostKey(url)] = true;
-        }
-        else
-        {
-            hosts.TryRemove(HostRateLimiter.HostKey(url), out _);
-        }
-    }
 
     private static int RetrySeconds(TimeSpan retryAfter) => (int)Math.Ceiling(retryAfter.TotalSeconds);
 
@@ -206,15 +199,19 @@ public sealed class BrowserThrottle : IAsyncDisposable
             return;
         }
 
-        var requestId = paused.GetProperty("requestId").GetString()!;
+        string? requestId = null;
         try
         {
-            await HandleAsync(requestId, paused).ConfigureAwait(false);
+            requestId = paused.GetProperty("requestId").GetString();
+            await HandleAsync(requestId!, paused).ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
             // A paused request must always be released, or the page hangs until its navigation times out.
-            await TrySendAsync("Fetch.continueRequest", new() { ["requestId"] = requestId }).ConfigureAwait(false);
+            if (requestId is not null)
+            {
+                await TrySendAsync("Fetch.continueRequest", new() { ["requestId"] = requestId }).ConfigureAwait(false);
+            }
         }
     }
 
@@ -231,16 +228,20 @@ public sealed class BrowserThrottle : IAsyncDisposable
         if (paused.TryGetProperty("responseStatusCode", out var status))
         {
             var retryAfter = paused.TryGetProperty("responseHeaders", out var headers) ? Header(headers, "Retry-After") : null;
-            var backoff = Limiter.RecordResponse(url, status.GetInt32(), retryAfter);
-            SetBackingOff(url, backoff is not null);
+            Limiter.RecordResponse(url, status.GetInt32(), retryAfter);
             await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
             return;
         }
 
-        // Only a host that answered with a throttle status is answered locally; an ordinary pacing queue just waits its turn.
-        var reserved = Limiter.TryReserve(url, Limiter.Options.MaxHold, out var wait)
-            || (!IsBackingOff(url) && Limiter.TryReserve(url, TimeSpan.MaxValue, out wait));
-        if (reserved)
+        // A failed load has no status to record and must not claim another turn.
+        if (paused.TryGetProperty("responseErrorReason", out _))
+        {
+            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
+            return;
+        }
+
+        // Only a server-requested pause is bounded by MaxHold; an ordinary pacing queue just waits its turn.
+        if (Limiter.TryReserveUnlessPaused(url, Limiter.Options.MaxHold, out var wait))
         {
             try
             {
@@ -270,13 +271,18 @@ public sealed class BrowserThrottle : IAsyncDisposable
 
     private async Task TrySendAsync(string method, Dictionary<string, object> parameters)
     {
+        if (_stop.IsCancellationRequested)
+        {
+            return;
+        }
+
         try
         {
             await _cdp.SendAsync(method, parameters).ConfigureAwait(false);
         }
-        catch (PlaywrightException)
+        catch (Exception exception) when (exception is PlaywrightException or ObjectDisposedException or InvalidOperationException)
         {
-            // The request's target closed, or the throttle was detached, while the request was held.
+            // The request's target closed, or the throttle was detached or disposed, while the request was held.
         }
     }
 }

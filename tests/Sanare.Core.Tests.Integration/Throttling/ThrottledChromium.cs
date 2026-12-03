@@ -1,8 +1,8 @@
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using Microsoft.Playwright;
 using Sanare.Core.Browser;
+using Sanare.Core.Tests.Integration.Browser;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Throttling;
@@ -35,15 +35,21 @@ internal sealed class ThrottledChromium : IAsyncDisposable
     {
         var port = FreeLoopbackPort();
         var playwright = await Playwright.CreateAsync();
+        IBrowser? browser = null;
         try
         {
-            var browser = await playwright.Chromium.LaunchAsync(new() { Headless = true, Args = [$"--remote-debugging-port={port}"] });
+            browser = await playwright.Chromium.LaunchAsync(new() { Headless = true, Args = [$"--remote-debugging-port={port}"] });
             var endpoint = new Uri($"http://127.0.0.1:{port}");
             var throttle = await BrowserThrottle.AttachAsync(new ExternalBrowserSession(endpoint), new HostRateLimiter(options));
             return new ThrottledChromium(playwright, browser, throttle, endpoint);
         }
         catch
         {
+            if (browser is not null)
+            {
+                await browser.DisposeAsync();
+            }
+
             playwright.Dispose();
             throw;
         }
@@ -62,17 +68,10 @@ internal sealed class ThrottledChromium : IAsyncDisposable
     public async Task<string> AgentBrowserAsync(string session, CancellationToken cancellationToken, params string[] args)
     {
         string[] command = ["--cdp", CdpEndpoint.ToString(), "--session", session, .. args];
-        var start = OperatingSystem.IsWindows()
-            ? new ProcessStartInfo("cmd.exe", ["/d", "/c", "agent-browser", .. command])
-            : new ProcessStartInfo("agent-browser", command);
-        start.RedirectStandardOutput = true;
-        start.RedirectStandardError = true;
-
-        using var process = Process.Start(start)!;
-        var output = process.StandardOutput.ReadToEndAsync(cancellationToken);
-        var error = process.StandardError.ReadToEndAsync(cancellationToken);
-        await process.WaitForExitAsync(cancellationToken);
-        return await output + await error;
+        var result = OperatingSystem.IsWindows()
+            ? await BrowserTools.RunAsync("cmd.exe", ["/d", "/c", "agent-browser", .. command], cancellationToken)
+            : await BrowserTools.RunAsync("agent-browser", command, cancellationToken);
+        return result?.Output ?? throw new InvalidOperationException("agent-browser could not be started.");
     }
 
     public async ValueTask DisposeAsync()
