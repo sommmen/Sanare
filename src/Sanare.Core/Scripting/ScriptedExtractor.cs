@@ -110,6 +110,45 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Extracts the same schema from each of <paramref name="urls"/> in turn, so one failing page does not stop the run.</summary>
+    /// <param name="urls">The pages to extract from.</param>
+    /// <param name="schema">The JSON Schema of the data to extract.</param>
+    /// <param name="template">The page template whose script the pages share; the first page authors it and the rest reuse it. See <see cref="ExtractAsync(Uri, JsonElement, string?, CancellationToken)"/>.</param>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    /// <returns>One result per page, in order. A page whose script broke or could not be written is reported in its result, not thrown.</returns>
+    public Task<IReadOnlyList<BatchExtractionResult>> ExtractBatchAsync(
+        IEnumerable<Uri> urls,
+        JsonElement schema,
+        string? template = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(urls);
+        return ExtractionCrawler.ExtractBatchAsync(urls, (url, token) => ExtractAsync(url, schema, template, token), cancellationToken);
+    }
+
+    /// <summary>Extracts a paginated listing by following its "next page" link from one page to the next.</summary>
+    /// <param name="url">The first page.</param>
+    /// <param name="schema">The JSON Schema of each page's data, including the field that holds the next page's link.</param>
+    /// <param name="nextPage">Reads the next page's link, absolute or relative to the current page, from a page's data; returns <see langword="null"/> on the last page.</param>
+    /// <param name="template">The page template whose script every page shares; without one each page gets its own script.</param>
+    /// <param name="maxPages">The most pages to extract.</param>
+    /// <param name="cancellationToken">Cancels the crawl.</param>
+    /// <remarks>
+    /// The crawl also stops when a link is not http(s), leaves the first page's host or points at a page it already extracted.
+    /// A page that cannot be extracted throws as <see cref="ExtractAsync(Uri, JsonElement, string?, CancellationToken)"/> does.
+    /// </remarks>
+    public IAsyncEnumerable<ScriptedExtraction<JsonElement>> ExtractPagesAsync(
+        Uri url,
+        JsonElement schema,
+        Func<JsonElement, Uri?> nextPage,
+        string? template = null,
+        int maxPages = 10,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentNullException.ThrowIfNull(nextPage);
+        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, token), nextPage, maxPages, cancellationToken);
+    }
     private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
         StoredScript stored,
         Uri url,

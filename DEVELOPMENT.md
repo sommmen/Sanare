@@ -127,6 +127,9 @@ The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
 script returns `null` for anything the page does not show.
 
+A listing's pages are followed with `ScriptedExtractor.ExtractPagesAsync` and a list of URLs is extracted with `ExtractBatchAsync`; see
+[docs/extraction-schemas.md](docs/extraction-schemas.md#pagination-and-batches).
+
 Scripts run in-process. Because the agent writes them while reading untrusted
 pages, `PlaywrightScriptRunner.Compile` refuses any script that touches an API
 outside an allow-list (Playwright, text, JSON, regex, LINQ, collections and basic
