@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using Microsoft.Playwright;
 using Sanare.Core.Throttling;
@@ -195,14 +194,6 @@ public sealed class BrowserThrottle : IAsyncDisposable
         _ownedPlaywright?.Dispose();
     }
 
-    internal static byte[] RateLimitedPage(Uri url, TimeSpan retryAfter) => Encoding.UTF8.GetBytes(
-        $"<!doctype html><html><head><title>429 Rate limited</title></head><body><h1>429 Rate limited</h1>" +
-        $"<p>Sanare paused requests to {System.Net.WebUtility.HtmlEncode(url.Host)} because the site asked it to slow down. " +
-        $"Retry after {RetrySeconds(retryAfter)} seconds.</p></body></html>");
-
-
-    private static int RetrySeconds(TimeSpan retryAfter) => (int)Math.Ceiling(retryAfter.TotalSeconds);
-
     private static string? Header(JsonElement headers, string name)
     {
         if (headers.ValueKind != JsonValueKind.Array)
@@ -258,7 +249,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
         if (paused.TryGetProperty("responseStatusCode", out var status))
         {
             var retryAfter = paused.TryGetProperty("responseHeaders", out var headers) ? Header(headers, "Retry-After") : null;
-            Limiter.RecordResponse(url, status.GetInt32(), retryAfter);
+            NavigationGate.Record(Limiter, url, status.GetInt32(), retryAfter);
             await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
             return;
         }
@@ -270,22 +261,12 @@ public sealed class BrowserThrottle : IAsyncDisposable
             return;
         }
 
-        // Only a server-requested pause is bounded by MaxHold; an ordinary pacing queue just waits its turn.
-        if (Limiter.TryReserveUnlessPaused(url, Limiter.Options.MaxHold, out var wait))
+        if (await NavigationGate.AdmitAsync(Limiter, url, _stop.Token).ConfigureAwait(false) is not { } cooldown)
         {
-            try
-            {
-                await Task.Delay(wait, _stop.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
             await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
             return;
         }
 
-        var cooldown = Limiter.Cooldown(url);
         await TrySendAsync("Fetch.fulfillRequest", new()
         {
             ["requestId"] = requestId,
@@ -293,9 +274,9 @@ public sealed class BrowserThrottle : IAsyncDisposable
             ["responseHeaders"] = new object[]
             {
                 new Dictionary<string, object> { ["name"] = "Content-Type", ["value"] = "text/html; charset=utf-8" },
-                new Dictionary<string, object> { ["name"] = "Retry-After", ["value"] = RetrySeconds(cooldown).ToString(CultureInfo.InvariantCulture) },
+                new Dictionary<string, object> { ["name"] = "Retry-After", ["value"] = NavigationGate.RetrySeconds(cooldown).ToString(CultureInfo.InvariantCulture) },
             },
-            ["body"] = Convert.ToBase64String(RateLimitedPage(url, cooldown)),
+            ["body"] = Convert.ToBase64String(NavigationGate.RateLimitedPage(url, cooldown)),
         }).ConfigureAwait(false);
     }
 
