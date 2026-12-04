@@ -3,7 +3,7 @@ using Microsoft.Playwright;
 
 namespace Sanare.ScriptHost;
 
-/// <summary>Runs one script in a fresh browser context of a browser reached over CDP.</summary>
+/// <summary>Runs one script in a fresh browser context of a browser reached over CDP, or of a Firefox it launches itself.</summary>
 internal static class ScriptSession
 {
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(2);
@@ -26,8 +26,9 @@ internal static class ScriptSession
             try
             {
                 playwright = await Playwright.CreateAsync().WaitAsync(deadline.Token).ConfigureAwait(false);
-                browser = await playwright.Chromium.ConnectOverCDPAsync(request.Endpoint).WaitAsync(deadline.Token).ConfigureAwait(false);
-                context = await browser.NewContextAsync().WaitAsync(deadline.Token).ConfigureAwait(false);
+                browser = await OpenBrowserAsync(playwright, request, deadline.Token).ConfigureAwait(false);
+                context = await browser.NewContextAsync(request.Firefox is null ? null : new BrowserNewContextOptions { ViewportSize = ViewportSize.NoViewport })
+                    .WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -45,6 +46,44 @@ internal static class ScriptSession
             await CleanUpAsync(playwright, browser, context).ConfigureAwait(false);
         }
     }
+
+    private static Task<IBrowser> OpenBrowserAsync(IPlaywright playwright, ScriptRequest request, CancellationToken deadline)
+    {
+        if (request.Firefox is not { } firefox)
+        {
+            return playwright.Chromium.ConnectOverCDPAsync(request.Endpoint!).WaitAsync(deadline);
+        }
+
+        return playwright.Firefox.LaunchAsync(new BrowserTypeLaunchOptions
+        {
+            ExecutablePath = firefox.ExecutablePath,
+            Headless = firefox.Headless,
+            Env = LaunchEnvironment(firefox.Env),
+            FirefoxUserPrefs = firefox.Prefs.ToDictionary(pair => pair.Key, pair => PrefValue(pair.Value)),
+            Timeout = 0,
+        }).WaitAsync(deadline);
+    }
+
+    // Playwright replaces the browser's environment rather than extending it, and Firefox needs the host's own variables too.
+    private static Dictionary<string, string> LaunchEnvironment(IReadOnlyDictionary<string, string> extra)
+    {
+        var environment = Environment.GetEnvironmentVariables().Cast<System.Collections.DictionaryEntry>()
+            .ToDictionary(entry => (string)entry.Key, entry => (string?)entry.Value ?? string.Empty);
+        foreach (var (name, value) in extra)
+        {
+            environment[name] = value;
+        }
+
+        return environment;
+    }
+
+    private static object PrefValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.True => true,
+        JsonValueKind.False => false,
+        JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+        _ => value.GetString() ?? value.GetRawText(),
+    };
 
     private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
     {

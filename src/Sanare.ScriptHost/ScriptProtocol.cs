@@ -1,13 +1,26 @@
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Sanare.ScriptHost;
 
 /// <summary>What the host was asked to run, sent as one JSON document on its standard input.</summary>
-/// <param name="Endpoint">The DevTools HTTP endpoint of the browser to attach to.</param>
+/// <param name="Endpoint">The DevTools HTTP endpoint of the browser to attach to; <see langword="null"/> when <paramref name="Firefox"/> is set.</param>
 /// <param name="Url">The page the script extracts from.</param>
 /// <param name="Script">The script source.</param>
-/// <param name="TimeoutMilliseconds">How long the whole run, including attaching to the browser, may take.</param>
-internal sealed record ScriptRequest(string Endpoint, string Url, string Script, int TimeoutMilliseconds);
+/// <param name="TimeoutMilliseconds">How long the whole run, including attaching to or launching the browser, may take.</param>
+/// <param name="Firefox">A Firefox to launch for this run, for browsers Playwright cannot attach to.</param>
+internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null);
+
+/// <summary>How to start a Firefox-based browser through Playwright's Firefox launcher.</summary>
+/// <param name="ExecutablePath">The browser executable.</param>
+/// <param name="Headless">Whether to run without a window.</param>
+/// <param name="Env">Environment variables for the browser, added to the host's own.</param>
+/// <param name="Prefs">Firefox preferences to set.</param>
+internal sealed record FirefoxLaunch(
+    string ExecutablePath,
+    bool Headless,
+    IReadOnlyDictionary<string, string> Env,
+    IReadOnlyDictionary<string, JsonElement> Prefs);
 
 /// <summary>Why a run produced no output.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<HostFailure>))]

@@ -94,8 +94,8 @@ Camoufox use throwaway profiles, so any number can run side by side.
 CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
 `RemoteSession(cdp_url=session.Endpoint)` and `agent-browser connect <port>`.
 Camoufox's endpoint is a `ws://...session?devtools=<port>` URL for
-agent-browser's `--cdp`; Playwright drives Camoufox only through its own Python
-package. `CopilotAgentFactory` registers that server and approves only its
+agent-browser's `--cdp`; Playwright cannot attach to it, so extraction scripts
+launch their own Camoufox instead (see Scripted extraction). `CopilotAgentFactory` registers that server and approves only its
 tool calls; the harness's built-in shell and file tools are rejected.
 
 ### Scripted extraction
@@ -115,9 +115,13 @@ script, with no model tokens spent.
 3. `PlaywrightScriptRunner` starts a `Sanare.ScriptHost` process, which attaches
    Playwright to the browser session over CDP and runs the script there (Roslyn
    scripting, globals `Page`, `Url`, `CancellationToken`); the runner then checks
-   its JSON output against the schema. Scripts
-   need a CDP backend (CloakBrowser, Scrapling or a Chromium-based external
-   browser); Camoufox speaks WebDriver BiDi and is refused.
+   its JSON output against the schema. Playwright cannot attach to Camoufox
+   (WebDriver BiDi), so for a `CamoufoxBrowserSession` the host instead launches a
+   second Camoufox through Playwright's Firefox launcher, with the session's
+   build, fingerprint settings and throttle extension, so script navigations
+   share the session's rate limiter. Each run pays that launch (a few seconds)
+   and gets a fresh fingerprint. A BiDi `ExternalBrowserSession` is refused
+   with an error naming the backends that work.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or
    leaves empty a field it filled when it was written. A broken script is

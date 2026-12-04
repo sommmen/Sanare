@@ -11,8 +11,10 @@ namespace Sanare.Core.Scripting;
 /// that uses <see cref="ScriptGlobals"/> and returns the extracted data as a JSON string.
 /// </summary>
 /// <remarks>
-/// Each run happens in its own <c>Sanare.ScriptHost</c> process, which attaches to the browser over CDP and compiles the
-/// script. The process gets a scrubbed environment (no API keys or tokens), an empty working directory and nothing but
+/// Each run happens in its own <c>Sanare.ScriptHost</c> process, which compiles the script and attaches to the browser
+/// over CDP. Playwright cannot attach to Camoufox, so for a <see cref="CamoufoxBrowserSession"/> the host launches a
+/// second Camoufox through Playwright's Firefox launcher instead, with the same build, fingerprint settings and
+/// throttle extension, so its navigations still pass through the session's rate limiter. The process gets a scrubbed environment (no API keys or tokens), an empty working directory and nothing but
 /// the browser endpoint, and is killed with its children when the run times out or is cancelled, so a script that ignores
 /// its <see cref="CancellationToken"/> cannot outlive the run. <see cref="Compile"/> additionally refuses anything outside
 /// an allow-list of page, text, JSON and collection APIs. The process still runs as the current user, so this limits what
@@ -97,13 +99,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
 
     private async Task<string?> ExecuteAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        if (browser.Protocol != BrowserProtocol.Cdp)
-        {
-            throw new NotSupportedException(
-                $"Extraction scripts need a CDP browser; {browser.GetType().Name} speaks {browser.Protocol}. Use CloakBrowser, Scrapling or an external Chromium.");
-        }
-
-        var request = new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue));
+        var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
         var response = await ScriptProcess.RunAsync(request, timeout, cancellationToken).ConfigureAwait(false);
 
         if (response.Failure is { } failure)
@@ -119,6 +115,22 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
 
         ThrowIfThrottled(response);
         return response.Output;
+    }
+
+    private async Task<ScriptRequest> CreateRequestAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        var milliseconds = (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue);
+        switch (browser)
+        {
+            case CamoufoxBrowserSession camoufox:
+                var launch = await camoufox.GetScriptLaunchOptionsAsync(cancellationToken).ConfigureAwait(false);
+                return new ScriptRequest(null, url.ToString(), script, milliseconds, new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs));
+            case { Protocol: BrowserProtocol.Cdp }:
+                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds);
+            default:
+                throw new NotSupportedException(
+                    $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");
+        }
     }
 
     // A 429, 403 or 5xx page holds none of the data, so judging the output would misreport a working script as broken.
