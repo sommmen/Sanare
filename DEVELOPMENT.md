@@ -203,6 +203,7 @@ starts the Copilot runtime. Commands that write scripts use the git store in
 | `single [url] [--schema f] [--expect f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data | browser, OmniRoute |
 | `pages [url] [--max-pages n] [--template t]` | `ExtractPagesAsync` following a listing's next-page link until the last page or `--max-pages`, printing each page's source (authored, stored or repaired) | browser, OmniRoute |
 | `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute |
+| `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute |
 | `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, npm |
@@ -211,13 +212,14 @@ starts the Copilot runtime. Commands that write scripts use the git store in
 ```powershell
 dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
 dotnet run --project samples/Sanare.Sample -- batch
+dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
 dotnet run --project samples/Sanare.Sample -- template
 dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
 dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
 dotnet run --project samples/Sanare.Sample -- store prune 30
 ```
 
-Options shared by the commands that write scripts (`single`, `pages`, `batch`, `template`) and, where they apply, `browser` and `agent`:
+Options shared by the commands that write scripts (`single`, `pages`, `batch`, `schedule`, `template`) and, where they apply, `browser` and `agent`:
 
 | Option | Maps to | Default |
 | --- | --- | --- |

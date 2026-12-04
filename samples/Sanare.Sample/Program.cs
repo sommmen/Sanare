@@ -6,6 +6,7 @@ SampleCommand[] commands =
     SingleCommand.Command,
     PagesCommand.Command,
     BatchCommand.Command,
+    ScheduleCommand.Command,
     TemplateCommand.Command,
     BrowserCommand.Command,
     AgentCommand.Command,
