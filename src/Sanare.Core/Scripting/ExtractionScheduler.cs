@@ -29,9 +29,7 @@ public sealed class ExtractionScheduler
     /// <param name="extractor">Extracts each pass.</param>
     /// <param name="timeProvider">The clock; the system clock when omitted.</param>
     public ExtractionScheduler(ScriptedExtractor extractor, TimeProvider? timeProvider = null)
-        : this(
-            (urls, schema, template, token) => (extractor ?? throw new ArgumentNullException(nameof(extractor))).ExtractBatchAsync(urls, schema, template, token),
-            timeProvider)
+        : this(Bind(extractor), timeProvider)
     {
     }
 
@@ -39,8 +37,15 @@ public sealed class ExtractionScheduler
         Func<IReadOnlyList<Uri>, JsonElement, string?, CancellationToken, Task<IReadOnlyList<BatchExtractionResult>>> extractBatch,
         TimeProvider? timeProvider = null)
     {
+        ArgumentNullException.ThrowIfNull(extractBatch);
         _extractBatch = extractBatch;
         _time = timeProvider ?? TimeProvider.System;
+    }
+
+    private static Func<IReadOnlyList<Uri>, JsonElement, string?, CancellationToken, Task<IReadOnlyList<BatchExtractionResult>>> Bind(ScriptedExtractor extractor)
+    {
+        ArgumentNullException.ThrowIfNull(extractor);
+        return extractor.ExtractBatchAsync;
     }
 
     /// <summary>Extracts <paramref name="urls"/> now and again every <paramref name="interval"/>, yielding each pass as it finishes.</summary>
