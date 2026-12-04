@@ -107,9 +107,10 @@ script, with no model tokens spent.
    agent-browser and write a C# Playwright script. The agent tries drafts with
    the `run_script` tool and hands over the result with `submit_script`, which
    runs it once more and accepts it only if its output matches the schema.
-3. `PlaywrightScriptRunner` attaches Playwright to the browser session over CDP
-   and runs the script there (Roslyn scripting, globals `Page`, `Url`,
-   `CancellationToken`), then checks its JSON output against the schema. Scripts
+3. `PlaywrightScriptRunner` starts a `Sanare.ScriptHost` process, which attaches
+   Playwright to the browser session over CDP and runs the script there (Roslyn
+   scripting, globals `Page`, `Url`, `CancellationToken`); the runner then checks
+   its JSON output against the schema. Scripts
    need a CDP backend (CloakBrowser, Scrapling or a Chromium-based external
    browser); Camoufox speaks WebDriver BiDi and is refused.
 4. A script counts as broken when it fails to compile, throws, times out,
@@ -130,12 +131,21 @@ script returns `null` for anything the page does not show.
 A listing's pages are followed with `ScriptedExtractor.ExtractPagesAsync` and a list of URLs is extracted with `ExtractBatchAsync`; see
 [docs/extraction-schemas.md](docs/extraction-schemas.md#pagination-and-batches).
 
-Scripts run in-process. Because the agent writes them while reading untrusted
-pages, `PlaywrightScriptRunner.Compile` refuses any script that touches an API
-outside an allow-list (Playwright, text, JSON, regex, LINQ, collections and basic
-value types): no file, process, network, reflection or environment access, no
-`dynamic`, unsafe code, `#r` or `#load`. That is a compile-time check, not a
-sandbox, so still only run scripts this application wrote or a person reviewed.
+Scripts never run in the host application. Each run starts a throwaway
+`Sanare.ScriptHost` process with an empty working directory and an environment
+stripped of everything but what .NET needs (no API keys or tokens), hands it the
+browser endpoint, script and URL on standard input, and reads one JSON result
+back. The process is killed with its children when the timeout passes or the
+caller cancels, so a script that ignores its `CancellationToken` (a CPU loop or
+a blocking call) cannot outlive the run. Because the agent writes scripts while
+reading untrusted pages, `PlaywrightScriptRunner.Compile` also refuses any script
+that touches an API outside an allow-list (Playwright, text, JSON, regex, LINQ,
+collections and basic value types): no file, process, network, reflection or
+environment access, no `dynamic`, unsafe code, `#r` or `#load`. The host still
+runs as the current user, so this limits what a script can reach and for how
+long but is not an operating-system sandbox; run Sanare in a container or as a
+low-privilege account where scripts must be fully contained, and only run
+scripts this application wrote or a person reviewed.
 
 The sample makes one Sanare call per run for an optional URL and
 `--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
@@ -187,9 +197,16 @@ request interception (`Fetch.enable`) on the browser target, so every document
 request from any client, any tab, is paused inside Chromium before it leaves.
 For an `ExternalBrowserSession` with a CDP endpoint, attach one yourself with
 `BrowserThrottle.AttachAsync(session, limiter)`. Camoufox speaks WebDriver
-BiDi, which has no equivalent interception, so it is not throttled.
+BiDi, which has no request interception, and allows only one BiDi session, which
+agent-browser needs. So `CamoufoxBrowserSession` (also taking an optional shared
+`HostRateLimiter`) installs a small WebExtension at launch, through a one-off BiDi
+session it ends again. The extension's blocking `webRequest` listeners ask a
+loopback gate (`NavigationGateServer`, behind a secret path) before every document
+request and report every response status back, so the same rules below apply:
+the gate holds the request, or redirects it to a local 429 page. It fails open when
+the gate is unreachable, and a Firefox `ExternalBrowserSession` is not throttled.
 
-- A request is held until its host's next turn, then released.
+- A request is held until its host's next turn, then released (in Chromium by CDP interception, in Camoufox by the extension).
 - When the host is backing off for longer than `MaxHold` (20 s), the request is
   answered locally with a 429 page carrying `Retry-After`; the site is not
   contacted, and agent-browser does not time out waiting.
@@ -249,8 +266,9 @@ still gates the merge. The manifests are embedded in `Sanare.Core`, and
 `BrowserTooling` installs each tool into `SANARE_TOOLS_DIR` the first time it
 is needed. It records a hash of the manifest it installed, so the first launch
 after an updated Sanare reinstalls that tool from scratch, removing the old
-browser build. Installs are serialized across processes with a lock file; a
-failed install is retried after ten minutes. The first launch of a fresh or
+browser build. Folders of old versions that a running browser kept alive are
+removed on the next launch. Installs are serialized across processes with a lock
+file; a failed install is retried after ten minutes. The first launch of a fresh or
 updated tool therefore takes a few minutes while it downloads.
 ## Contributing
 
