@@ -1,6 +1,6 @@
 using Microsoft.Playwright;
 
-namespace Sanare.Core.Scripting;
+namespace Sanare.ScriptHost;
 
 /// <summary>The globals an extraction script sees. Members are referenced directly, for example <c>Page.GotoAsync(Url)</c>.</summary>
 public sealed class ScriptGlobals

@@ -4,6 +4,7 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/Sanare.Core/Sanare.Core.csproj" />
+    <Project Path="src/Sanare.ScriptHost/Sanare.ScriptHost.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/Sanare.Core.Tests.Integration/Sanare.Core.Tests.Integration.csproj" />
