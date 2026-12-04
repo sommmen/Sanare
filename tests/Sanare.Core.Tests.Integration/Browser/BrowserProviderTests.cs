@@ -1,5 +1,6 @@
 using System.Globalization;
 using Sanare.Core.Browser;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Browser;
 
@@ -224,14 +225,14 @@ internal static class BrowserAvailability
     /// Launches CloakBrowser, skipping the test when the license's single seat stays taken. Seats are counted per key on
     /// CloakBrowser's server, so another process using the same key, or a seat not yet released, holds it.
     /// </summary>
-    public static async Task<CloakBrowserSession> LaunchCloakBrowserOrSkipAsync(CancellationToken ct)
+    public static async Task<CloakBrowserSession> LaunchCloakBrowserOrSkipAsync(CancellationToken ct, HostRateLimiter? rateLimiter = null)
     {
         var deadline = DateTimeOffset.UtcNow.AddSeconds(45);
         while (true)
         {
             try
             {
-                return await CloakBrowserSession.LaunchAsync(cancellationToken: ct);
+                return await CloakBrowserSession.LaunchAsync(rateLimiter: rateLimiter, cancellationToken: ct);
             }
             catch (CloakBrowser.CloakBrowserLicenseError exception) when (exception.Message.Contains("session limit", StringComparison.OrdinalIgnoreCase))
             {

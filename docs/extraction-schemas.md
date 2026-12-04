@@ -1,0 +1,90 @@
+# Extraction schemas
+
+Scripted extraction returns one JSON document per page, and `PlaywrightScriptRunner` rejects any script output that
+does not match the schema you pass in. A schema is either generated from a C# type with `SchemaJson.Create<T>()` or
+loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas in
+[`samples/Sanare.Sample/Schemas`](../samples/Sanare.Sample/Schemas) show the file form.
+
+## Supported keywords
+
+`JsonSchemaChecker` checks these keywords. Anything else, and any unknown `format`, is ignored.
+
+| Keyword | Checked |
+| --- | --- |
+| `type` | A single type or a list that may include `null`. |
+| `properties`, `required` | Declared properties are checked; missing required ones are reported. |
+| `additionalProperties` | `false` rejects keys the schema does not declare, which catches a misspelt key. A schema value checks the undeclared keys against it. |
+| `items`, `enum` | Every array item is checked; `null` is always accepted for an enum so nullable fields stay nullable. |
+| `$ref` | Document-local references only (`#`, `#/$defs/name`, `#/definitions/name`). A reference that does not resolve, loops or points outside the document is skipped rather than failing the page. |
+| `anyOf`, `oneOf` | `anyOf` needs at least one matching alternative, `oneOf` exactly one. The problem lists why each alternative failed. A `false` alternative never matches. |
+| `format` | `uri` (absolute, with a scheme), `uri-reference`, `date` and `date-time`. |
+| `pattern` | An unanchored regular expression on strings, with a one-second timeout. A pattern that is invalid or times out is skipped. |
+| `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | Numeric bounds. |
+
+Keep the fields nullable (`"type": ["string", "null"]`) when the page may not show them, so a script can return `null`
+instead of guessing. `format`, `pattern` and the bounds are skipped for `null`.
+
+## List pages
+
+A page that lists items, such as every product in a category, is an object with an array of objects:
+
+```json
+{
+  "type": "object",
+  "properties": {
+    "products": {
+      "type": "array",
+      "description": "Every product card on the page, in page order.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "url"],
+        "properties": {
+          "name": { "type": "string" },
+          "url": { "type": "string", "format": "uri", "description": "Absolute link to the product page." },
+          "price": { "type": ["number", "null"], "minimum": 0 },
+          "sku": { "type": ["string", "null"], "pattern": "^[A-Z0-9-]+$" }
+        }
+      }
+    }
+  }
+}
+```
+
+The same shape comes from a C# type with a `List<Product>` property. Put the repeated item in `$defs` and point to it
+with `"items": { "$ref": "#/$defs/product" }` when several lists share it. Each item is reported with its index, for
+example `$.products[2].url is required.`, so a failing selector is easy to locate.
+
+An empty list is always valid, because `minItems` is not enforced; a script that finds nothing is caught by the
+empty-result check instead.
+
+## Pagination and batches
+
+`ScriptedExtractor.ExtractPagesAsync` follows a listing's "next page" link. Put the link in the schema, and tell it
+how to read the link from a page's data:
+
+```csharp
+var schema = SchemaJson.Parse(json); // has "products" and "nextPage" (a string or null)
+await foreach (var page in extractor.ExtractPagesAsync(
+    new Uri("https://shop.example/products?page=1"),
+    schema,
+    data => data.GetProperty("nextPage").GetString() is { } next ? new Uri(next, UriKind.RelativeOrAbsolute) : null,
+    template: "shop.example/products/**",
+    maxPages: 20))
+{
+    Console.WriteLine(page.Data.GetProperty("products").GetArrayLength());
+}
+```
+
+The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a stored script is not required to fill it; every other field still is.
+
+Pass a `template` so every page reuses the first page's script instead of each page costing a model call. The
+crawl ends at the last page, after `maxPages` (default 10), or when a link is not http(s), leaves the first page's
+host or points back at a page already extracted. A page that cannot be extracted throws, as `ExtractAsync` does.
+
+`ExtractBatchAsync` extracts one schema from a list of URLs, for example the detail pages gathered from a listing,
+and returns one `BatchExtractionResult` per page. A page whose script broke or could not be written is reported in its
+result and the rest still run.
+
+Running either on a schedule is left to the caller, such as a hosted service or a cron job calling these methods
+(see [#90](https://github.com/sommmen/Sanare/issues/90)).

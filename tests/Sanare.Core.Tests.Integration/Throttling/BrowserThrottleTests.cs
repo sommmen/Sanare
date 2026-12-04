@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json;
+using Microsoft.Playwright;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Core.Throttling;
@@ -110,6 +111,43 @@ public class BrowserThrottleTests
 
         Assert.Equal(200, response!.Status);
         Assert.InRange(site.Gaps().Single(), TimeSpan.FromSeconds(3) - Tolerance, TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public async Task Playwright_ANetworkErrorDoesNotClaimAnotherTurn()
+    {
+        var closed = ScriptedSite.Start();
+        var url = closed.Page("gone");
+        await closed.DisposeAsync();
+        var options = Fast with { MinDelay = TimeSpan.FromSeconds(10), Jitter = TimeSpan.Zero };
+        await using var chromium = await ThrottledChromium.LaunchAsync(options);
+        var page = await chromium.Browser.NewPageAsync();
+
+        var elapsed = Stopwatch.StartNew();
+        var error = await Assert.ThrowsAsync<PlaywrightException>(() => page.GotoAsync(url.ToString()));
+
+        Assert.Contains("ERR_CONNECTION_REFUSED", error.Message, StringComparison.Ordinal);
+        Assert.InRange(elapsed.Elapsed, TimeSpan.Zero, TimeSpan.FromSeconds(5));
+        chromium.Throttle.Limiter.TryReserve(url, TimeSpan.MaxValue, out var wait);
+        Assert.InRange(wait, TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task Playwright_DisposingTheThrottleReleasesAHeldNavigation()
+    {
+        await using var site = ScriptedSite.Start();
+        var options = Fast with { MinDelay = TimeSpan.FromSeconds(30), Jitter = TimeSpan.Zero };
+        await using var chromium = await ThrottledChromium.LaunchAsync(options);
+        var page = await chromium.Browser.NewPageAsync();
+        await page.GotoAsync(site.Page("first").ToString());
+
+        var held = page.GotoAsync(site.Page("second").ToString());
+        await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
+        Assert.False(held.IsCompleted);
+        await chromium.Throttle.DisposeAsync();
+
+        var response = await held.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        Assert.Equal(200, response!.Status);
     }
 
     [Fact]

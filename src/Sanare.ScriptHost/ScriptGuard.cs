@@ -1,7 +1,7 @@
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
-namespace Sanare.Core.Scripting;
+namespace Sanare.ScriptHost;
 
 /// <summary>
 /// Refuses extraction scripts that reach outside the page. Scripts are written by a model while it reads untrusted
@@ -18,7 +18,7 @@ internal static class ScriptGuard
     private static readonly HashSet<string> AllowedNamespaces = new(StringComparer.Ordinal)
     {
         "Microsoft.Playwright",
-        "Sanare.Core.Scripting",
+        "Sanare.ScriptHost",
         "System.Collections.Generic",
         "System.Globalization",
         "System.Linq",

@@ -206,6 +206,38 @@ public sealed class ScriptedExtractorTests : IDisposable
         Assert.Contains(second.AbsoluteUri, store.Find(second, SchemaJson.Create<Product>(), template)!.VerifiedUrls);
     }
 
+    [Fact]
+    public async Task ExtractPagesAsync_AcceptsAnEmptyNextLinkOnTheLastPageEvenWhenTheStoredScriptExpectedOne()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        await using var offline = new CopilotAgentFactory(LocalOmniRoute.Options with { BaseUrl = new Uri("http://127.0.0.1:1/v1") });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse("""
+            {"type":"object","properties":{"name":{"type":["string","null"]},"nextPage":{"type":["string","null"]}}}
+            """);
+        store.Save(site.Url, schema, """
+            await Page.GotoAsync(Url);
+            var next = await Page.Locator("a.next").CountAsync() == 0 ? null : await Page.Locator("a.next").GetAttributeAsync("href");
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Page.Locator("#product-name").InnerTextAsync(), ["nextPage"] = next });
+            """, ["$.name", "$.nextPage"]);
+        var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(offline, browser, runner), runner, store) { RepairBrokenScripts = false };
+
+        var pages = new List<ScriptedExtraction<System.Text.Json.JsonElement>>();
+        await foreach (var page in extractor.ExtractPagesAsync(site.Url, schema, _ => null, cancellationToken: ct))
+        {
+            pages.Add(page);
+        }
+
+        var only = Assert.Single(pages);
+        Assert.Equal(ExtractionSource.StoredScript, only.Source);
+        Assert.Equal(fixture.Name, only.Data.GetProperty("name").GetString());
+    }
+
     private static ScriptedExtractor Extractor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner, ScriptStore store) =>
         new(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
 

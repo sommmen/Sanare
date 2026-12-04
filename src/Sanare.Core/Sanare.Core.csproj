@@ -11,7 +11,10 @@
     <PackageReference Include="CloakBrowser" />
     <PackageReference Include="LibGit2Sharp" />
     <PackageReference Include="Microsoft.Agents.AI.GitHub.Copilot" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sanare.ScriptHost\Sanare.ScriptHost.csproj" />
   </ItemGroup>
 
   <ItemGroup>
