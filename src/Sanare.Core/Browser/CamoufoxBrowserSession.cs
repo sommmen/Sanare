@@ -20,7 +20,7 @@ namespace Sanare.Core.Browser;
 /// launch gets a fresh fingerprint.
 /// </para>
 /// <para>
-/// Playwright drives Camoufox through its own Juggler pipe rather than an endpoint, so attach with agent-browser.
+/// Playwright cannot attach to Camoufox, so attach with agent-browser; extraction scripts instead launch a second Camoufox through Playwright's Firefox launcher (see <see cref="Sanare.Core.Scripting.PlaywrightScriptRunner"/>).
 /// </para>
 /// <para>
 /// Firefox has no CDP <c>Fetch</c> interception and allows a single WebDriver BiDi session, which agent-browser needs. So
@@ -36,7 +36,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         import json, os, sys, warnings
         warnings.simplefilter("ignore")
         from camoufox.utils import launch_options
-        o = launch_options(headless=sys.argv[1] == "1", i_know_what_im_doing=True)
+        o = launch_options(headless=sys.argv[1] == "1", i_know_what_im_doing=True, addons=sys.argv[2:3])
         env = {k: str(v) for k, v in (o.get("env") or {}).items() if os.environ.get(k) != str(v)}
         print(json.dumps({"executable_path": str(o["executable_path"]), "env": env, "prefs": o.get("firefox_user_prefs") or {}}))
         """;
@@ -51,12 +51,16 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     private readonly Process _process;
     private readonly string _profileDir;
     private readonly NavigationGateServer _gate;
+    private readonly bool _headless;
+    private readonly SemaphoreSlim _scriptLaunchLock = new(1, 1);
+    private LaunchOptions? _scriptLaunch;
 
-    private CamoufoxBrowserSession(Process process, string profileDir, int bidiPort, int devToolsPort, NavigationGateServer gate, HostRateLimiter rateLimiter)
+    private CamoufoxBrowserSession(Process process, string profileDir, int bidiPort, int devToolsPort, NavigationGateServer gate, HostRateLimiter rateLimiter, bool headless)
     {
         _process = process;
         _profileDir = profileDir;
         _gate = gate;
+        _headless = headless;
         BiDiPort = bidiPort;
         DevToolsPort = devToolsPort;
         RateLimiter = rateLimiter;
@@ -90,7 +94,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         HostRateLimiter? rateLimiter = null,
         CancellationToken cancellationToken = default)
     {
-        var options = await GetLaunchOptionsAsync(headless, cancellationToken).ConfigureAwait(false);
+        var options = await GetLaunchOptionsAsync(headless, null, cancellationToken).ConfigureAwait(false);
         rateLimiter ??= new HostRateLimiter();
 
         var profileDir = Directory.CreateTempSubdirectory("sanare-camoufox-").FullName;
@@ -127,7 +131,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
             await InstallThrottleAsync(bidiPort, profileDir, gate.BaseUri, cancellationToken).ConfigureAwait(false);
-            return new CamoufoxBrowserSession(process, profileDir, bidiPort, devToolsPort, gate, rateLimiter);
+            return new CamoufoxBrowserSession(process, profileDir, bidiPort, devToolsPort, gate, rateLimiter, headless);
         }
         catch
         {
@@ -144,7 +148,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     // Firefox allows one BiDi session; the extension outlives it, so the session is ended for agent-browser to take.
     private static async Task InstallThrottleAsync(int bidiPort, string profileDir, Uri gate, CancellationToken cancellationToken)
     {
-        var extensionDir = Path.Combine(profileDir, "sanare-throttle");
+        var extensionDir = ThrottleExtensionDirectory(profileDir);
         FirefoxThrottleExtension.Write(extensionDir, gate);
 
         await using var connection = await BiDiConnection.OpenSessionAsync(new Uri($"ws://127.0.0.1:{bidiPort}/session"), cancellationToken).ConfigureAwait(false);
@@ -152,6 +156,29 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
             "webExtension.install",
             new JsonObject { ["extensionData"] = new JsonObject { ["type"] = "path", ["path"] = extensionDir } },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Gets the address of the rate-limit gate a script's own Firefox handshakes with.</summary>
+    internal Uri GateUri => _gate.BaseUri;
+
+    private static string ThrottleExtensionDirectory(string profileDir) => Path.Combine(profileDir, "sanare-throttle");
+
+    /// <summary>
+    /// Gets what a script host needs to start its own throttled Firefox from this session's Camoufox build and
+    /// fingerprint. Playwright cannot attach to Camoufox, so scripts get a second browser; it loads the same throttle
+    /// extension, so its navigations share this session's <see cref="RateLimiter"/> with agent-browser's.
+    /// </summary>
+    internal async Task<LaunchOptions> GetScriptLaunchOptionsAsync(CancellationToken cancellationToken)
+    {
+        await _scriptLaunchLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return _scriptLaunch ??= await GetLaunchOptionsAsync(_headless, ThrottleExtensionDirectory(_profileDir), cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _scriptLaunchLock.Release();
+        }
     }
 
     private static void TryDeleteProfile(string profileDir)
@@ -170,6 +197,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     {
         await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
         await _gate.DisposeAsync().ConfigureAwait(false);
+        _scriptLaunchLock.Dispose();
     }
 
     internal static Uri BuildEndpoint(int bidiPort, int devToolsPort) => new($"ws://127.0.0.1:{bidiPort}/session?devtools={devToolsPort}");
@@ -225,12 +253,12 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     private static void AppendPref(StringBuilder builder, string name, string jsonValue) =>
         builder.Append("user_pref(").Append(JsonSerializer.Serialize(name)).Append(", ").Append(jsonValue).Append(");\n");
 
-    private static async Task<LaunchOptions> GetLaunchOptionsAsync(bool headless, CancellationToken cancellationToken)
+    private static async Task<LaunchOptions> GetLaunchOptionsAsync(bool headless, string? addonDirectory, CancellationToken cancellationToken)
     {
         var python = await BrowserTooling.EnsureCamoufoxAsync(cancellationToken).ConfigureAwait(false);
         var result = await BrowserTooling.RunAsync(
             python,
-            ["-c", LaunchOptionsScript, headless ? "1" : "0"],
+            addonDirectory is null ? ["-c", LaunchOptionsScript, headless ? "1" : "0"] : ["-c", LaunchOptionsScript, headless ? "1" : "0", addonDirectory],
             TimeSpan.FromSeconds(90),
             cancellationToken).ConfigureAwait(false);
         if (result is not { ExitCode: 0 })
@@ -242,7 +270,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         {
             var options = JsonSerializer.Deserialize<LaunchOptionsJson>(result.Output.Trim().Split('\n')[^1]);
             return options is { ExecutablePath: { Length: > 0 } path } && File.Exists(path)
-                ? new LaunchOptions(path, options.Env ?? [], options.Prefs ?? [])
+                ? new LaunchOptions(path, options.Env ?? [], options.Prefs ?? [], headless)
                 : throw new InvalidOperationException($"Camoufox reported a browser that does not exist: {options?.ExecutablePath}");
         }
         catch (JsonException exception)
@@ -271,7 +299,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
         }
     }
 
-    private sealed record LaunchOptions(string ExecutablePath, IReadOnlyDictionary<string, string> Env, IReadOnlyDictionary<string, JsonElement> Prefs);
+    internal sealed record LaunchOptions(string ExecutablePath, IReadOnlyDictionary<string, string> Env, IReadOnlyDictionary<string, JsonElement> Prefs, bool Headless);
 
     private sealed class LaunchOptionsJson
     {

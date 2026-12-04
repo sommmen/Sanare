@@ -1,3 +1,4 @@
+using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
@@ -94,4 +95,27 @@ public class PlaywrightScriptRunnerTests
     [Fact]
     public void Validate_AcceptsOutputThatStillFillsTheExpectedFields() =>
         PlaywrightScriptRunner.Validate("""{"name":"Gadget","price":1.5}""", SchemaJson.Create<Product>(), ["$.name", "$.price"]);
+
+    [Fact]
+    public async Task RunAsync_RefusesABiDiBrowserThatIsNotCamoufoxWithAnActionableError()
+    {
+        await using var runner = new PlaywrightScriptRunner(new BiDiOnlySession());
+
+        var exception = await Assert.ThrowsAsync<NotSupportedException>(() => runner.RunAsync(
+            "return \"{}\";",
+            new Uri("http://127.0.0.1/"),
+            SchemaJson.Parse("""{ "type": "object" }"""),
+            cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Contains("Use CloakBrowser, Scrapling, Camoufox or an external Chromium", exception.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class BiDiOnlySession : IBrowserSession
+    {
+        public BrowserProtocol Protocol => BrowserProtocol.WebDriverBiDi;
+
+        public Uri Endpoint => new("ws://127.0.0.1:1/session");
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 }
