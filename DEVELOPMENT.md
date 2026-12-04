@@ -36,7 +36,7 @@ dotnet test Sanare.slnx                                   # all tests
 dotnet test --solution Sanare.Tests.Unit.slnf             # unit tests only
 dotnet test --solution Sanare.Tests.Integration.slnf      # integration tests only
 dotnet format Sanare.slnx --verify-no-changes             # formatting gate (CI)
-dotnet run --project samples/Sanare.Sample                # run the sample
+dotnet run --project samples/Sanare.Sample -- --help      # list the sample commands
 ```
 
 Tests use xUnit v3 on Microsoft.Testing.Platform (selected in `global.json`).
@@ -60,7 +60,7 @@ through environment variables:
 | `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
 | `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
-| `SANARE_BROWSER` | `auto` | Backends the sample tries in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
+| `SANARE_BROWSER` | `auto` | Backends the sample and `BrowserLauncher.OrderFromEnvironment` try in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
 | `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
 | `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments. |
 | `SANARE_BROWSER_NO_SANDBOX` | unset | Scrapling's Chromium keeps its sandbox unless it cannot work (running as root, in a container, or user namespaces blocked, as on Ubuntu 23.10+ with AppArmor). `1` forces `--no-sandbox`, `0` forces the sandbox on. |
@@ -157,15 +157,16 @@ long but is not an operating-system sandbox; run Sanare in a container or as a
 low-privilege account where scripts must be fully contained, and only run
 scripts this application wrote or a person reviewed.
 
-The sample makes one Sanare call per run for an optional URL and
+The sample app has one sub-command per use case; see [Samples](#samples) for
+how to run each. The `single` command is the flow above for an optional URL and
 `--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
 run the git store is empty, so the agent writes a script and it is committed;
 later runs read the committed script and call no model. It prints the commit
 it used and the script's history:
 
 ```powershell
-dotnet run --project samples/Sanare.Sample
-dotnet run --project samples/Sanare.Sample -- https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
+dotnet run --project samples/Sanare.Sample -- single
+dotnet run --project samples/Sanare.Sample -- single https://www.iana.org/help/example-domains --schema samples/Sanare.Sample/Schemas/page-outline.schema.json
 ```
 
 A larger demonstration extracts every technical specification of the Lenovo Yoga
@@ -175,17 +176,57 @@ the 37 preinstalled apps. `--expect` compares the result with a hand-checked
 `lenovo-yoga-tab-gen-2.expected.json` and lists any field that differs:
 
 ```powershell
-dotnet run --project samples/Sanare.Sample -- https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
+dotnet run --project samples/Sanare.Sample -- single https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
 ```
 
 The first run writes the script (several minutes; the page is large and the specs
 sit behind a tab), and every later run takes about ten seconds with no model.
 The expected file reflects the page as checked on 2026-12-02, so a mismatch can
 mean Lenovo changed the page rather than that extraction failed.
-
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
 
+## Samples
+
+`samples/Sanare.Sample` is one console app with a sub-command per use case. The
+defaults use [books.toscrape.com](https://books.toscrape.com), a public site made
+for scraping practice, so every command runs without arguments. Run
+`dotnet run --project samples/Sanare.Sample -- <command> --help` for a command's
+options; without a command name the arguments go to `single`. Every command
+except `store` needs a browser (see the variables above); every command except
+`browser` and `store` also needs OmniRoute, and the first run of a page also
+starts the Copilot runtime. Commands that write scripts use the git store in
+`.sanare/scripts` unless `--store <dir>` says otherwise.
+
+| Command | Shows | Needs |
+| --- | --- | --- |
+| `single [url] [--schema f] [--expect f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data | browser, OmniRoute |
+| `pages [url] [--max-pages n] [--template t]` | `ExtractPagesAsync` following a listing's next-page link until the last page or `--max-pages`, printing each page's source (authored, stored or repaired) | browser, OmniRoute |
+| `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute |
+| `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute |
+| `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
+| `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, npm |
+| `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
+
+```powershell
+dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
+dotnet run --project samples/Sanare.Sample -- batch
+dotnet run --project samples/Sanare.Sample -- template
+dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
+dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
+dotnet run --project samples/Sanare.Sample -- store prune 30
+```
+
+Options shared by the commands that write scripts (`single`, `pages`, `batch`, `template`) and, where they apply, `browser` and `agent`:
+
+| Option | Maps to | Default |
+| --- | --- | --- |
+| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto` |
+| `--headed` | `headless: false` (ignored by `external`) | headless |
+| `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
+| `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |
+| `--max-rewrites <n>`, `--rewrite-window <span>` | `MaxRewrites` and `RewriteWindow`, the rewrite budget of one script | 3 per 1 day |
+| `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter`; the sample then launches each backend itself (the 45 second retry of a taken CloakBrowser seat does not apply), and an `external` browser is not throttled | library defaults |
 ## Rate limiting
 
 Every page navigation is paced per host so Sanare does not hammer a site or get
