@@ -12,7 +12,7 @@ namespace Sanare.Core.Agents;
 /// One <see cref="CopilotClient"/> (the <c>copilot</c> runtime process) is started lazily and shared by every
 /// agent the factory creates; dispose the factory to stop it.
 /// </remarks>
-public sealed class CopilotAgentFactory : IAsyncDisposable
+public sealed class CopilotAgentFactory : IAgentFactory, IAsyncDisposable
 {
     private readonly OmniRouteOptions _options;
     private readonly SemaphoreSlim _startGate = new(1, 1);
@@ -25,6 +25,9 @@ public sealed class CopilotAgentFactory : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
         _options = options;
     }
+
+    /// <inheritdoc />
+    public bool SupportsMcpServers => true;
 
     /// <summary>Creates an agent whose instructions are appended to the harness's own system message.</summary>
     /// <param name="instructions">Instructions appended to the harness's system message.</param>
