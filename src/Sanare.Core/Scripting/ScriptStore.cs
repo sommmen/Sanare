@@ -275,6 +275,10 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         History(url, schema, template)
             .Count(revision => revision.When >= since && revision.Message.StartsWith(RewriteSubject, StringComparison.Ordinal));
 
+    /// <summary>Counts how often the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> was rewritten within the last <paramref name="window"/>, measured on the store's clock.</summary>
+    public int CountRewrites(Uri url, JsonElement schema, TimeSpan window, string? template = null) =>
+        CountRewrites(url, schema, _time.GetUtcNow() - window, template);
+
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
         Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
 

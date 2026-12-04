@@ -185,7 +185,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
 
     private bool RewriteBudgetSpent(Uri url, JsonElement schema, string? template) =>
         MaxRewrites is { } limit
-        && store.CountRewrites(url, schema, DateTimeOffset.UtcNow - RewriteWindow, template) >= limit;
+        && store.CountRewrites(url, schema, RewriteWindow, template) >= limit;
 
     private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
         StoredScript stored,
