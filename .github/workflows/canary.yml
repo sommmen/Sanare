@@ -15,9 +15,6 @@ on:
     paths:
       - .github/workflows/canary.yml
       - canary/**
-      - samples/Sanare.Sample/**
-      - src/Sanare.Core/**
-      - src/Sanare.ScriptHost/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -102,3 +99,28 @@ jobs:
           name: canary-log
           path: canary.log
           if-no-files-found: ignore
+
+  notify:
+    name: notify
+    needs: lenovo
+    if: ${{ always() && github.event_name == 'schedule' && needs.lenovo.result == 'failure' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    permissions:
+      issues: write
+
+    steps:
+      - name: Open or update the canary failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title="Lenovo canary failed"
+          number="$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq "map(select(.title == \"$title\"))[0].number // empty")"
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "The scheduled canary failed again: $RUN_URL"
+          else
+            gh issue create --title "$title" --body "The scheduled Lenovo canary failed, so the page drifted or the committed script needs a rewrite: $RUN_URL"
+          fi
