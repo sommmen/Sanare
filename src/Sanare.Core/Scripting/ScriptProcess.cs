@@ -13,6 +13,12 @@ internal static class ScriptProcess
     // How long the host gets past the script's own deadline to report a timeout before it is killed.
     private static readonly TimeSpan Grace = TimeSpan.FromSeconds(5);
 
+    // The longest script timeout that, plus the grace, still fits CancellationTokenSource.CancelAfter.
+    private static readonly TimeSpan MaxTimeout = TimeSpan.FromMilliseconds(int.MaxValue) - Grace;
+
+    // How long a killed host gets to exit before its working directory is deleted regardless.
+    private static readonly TimeSpan KillWait = TimeSpan.FromSeconds(2);
+
     // Variables the host needs to start .NET and Playwright's driver; everything else, API keys included, is withheld.
     private static readonly string[] InheritedVariables =
     [
@@ -43,7 +49,7 @@ internal static class ScriptProcess
         process.ErrorDataReceived += (_, args) => Append(errors, args.Data);
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(timeout + Grace);
+        deadline.CancelAfter(timeout == Timeout.InfiniteTimeSpan || timeout > MaxTimeout ? Timeout.InfiniteTimeSpan : timeout + Grace);
         try
         {
             try
@@ -64,13 +70,11 @@ internal static class ScriptProcess
             }
             catch (OperationCanceledException)
             {
-                Kill(process);
+                await KillAsync(process).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 return new ScriptResponse(null, HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds.", null, null);
             }
 
-            // Output events can trail the exit; the parameterless overload waits until they have all been delivered.
-            process.WaitForExit();
             var result = Result(output.ToString());
             return result ?? new ScriptResponse(
                 null,
@@ -83,7 +87,7 @@ internal static class ScriptProcess
         {
             if (!HasExited(process))
             {
-                Kill(process);
+                await KillAsync(process).ConfigureAwait(false);
             }
         }
     }
@@ -175,15 +179,41 @@ internal static class ScriptProcess
         return text.Length <= 500 ? text : text[^500..];
     }
 
-    private static void Kill(Process process)
+    private static async Task KillAsync(Process process)
     {
         try
         {
             process.Kill(entireProcessTree: true);
         }
+        catch (Exception exception) when (exception is AggregateException or NotSupportedException)
+        {
+            // Some descendants could not be killed; still take down the host itself.
+            TryKill(process);
+        }
         catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
             // The host already exited.
+        }
+
+        try
+        {
+            using var wait = new CancellationTokenSource(KillWait);
+            await process.WaitForExitAsync(wait.Token).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or InvalidOperationException)
+        {
+            // Past the bound the run goes on without waiting any longer.
+        }
+    }
+
+    private static void TryKill(Process process)
+    {
+        try
+        {
+            process.Kill();
+        }
+        catch (Exception exception) when (exception is InvalidOperationException or NotSupportedException or System.ComponentModel.Win32Exception)
+        {
         }
     }
 

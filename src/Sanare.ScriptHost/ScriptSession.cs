@@ -6,11 +6,11 @@ namespace Sanare.ScriptHost;
 /// <summary>Runs one script in a fresh browser context of a browser reached over CDP.</summary>
 internal static class ScriptSession
 {
-    private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(2);
 
     public static async Task<ScriptResponse> RunAsync(ScriptRequest request)
     {
-        var errors = ScriptCompiler.Compile(request.Script);
+        var errors = ScriptCompiler.Prepare(request.Script, out var prepared);
         if (errors.Count > 0)
         {
             return Failed(HostFailure.Compilation, $"The script does not compile:\n{string.Join('\n', errors)}");
@@ -25,7 +25,7 @@ internal static class ScriptSession
         {
             try
             {
-                playwright = await Playwright.CreateAsync().ConfigureAwait(false);
+                playwright = await Playwright.CreateAsync().WaitAsync(deadline.Token).ConfigureAwait(false);
                 browser = await playwright.Chromium.ConnectOverCDPAsync(request.Endpoint).WaitAsync(deadline.Token).ConfigureAwait(false);
                 context = await browser.NewContextAsync().WaitAsync(deadline.Token).ConfigureAwait(false);
             }
@@ -38,7 +38,7 @@ internal static class ScriptSession
                 return Failed(HostFailure.Runtime, $"The browser could not open a page: {exception.Message}");
             }
 
-            return await RunScriptAsync(context, request, timeout, deadline.Token).ConfigureAwait(false);
+            return await RunScriptAsync(context, prepared, request, timeout, deadline.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -46,12 +46,12 @@ internal static class ScriptSession
         }
     }
 
-    private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
+    private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
     {
         IResponse? navigation = null;
         try
         {
-            var page = await context.NewPageAsync().ConfigureAwait(false);
+            var page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
             page.SetDefaultTimeout((float)Math.Min(timeout.TotalMilliseconds, 15_000));
             page.Response += (_, response) =>
             {
@@ -62,7 +62,7 @@ internal static class ScriptSession
             };
             var globals = new ScriptGlobals(page, request.Url, deadline);
 
-            var state = await ScriptCompiler.Prepare(request.Script).RunAsync(globals, cancellationToken: deadline)
+            var state = await script.RunAsync(globals, cancellationToken: deadline)
                 .WaitAsync(deadline).ConfigureAwait(false);
             return new ScriptResponse(state.ReturnValue, null, null, navigation?.Status, navigation?.Url);
         }
@@ -86,11 +86,17 @@ internal static class ScriptSession
         {
             await CloseAsync().WaitAsync(CleanupLimit).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is PlaywrightException or TimeoutException or JsonException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
         }
 
-        playwright?.Dispose();
+        try
+        {
+            playwright?.Dispose();
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+        }
 
         async Task CloseAsync()
         {
