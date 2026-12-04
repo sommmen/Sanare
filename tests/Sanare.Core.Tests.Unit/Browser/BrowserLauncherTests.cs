@@ -69,7 +69,7 @@ public class BrowserLauncherTests
     public async Task LaunchAsync_RetriesTheOrderWhileCloakBrowsersSeatIsTaken()
     {
         var attempts = new List<BrowserBackend>();
-        await using var expected = new StubSession();
+        var expected = new StubSession();
 
         await using var browser = await WithCloakBrowserLicenseAsync(() => BrowserLauncher.LaunchAsync(
             [BrowserBackend.CloakBrowser],
