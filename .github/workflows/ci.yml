@@ -58,8 +58,19 @@ jobs:
       - name: Install Playwright Chromium
         run: pwsh .a/bin/Sanare.Core.Tests.Integration/release/playwright.ps1 install --with-deps chromium
 
+      - name: Setup pnpm
+        uses: pnpm/action-setup@9bbca1e9dc2902adb87e8780fe5c98796985a62d # v6.1.1
+        with:
+          version: 12
+
       - name: Install agent-browser
-        run: npm install --global "agent-browser@$(node -p "require('./src/Sanare.Core/Browser/Tooling/agent-browser/package.json').dependencies['agent-browser']")"
+        env:
+          PNPM_HOME: ${{ runner.temp }}/pnpm
+        run: |
+          mkdir -p "$PNPM_HOME/bin"
+          echo "$PNPM_HOME/bin" >> "$GITHUB_PATH"
+          export PATH="$PNPM_HOME/bin:$PATH"
+          pnpm add --global --allow-build=agent-browser "agent-browser@$(node -p "require('./src/Sanare.Core/Browser/Tooling/agent-browser/package.json').dependencies['agent-browser']")"
 
       - name: Run integration tests
         env:

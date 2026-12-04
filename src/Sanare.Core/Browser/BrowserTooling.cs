@@ -352,15 +352,15 @@ public static class BrowserTooling
 
     private static async Task<string> InstallAgentBrowserAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
-        // npm is a .cmd shim on Windows, which CreateProcess cannot start without cmd.exe.
-        var (command, prefix) = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/d", "/c", "npm" }) : ("npm", Array.Empty<string>());
+        // pnpm is a .cmd shim on Windows, which CreateProcess cannot start without cmd.exe.
+        var (command, prefix) = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/d", "/c", "pnpm" }) : ("pnpm", Array.Empty<string>());
         await StepAsync(
-            "install agent-browser with npm",
+            "install agent-browser with pnpm",
             command,
-            [.. prefix, "install", "--prefix", toolDir, "--no-audit", "--no-fund", "--omit=dev", "--no-package-lock"],
+            [.. prefix, "install", "--dir", toolDir, "--prod", "--no-lockfile", "--node-linker=hoisted", "--ignore-workspace", "--allow-build=agent-browser"],
             cancellationToken).ConfigureAwait(false);
         return FindAgentBrowserExecutable(toolDir)
-            ?? throw new InvalidOperationException($"npm installed agent-browser but no native executable for this platform was found under {toolDir}.");
+            ?? throw new InvalidOperationException($"pnpm installed agent-browser but no native executable for this platform was found under {toolDir}.");
     }
 
     private static async Task<string> CreateVenvAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)

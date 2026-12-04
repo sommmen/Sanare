@@ -8,7 +8,7 @@ repository's GitHub issues, not in this file.
 - .NET SDK 11.0 (pinned in [global.json](global.json), rolls forward to the
   latest feature band).
 - To run the sample and the live browser tests: a running OmniRoute gateway,
-  Node.js with `npm` on `PATH` (for [agent-browser](https://agent-browser.dev)),
+  Node.js with `pnpm` on `PATH` (for [agent-browser](https://agent-browser.dev)),
   and Python 3.10+ on `PATH` (for Scrapling and Camoufox). Sanare installs and
   updates the browser tooling itself (see [Browser tooling](#browser-tooling));
   nothing needs installing by hand. Optional extras:
@@ -257,7 +257,7 @@ CI. The CloakBrowser test also skips without `CLOAKBROWSER_LICENSE_KEY`, and
 the Scrapling and Camoufox tests (several browsers at once, agent-browser
 attaching, Scrapling's `RemoteSession`, and an agent run per backend) install
 that tooling on first use and skip when it cannot be installed, for example
-without Python or npm; the skip message quotes the failing install step and its
+without Python or pnpm; the skip message quotes the failing install step and its
 output. CI passes a read-only token in `SANARE_GITHUB_TOKEN`, which only the `camoufox fetch` step receives (as `GITHUB_TOKEN`) so it is not rate limited.
 
 ## Browser tooling
@@ -270,7 +270,7 @@ up to date by Renovate:
 | --- | --- | --- |
 | Scrapling + Patchright Chromium | `scrapling/requirements.txt` (pip) | A Python venv plus `patchright install chromium` |
 | Camoufox | `camoufox/requirements.txt` (pip) | A Python venv plus `camoufox fetch` |
-| agent-browser | `agent-browser/package.json` (npm) | `npm install` of its native binary |
+| agent-browser | `agent-browser/package.json` (npm registry) | `pnpm install` of its native binary |
 | CloakBrowser | `Directory.Packages.props` (NuGet) | The NuGet package, which downloads the latest browser build on launch |
 
 Renovate automerges every update to these without the usual seven-day

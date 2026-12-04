@@ -205,11 +205,11 @@ internal static class BrowserAvailability
         }
     });
 
-    /// <summary>Installs or updates the pinned agent-browser CLI, skipping the test when npm cannot.</summary>
+    /// <summary>Installs or updates the pinned agent-browser CLI, skipping the test when pnpm cannot.</summary>
     public static async Task<string> AgentBrowserOrSkipAsync(CancellationToken ct)
     {
         var executable = await AgentBrowser.Value.WaitAsync(ct);
-        Assert.SkipWhen(executable is null, "agent-browser could not be installed (needs npm on PATH).");
+        Assert.SkipWhen(executable is null, "agent-browser could not be installed (needs pnpm on PATH).");
         return executable;
     }
 

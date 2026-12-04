@@ -25,7 +25,7 @@ Run this command in the repo root; name both files, because a bare run
 validates only the default config:
 
 ```powershell
-npx --yes --package renovate -- renovate-config-validator renovate.json renovate-config.json
+pnpm --package=renovate dlx renovate-config-validator renovate.json renovate-config.json
 ```
 
 ## Workflow triggers
