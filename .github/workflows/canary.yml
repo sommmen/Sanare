@@ -15,6 +15,9 @@ on:
     paths:
       - .github/workflows/canary.yml
       - canary/**
+      - samples/Sanare.Sample/**
+      - src/Sanare.Core/**
+      - src/Sanare.ScriptHost/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
