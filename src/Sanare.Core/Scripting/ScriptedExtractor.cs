@@ -214,7 +214,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             url,
             schema,
             authored.Script,
-            [.. JsonSchemaChecker.FilledPaths(authored.SampleData).Where(path => path != optionalPath)],
+            [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
             failure is null ? null : $"The previous script broke on {url}: {failure}",
             template);
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage);

@@ -40,15 +40,24 @@ internal static class ExtractionCrawler
 
     // The next link comes from a page this application does not control, so it must stay on the start page's scheme,
     // host and port (http or https only) and may not revisit a page.
-    public static async IAsyncEnumerable<ScriptedExtraction<JsonElement>> ExtractPagesAsync(
+    public static IAsyncEnumerable<ScriptedExtraction<JsonElement>> ExtractPagesAsync(
+        Uri start,
+        Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
+        Func<JsonElement, Uri?> nextPage,
+        int maxPages,
+        CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxPages, 1);
+        return CrawlAsync(start, extract, nextPage, maxPages, cancellationToken);
+    }
+
+    private static async IAsyncEnumerable<ScriptedExtraction<JsonElement>> CrawlAsync(
         Uri start,
         Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
         Func<JsonElement, Uri?> nextPage,
         int maxPages,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maxPages, 1);
-
         var visited = new HashSet<Uri> { start };
         var current = start;
         for (var page = 0; page < maxPages; page++)
