@@ -76,6 +76,20 @@ public sealed class ScriptStoreTests : IDisposable
     }
 
     [Fact]
+    public void CountRewrites_CountsOnlyRewritesInsideTheWindow()
+    {
+        var schema = SchemaJson.Create<Product>();
+        _store.Save(_url, schema, "return \"v1\";");
+        _store.Save(_url, schema, "return \"v2\";");
+        _time.Advance(TimeSpan.FromHours(3));
+        _store.Save(_url, schema, "return \"v3\";");
+
+        Assert.Equal(2, _store.CountRewrites(_url, schema, _time.GetUtcNow() - TimeSpan.FromDays(1)));
+        Assert.Equal(1, _store.CountRewrites(_url, schema, _time.GetUtcNow() - TimeSpan.FromHours(1)));
+        Assert.Equal(0, _store.CountRewrites(new Uri("https://shop.example/other"), schema, _time.GetUtcNow() - TimeSpan.FromDays(1)));
+    }
+
+    [Fact]
     public void Save_AgainCommitsARewriteWithTheReasonAndKeepsTheHistory()
     {
         var schema = SchemaJson.Create<Product>();
