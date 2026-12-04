@@ -71,7 +71,7 @@ jobs:
             --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json \
             --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json \
             | tee canary.log || {
-              echo "::error title=Canary run failed::The committed script failed to run (page unreachable, or the script broke and could not be rewritten without a model)."
+              echo "::error title=Canary run failed::The sample exited non-zero. Possible causes: the page was unreachable, the script broke and could not be rewritten without a model, Scrapling or Chromium failed to install, the schema or expected JSON is missing or changed (the script store looks scripts up by a hash that includes the schema, so a changed schema finds no script and the agent's model call fails), or the committed script does not match the store. Check the step log and the canary-log artifact (canary.log)."
               exit 1
             }
 
@@ -94,3 +94,11 @@ jobs:
             grep -E '^  \$\.' canary.log || true
             exit 1
           fi
+
+      - name: Upload the canary log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: canary-log
+          path: canary.log
+          if-no-files-found: ignore
