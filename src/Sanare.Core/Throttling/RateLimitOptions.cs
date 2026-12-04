@@ -18,7 +18,10 @@ public sealed record RateLimitOptions
     /// <summary>Gets the longest exponential backoff (before jitter), which also caps a server's <c>Retry-After</c>.</summary>
     public TimeSpan MaxBackoff { get; init; } = TimeSpan.FromMinutes(5);
 
-    /// <summary>Gets how often <see cref="Browser.BrowserThrottle.GotoAsync"/> retries a navigation that failed with 429, 403 or 5xx.</summary>
+    /// <summary>
+    /// Gets how often <see cref="Browser.BrowserThrottle.GotoAsync"/> retries a navigation that failed with 429, 403 or 5xx.
+    /// It has no effect on scripted extraction: scripts run out of process, and a throttled page ends as a throttled script failure.
+    /// </summary>
     public int MaxRetries { get; init; } = 4;
 
     /// <summary>
