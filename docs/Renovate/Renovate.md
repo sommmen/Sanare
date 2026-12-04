@@ -1,19 +1,26 @@
 # Renovate
 
-## Secrets
+## Authentication
 
-The self-hosted Renovate run needs one GitHub Actions secret.
+The self-hosted Renovate run authenticates as the `sommmen-renovate` GitHub
+App. The workflow mints a short-lived installation token with
+`actions/create-github-app-token` and passes it to Renovate. It needs:
 
-- `RENOVATE_TOKEN` — a PAT used by the workflow. A PAT (not `GITHUB_TOKEN`)
-  lets Renovate-triggered changes, such as automerge, start further required
-  workflow runs. The workflow keeps a minimal `permissions:` block
-  (`contents: read`, `packages: read`) because the PAT does the
-  repository writes.
+- `RENOVATE_APP_CLIENT_ID` — a GitHub Actions **variable** holding the App's
+  client ID.
+- `RENOVATE_APP_PRIVATE_KEY` — a GitHub Actions **secret** holding the App's
+  private key.
+
+An App token (not `GITHUB_TOKEN`) lets Renovate-triggered changes, such as
+automerge, start further required workflow runs. The workflow keeps a minimal
+`permissions:` block (`contents: read`, `packages: read`) because the App
+token does the repository writes. `renovate-config.json` sets
+`"ignorePrAuthor": true` so the App adopts open PRs created by another user.
 
 There is no private package feed, so no Renovate host rules are configured;
 public packages on nuget.org require none.
 
-Vulnerability alerts are read with the PAT, so it needs `Dependabot alerts`
+Vulnerability alerts are read with the App token, so the App needs `Dependabot alerts`
 read access; without it vulnerability PRs fail silently. `renovate.json` also
 sets `"osvVulnerabilityAlerts": true`, which takes advisories from the OSV
 database (osv.dev) as well. It needs no GitHub permission, and Renovate marks
@@ -73,11 +80,11 @@ rebases its own branches when the manifest trigger above or the daily cron
 runs. If non-Renovate PRs start falling behind, add an up-to-date workflow
 (for example `paritytech/up-to-date-action` on pushes to the default branch),
 pinned to a commit SHA rather than `@main`, since it would run privileged with
-the PAT.
+the App token.
 
 ### If you switch to `GITHUB_TOKEN`
 
-The workflow uses a PAT today. Switching to `GITHUB_TOKEN` needs a broader
+The workflow uses a GitHub App token today. Switching to `GITHUB_TOKEN` needs a broader
 `permissions:` block (`contents`, `issues`, `pull-requests` and `statuses`
 write) and the repository setting *Allow GitHub Actions to create and approve
 pull requests*; without them Renovate fails with `platform-unknown-error` or
