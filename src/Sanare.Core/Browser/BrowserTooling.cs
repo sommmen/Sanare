@@ -357,10 +357,17 @@ public static class BrowserTooling
         await StepAsync(
             "install agent-browser with pnpm",
             command,
-            [.. prefix, "install", "--dir", toolDir, "--prod", "--no-lockfile", "--node-linker=hoisted", "--ignore-workspace", "--allow-build=agent-browser"],
+            [.. prefix, "install", "--dir", toolDir, "--prod", "--no-lockfile", "--node-linker=hoisted", "--ignore-workspace", "--ignore-scripts"],
             cancellationToken).ConfigureAwait(false);
-        return FindAgentBrowserExecutable(toolDir)
+        var executable = FindAgentBrowserExecutable(toolDir)
             ?? throw new InvalidOperationException($"pnpm installed agent-browser but no native executable for this platform was found under {toolDir}.");
+        if (!OperatingSystem.IsWindows())
+        {
+            // --ignore-scripts skips the postinstall that marks the binary executable; pnpm 12 fails on unapproved build scripts and older pnpm rejects --allow-build for install.
+            File.SetUnixFileMode(executable, File.GetUnixFileMode(executable) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+        }
+
+        return executable;
     }
 
     private static async Task<string> CreateVenvAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
