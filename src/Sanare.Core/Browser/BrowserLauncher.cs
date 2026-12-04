@@ -58,7 +58,7 @@ public static class BrowserLauncher
         IReadOnlyList<BrowserBackend>? order = null,
         bool headless = true,
         CancellationToken cancellationToken = default) =>
-        LaunchAsync(order, headless, LaunchAsync, SeatRetryTimeout, SeatRetryInterval, cancellationToken);
+        LaunchAsync(order, headless, LaunchInOrderAsync, SeatRetryTimeout, SeatRetryInterval, cancellationToken);
 
     internal static async Task<IBrowserSession> LaunchAsync(
         IReadOnlyList<BrowserBackend>? order,
@@ -107,10 +107,18 @@ public static class BrowserLauncher
     }
 
     /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
-    public static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
+    /// <remarks>CloakBrowser retries for up to <see cref="CloakBrowserSession.DefaultSeatRetryTimeout"/> while its only session seat is taken.</remarks>
+    public static Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
+        LaunchAsync(backend, headless, seatRetryTimeout: null, cancellationToken);
+
+    // In an ordered launch a taken seat must fall through to the next backend at once; the order is retried as a whole instead.
+    private static Task<IBrowserSession> LaunchInOrderAsync(BrowserBackend backend, bool headless, CancellationToken cancellationToken) =>
+        LaunchAsync(backend, headless, TimeSpan.Zero, cancellationToken);
+
+    private static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless, TimeSpan? seatRetryTimeout, CancellationToken cancellationToken) =>
         backend switch
         {
-            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
+            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken, seatRetryTimeout: seatRetryTimeout).ConfigureAwait(false),
             BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
@@ -148,9 +156,7 @@ public static class BrowserLauncher
                 $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external.");
     }
 
-    private static bool IsSeatTaken(Exception failure) =>
-        failure.InnerException is CloakBrowser.CloakBrowserLicenseError license
-        && license.Message.Contains("session limit", StringComparison.OrdinalIgnoreCase);
+    private static bool IsSeatTaken(Exception failure) => CloakBrowserSession.IsSeatTaken(failure.InnerException);
 
     private static string? SkipReason(BrowserBackend backend) => backend switch
     {

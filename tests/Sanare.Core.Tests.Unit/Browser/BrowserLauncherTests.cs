@@ -130,6 +130,62 @@ public class BrowserLauncherTests
         Assert.Equal(1, attempts);
     }
 
+    [Fact]
+    public async Task CloakBrowserSession_RetriesALaunchWhileTheSeatIsTaken()
+    {
+        var attempts = 0;
+
+        var result = await CloakBrowserSession.RetryWhileSeatTakenAsync(
+            () => ++attempts < 3
+                ? Task.FromException<string>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."))
+                : Task.FromResult("launched"),
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(1),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal("launched", result);
+        Assert.Equal(3, attempts);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(50)]
+    public async Task CloakBrowserSession_ThrowsTheSeatErrorOnceTheTimeoutIsUsedUp(int timeoutMilliseconds)
+    {
+        var attempts = 0;
+
+        var failure = await Assert.ThrowsAsync<CloakBrowser.CloakBrowserLicenseError>(() => CloakBrowserSession.RetryWhileSeatTakenAsync(
+            () =>
+            {
+                attempts++;
+                return Task.FromException<string>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."));
+            },
+            TimeSpan.FromMilliseconds(timeoutMilliseconds),
+            TimeSpan.FromMilliseconds(10),
+            TestContext.Current.CancellationToken));
+
+        Assert.Contains("Session limit", failure.Message, StringComparison.Ordinal);
+        Assert.Equal(timeoutMilliseconds == 0, attempts == 1);
+    }
+
+    [Fact]
+    public async Task CloakBrowserSession_DoesNotRetryOtherLicenseErrors()
+    {
+        var attempts = 0;
+
+        await Assert.ThrowsAsync<CloakBrowser.CloakBrowserLicenseError>(() => CloakBrowserSession.RetryWhileSeatTakenAsync(
+            () =>
+            {
+                attempts++;
+                return Task.FromException<string>(new CloakBrowser.CloakBrowserLicenseError("The license key was refused."));
+            },
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(1),
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, attempts);
+    }
+
     private static async Task<T> WithCloakBrowserLicenseAsync<T>(Func<Task<T>> action)
     {
         var license = Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable);
