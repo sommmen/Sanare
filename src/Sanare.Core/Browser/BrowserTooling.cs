@@ -225,6 +225,8 @@ public static class BrowserTooling
             var current = await ReadCurrentAsync(currentFile, budget.Token).ConfigureAwait(false);
             if (current is { InstalledStamp: var installed, Executable: var executable } && installed == stamp && File.Exists(executable))
             {
+                // A running browser may have kept an old version's folder alive past the update that replaced it.
+                RemoveOtherVersions(toolRoot, Path.Combine(toolRoot, stamp[..16]));
                 return new EnsureResult(executable, false, DateTimeOffset.UtcNow);
             }
 
