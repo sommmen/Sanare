@@ -96,14 +96,16 @@ public static class BrowserLauncher
                 }
             }
 
-            if (!failures.Any(IsSeatTaken) || deadline.Elapsed + seatRetryInterval > seatRetryTimeout)
+            var remaining = seatRetryTimeout - deadline.Elapsed;
+            if (!failures.Any(IsSeatTaken) || remaining <= TimeSpan.Zero)
             {
                 throw new AggregateException($"No browser backend could be launched (tried {string.Join(", ", order)}).", failures);
             }
 
-            await Task.Delay(seatRetryInterval, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(remaining < seatRetryInterval ? remaining : seatRetryInterval, cancellationToken).ConfigureAwait(false);
         }
     }
+
     /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
     public static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
         backend switch
