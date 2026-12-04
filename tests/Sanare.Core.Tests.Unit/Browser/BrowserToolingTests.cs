@@ -8,19 +8,19 @@ namespace Sanare.Core.Tests.Unit.Browser;
 public partial class BrowserToolingTests
 {
     [Theory]
-    [InlineData("scrapling", "scrapling[fetchers]")]
-    [InlineData("camoufox", "camoufox[geoip]")]
-    public void PythonManifests_PinEveryPackageToAnExactVersion(string tool, string package)
+    [InlineData("scrapling", "scrapling", "patchright")]
+    [InlineData("camoufox", "camoufox", "playwright")]
+    public void PythonLockFiles_PinEveryPackageIncludingTransitiveOnesToAnExactVersion(string tool, params string[] packages)
     {
         var lines = BrowserTooling.ReadManifest(tool, "requirements.txt")
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(line => !line.StartsWith('#'))
             .ToList();
 
-        Assert.Contains(lines, line => line.StartsWith(package + "==", StringComparison.Ordinal));
+        Assert.All(packages, package => Assert.Contains(lines, line => line.StartsWith(package + "==", StringComparison.Ordinal)));
         Assert.All(lines, line => Assert.Matches(ExactPin(), line));
+        Assert.True(lines.Count > packages.Length, "The lock file lists only the top-level packages.");
     }
-
     [Fact]
     public async Task EnsureAll_StartsEveryToolAndReportsEachFailureAfterTheOthersFinished()
     {
@@ -208,6 +208,6 @@ public partial class BrowserToolingTests
         }
     }
 
-    [GeneratedRegex(@"^[a-z0-9_.-]+(\[[a-z0-9_,-]+\])?==\d+(\.\d+)*$")]
+    [GeneratedRegex(@"^[a-z0-9_.-]+==\d+(\.\d+)*( ; .+)?$")]
     private static partial Regex ExactPin();
 }

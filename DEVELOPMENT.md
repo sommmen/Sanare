@@ -11,7 +11,8 @@ repository's GitHub issues, not in this file.
   Node.js with `pnpm` on `PATH` (for [agent-browser](https://agent-browser.dev)),
   and Python 3.10+ on `PATH` (for Scrapling and Camoufox). Sanare installs and
   updates the browser tooling itself (see [Browser tooling](#browser-tooling));
-  nothing needs installing by hand. Optional extras:
+  nothing needs installing by hand. Known to work: Python 3.12 (the lock files
+  resolve for 3.10 and up) and pnpm 12, which CI also uses. Optional extras:
   - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
     <https://cloakbrowser.dev/free>, one browser at a time).
   - Any browser already serving CDP or WebDriver BiDi, such as
@@ -314,8 +315,8 @@ up to date by Renovate:
 
 | Tool | Manifest | Installed by Sanare as |
 | --- | --- | --- |
-| Scrapling + Patchright Chromium | `scrapling/requirements.txt` (pip) | A Python venv plus `patchright install chromium` |
-| Camoufox | `camoufox/requirements.txt` (pip) | A Python venv plus `camoufox fetch` |
+| Scrapling + Patchright Chromium | `scrapling/requirements.txt` (pip lock file) | A Python venv plus `patchright install chromium` |
+| Camoufox | `camoufox/requirements.txt` (pip lock file) | A Python venv plus `camoufox fetch` |
 | agent-browser | `agent-browser/package.json` (npm registry) | `pnpm install` of its native binary |
 | CloakBrowser | `Directory.Packages.props` (NuGet) | The NuGet package, which downloads the latest browser build on launch |
 
@@ -332,11 +333,33 @@ updated tool therefore takes a few minutes while it downloads. Call
 `BrowserTooling.EnsureAllAsync()` ahead of time (for example at application start) to
 install or update every tool in parallel instead of on the first launch that needs it.
 
-The browser build of a pin moves only with its package: `camoufox fetch` installs
+The browser build of a pin moves only with its package (a Camoufox release is stamped with the one browser build it was released with, in its rowser-pin.json): `camoufox fetch` installs
 the one build the pinned Camoufox release pairs with (even when a newer build exists in
 its channel), and Patchright pins its Chromium revision. A Renovate bump of the package
 is therefore the only way a new Camoufox or Patchright browser build ships. CloakBrowser
 is the exception: it downloads its latest build on launch.
+
+The two Python manifests are lock files: `requirements.in` names the top-level packages
+and `requirements.txt` is its `uv pip compile` output, so the transitive dependencies are
+pinned too and an install is reproducible. Change a top-level pin in `requirements.in`, then
+regenerate the lock from the repository root (Python 3.10 is the oldest supported, and
+`--universal` keeps one file valid on every platform):
+
+```powershell
+uv pip compile src/Sanare.Core/Browser/Tooling/scrapling/requirements.in --universal --python-version 3.10 --output-file src/Sanare.Core/Browser/Tooling/scrapling/requirements.txt
+uv pip compile src/Sanare.Core/Browser/Tooling/camoufox/requirements.in --universal --python-version 3.10 --output-file src/Sanare.Core/Browser/Tooling/camoufox/requirements.txt
+```
+
+Renovate's `pip-compile` manager bumps the top-level pins in `requirements.in` together with the
+lock file, and a weekly lock file maintenance run refreshes the transitive versions. Both
+automerge only after the required CI check passes. That check installs Scrapling and Camoufox
+through `BrowserTooling` and launches each browser (the agent runs skip without a gateway),
+and runs agent-browser against it, so a bad release of any of the three turns CI red instead of merging.
+
+Install commands inherit the process environment, so pip and pnpm honour their usual mirror settings
+(`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `npm_config_registry`) for a proxied or air-gapped network. The browser downloads
+(`patchright install chromium` and `camoufox fetch`) have no Sanare-level mirror setting.
+
 ## Contributing
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for
