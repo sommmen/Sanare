@@ -95,6 +95,31 @@ public partial class BrowserToolingTests
     }
 
     [Fact]
+    public async Task EnsureUnderLock_SweepsLeftoverVersionFoldersWhenThePinIsAlreadyInstalled()
+    {
+        await WithToolsDirectoryAsync(async () =>
+        {
+            Task<string> Install(string dir, string manifestFile, CancellationToken ct)
+            {
+                var executable = Path.Combine(dir, "tool.exe");
+                File.WriteAllText(executable, string.Empty);
+                return Task.FromResult(executable);
+            }
+
+            var executable = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==1.0\n", Install);
+            var leftover = Path.Combine(BrowserTooling.ToolsDirectory, "fake", "0123456789abcdef");
+            Directory.CreateDirectory(leftover);
+            File.WriteAllText(Path.Combine(leftover, "old.dll"), string.Empty);
+
+            var again = await BrowserTooling.EnsureUnderLockAsync("fake", "pins.txt", "fake==1.0\n", Install);
+
+            Assert.Equal(executable, again);
+            Assert.True(File.Exists(again));
+            Assert.False(Directory.Exists(leftover));
+        });
+    }
+
+    [Fact]
     public async Task EnsureUnderLock_KeepsTheWorkingVersionWhenAnUpdateFails()
     {
         await WithToolsDirectoryAsync(async () =>

@@ -58,6 +58,9 @@ jobs:
       - name: Install Playwright Chromium
         run: pwsh .a/bin/Sanare.Core.Tests.Integration/release/playwright.ps1 install --with-deps chromium
 
+      - name: Install agent-browser
+        run: npm install --global "agent-browser@$(node -p "require('./src/Sanare.Core/Browser/Tooling/agent-browser/package.json').dependencies['agent-browser']")"
+
       - name: Run integration tests
         env:
           # Only the camoufox fetch step gets it (as GITHUB_TOKEN), to avoid GitHub release rate limits; see BrowserTooling.
