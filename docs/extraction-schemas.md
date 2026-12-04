@@ -76,6 +76,8 @@ await foreach (var page in extractor.ExtractPagesAsync(
 }
 ```
 
+The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a stored script is not required to fill it; every other field still is.
+
 Pass a `template` so every page reuses the first page's script instead of each page costing a model call. The
 crawl ends at the last page, after `maxPages` (default 10), or when a link is not http(s), leaves the first page's
 host or points back at a page already extracted. A page that cannot be extracted throws, as `ExtractAsync` does.

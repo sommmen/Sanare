@@ -64,10 +64,18 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="cancellationToken">Cancels extraction; required so a call passing only a token keeps binding to the overload without a template.</param>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
     /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
-    public async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
+    public Task<ScriptedExtraction<JsonElement>> ExtractAsync(
         Uri url,
         JsonElement schema,
         string? template,
+        CancellationToken cancellationToken) =>
+        ExtractAsync(url, schema, template, optionalPath: null, cancellationToken);
+
+    private async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
+        Uri url,
+        JsonElement schema,
+        string? template,
+        string? optionalPath,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
@@ -75,13 +83,13 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var stored = store.Find(url, schema, template);
         if (stored is null)
         {
-            return await AuthorAsync(url, schema, template, ExtractionSource.Authored, breakage: null, cancellationToken).ConfigureAwait(false);
+            return await AuthorAsync(url, schema, template, optionalPath, ExtractionSource.Authored, breakage: null, cancellationToken).ConfigureAwait(false);
         }
 
         ScriptBrokenException breakage;
         try
         {
-            return await RunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
+            return await RunStoredAsync(stored, url, schema, template, optionalPath, cancellationToken).ConfigureAwait(false);
         }
         catch (ScriptBrokenException exception) when (RepairBrokenScripts)
         {
@@ -94,7 +102,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         {
             try
             {
-                return await RunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
+                return await RunStoredAsync(stored, url, schema, template, optionalPath, cancellationToken).ConfigureAwait(false);
             }
             catch (ScriptBrokenException retryBreakage)
             {
@@ -107,7 +115,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             throw breakage;
         }
 
-        return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
+        return await AuthorAsync(url, schema, template, optionalPath, ExtractionSource.Repaired, breakage, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>Extracts the same schema from each of <paramref name="urls"/> in turn, so one failing page does not stop the run.</summary>
@@ -132,6 +140,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="nextPage">Reads the next page's link, absolute or relative to the current page, from a page's data; returns <see langword="null"/> on the last page.</param>
     /// <param name="template">The page template whose script every page shares; without one each page gets its own script.</param>
     /// <param name="maxPages">The most pages to extract.</param>
+    /// <param name="nextPageField">The top-level schema field that holds the next page's link. It is empty on the last page, so it is not required of a stored script's output; every other field still is.</param>
     /// <param name="cancellationToken">Cancels the crawl.</param>
     /// <remarks>
     /// The crawl also stops when a link is not http(s), leaves the first page's host or points at a page it already extracted.
@@ -143,20 +152,26 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         Func<JsonElement, Uri?> nextPage,
         string? template = null,
         int maxPages = 10,
+        string nextPageField = "nextPage",
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentNullException.ThrowIfNull(nextPage);
-        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, token), nextPage, maxPages, cancellationToken);
+        ArgumentException.ThrowIfNullOrWhiteSpace(nextPageField);
+        var optionalPath = $"$.{nextPageField}";
+        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, optionalPath, token), nextPage, maxPages, cancellationToken);
     }
+
     private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
         StoredScript stored,
         Uri url,
         JsonElement schema,
         string? template,
+        string? optionalPath,
         CancellationToken cancellationToken)
     {
-        var data = await runner.RunAsync(stored.Script, url, schema, stored.ExpectedFields, cancellationToken: cancellationToken)
+        var expected = optionalPath is null ? stored.ExpectedFields : [.. stored.ExpectedFields.Where(path => path != optionalPath)];
+        var data = await runner.RunAsync(stored.Script, url, schema, expected, cancellationToken: cancellationToken)
             .ConfigureAwait(false);
         RecordVerification(url, schema, template);
         return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
@@ -188,6 +203,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         Uri url,
         JsonElement schema,
         string? template,
+        string? optionalPath,
         ExtractionSource source,
         ScriptBrokenException? breakage,
         CancellationToken cancellationToken)
@@ -198,7 +214,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             url,
             schema,
             authored.Script,
-            [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
+            [.. JsonSchemaChecker.FilledPaths(authored.SampleData).Where(path => path != optionalPath)],
             failure is null ? null : $"The previous script broke on {url}: {failure}",
             template);
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage);
