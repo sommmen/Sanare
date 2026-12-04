@@ -131,6 +131,7 @@ public class ExtractionSchedulerTests
         var scheduler = Scheduler(async (_, token) =>
         {
             calls++;
+            // ReSharper disable once AccessToDisposedClosure - the run is awaited before the source is disposed
             await cancellation.CancelAsync();
             token.ThrowIfCancellationRequested();
             return [];

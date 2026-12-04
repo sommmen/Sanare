@@ -54,8 +54,10 @@ public class PlaywrightScriptRunnerTests
         Assert.Contains("$.price", exception.Message, StringComparison.Ordinal);
     }
 
+    // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record ListedProduct(string Name, decimal? Price);
 
+    // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record CategoryPage(List<ListedProduct> Products);
 
     [Fact]
