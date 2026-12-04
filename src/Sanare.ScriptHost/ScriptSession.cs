@@ -112,8 +112,10 @@ internal static class ScriptSession
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.Number when value.TryGetInt32(out var number) => number,
+        JsonValueKind.Number when value.TryGetInt64(out var number) => number,
+        JsonValueKind.Number => value.GetDouble(),
         JsonValueKind.String => value.GetString()!,
-        _ => value.GetRawText(),
+        _ => throw new InvalidOperationException($"A Firefox pref value of kind {value.ValueKind} is not supported; use a boolean, number or string."),
     };
 
     private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
