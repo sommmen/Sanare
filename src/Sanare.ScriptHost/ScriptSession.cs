@@ -8,6 +8,8 @@ internal static class ScriptSession
 {
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(2);
 
+    private static readonly HttpClient Http = new();
+
     private static readonly TimeSpan ExtensionStartLimit = TimeSpan.FromSeconds(30);
 
     public static async Task<ScriptResponse> RunAsync(ScriptRequest request)
@@ -69,7 +71,6 @@ internal static class ScriptSession
     // Firefox starts the extension only once the first page exists, and a navigation before that would skip the rate limiter.
     private static async Task WaitForThrottleExtensionAsync(IPage page, string gateUrl, CancellationToken deadline)
     {
-        using var http = new HttpClient();
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(deadline);
         limit.CancelAfter(ExtensionStartLimit);
         var nonce = Guid.NewGuid().ToString("N");
@@ -79,7 +80,7 @@ internal static class ScriptSession
             while (true)
             {
                 await page.GotoAsync($"{gate}/handshake?handshake={nonce}").WaitAsync(limit.Token).ConfigureAwait(false);
-                if (await http.GetStringAsync($"{gate}/acked?nonce={nonce}", limit.Token).ConfigureAwait(false) == "1")
+                if (await Http.GetStringAsync($"{gate}/acked?nonce={nonce}", limit.Token).ConfigureAwait(false) == "1")
                 {
                     return;
                 }
@@ -111,7 +112,8 @@ internal static class ScriptSession
         JsonValueKind.True => true,
         JsonValueKind.False => false,
         JsonValueKind.Number when value.TryGetInt32(out var number) => number,
-        _ => value.GetString() ?? value.GetRawText(),
+        JsonValueKind.String => value.GetString()!,
+        _ => value.GetRawText(),
     };
 
     private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
