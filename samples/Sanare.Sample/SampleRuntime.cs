@@ -1,0 +1,95 @@
+using System.Text.Json;
+using Sanare.Core.Agents;
+using Sanare.Core.Browser;
+using Sanare.Core.Scripting;
+
+namespace Sanare.Sample;
+
+/// <summary>Everything a scripted extraction needs, built from the shared command line options.</summary>
+internal sealed class SampleRuntime : IAsyncDisposable
+{
+    private readonly IBrowserSession _browser;
+    private readonly CopilotAgentFactory _agents;
+    private readonly PlaywrightScriptRunner _runner;
+
+    private SampleRuntime(IBrowserSession browser, CommandLine command)
+    {
+        _browser = browser;
+        Options = OmniRouteOptions.FromEnvironment();
+        _agents = new CopilotAgentFactory(Options);
+        _runner = new PlaywrightScriptRunner(browser);
+        Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
+        Extractor = new ScriptedExtractor(new ExtractionScriptAuthor(_agents, browser, _runner), _runner, Store)
+        {
+            RepairBrokenScripts = !command.Flag("--no-repair"),
+        };
+
+        if (command.Int("--max-rewrites") is { } maxRewrites)
+        {
+            Extractor.MaxRewrites = maxRewrites;
+        }
+
+        if (RewriteWindow(command) is { } window)
+        {
+            Extractor.RewriteWindow = window;
+        }
+    }
+
+    public OmniRouteOptions Options { get; }
+
+    public ScriptStore Store { get; }
+
+    public ScriptedExtractor Extractor { get; }
+
+    public static async Task<SampleRuntime> CreateAsync(CommandLine command, CancellationToken cancellationToken)
+    {
+        Validate(command);
+        var browser = await BrowserChoice.LaunchAsync(command, cancellationToken).ConfigureAwait(false);
+        Console.WriteLine($"Browser: {browser.GetType().Name} ({browser.Protocol}) at {browser.Endpoint}");
+        return new SampleRuntime(browser, command);
+    }
+
+    private static void Validate(CommandLine command)
+    {
+        _ = command.Int("--max-rewrites");
+        _ = RewriteWindow(command);
+        _ = BrowserChoice.Order(command);
+        _ = BrowserChoice.RateLimits(command);
+    }
+
+    private static TimeSpan? RewriteWindow(CommandLine command) =>
+        command.Value("--rewrite-window") is { } window
+            ? TimeSpan.TryParse(window, System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed > TimeSpan.Zero
+                ? parsed
+                : throw new UsageException($"--rewrite-window must be a time span such as 12:00:00 or 2.00:00:00, not '{window}'.")
+            : null;
+
+    public static string Describe<T>(ScriptedExtraction<T> extraction, OmniRouteOptions options, TimeSpan? elapsed = null)
+    {
+        var commit = extraction.Script.Commit[..8];
+        var time = elapsed is { } span ? $"{span.TotalSeconds:0.0}s" : null;
+        var tokens = extraction.Usage?.TotalTokenCount is { } total ? $"{total} tokens" : null;
+        var details = string.Join(", ", new[] { time, tokens }.Where(part => part is not null));
+        details = details.Length > 0 ? $" ({details})" : string.Empty;
+        return extraction.Source switch
+        {
+            ExtractionSource.StoredScript => $"stored script {commit}, no model call{details}",
+            ExtractionSource.Authored => $"authored by '{options.Model}' as {Path.GetFileName(extraction.Script.Path)}, committed {commit}{details}",
+            _ => $"repaired after {extraction.Breakage?.Failure}, committed {commit}{details}",
+        };
+    }
+
+    public static void PrintJson(JsonElement data) =>
+        Console.WriteLine(JsonSerializer.Serialize(data, new JsonSerializerOptions
+        {
+            WriteIndented = true,
+            Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        }));
+
+    public async ValueTask DisposeAsync()
+    {
+        await _runner.DisposeAsync().ConfigureAwait(false);
+        await _agents.DisposeAsync().ConfigureAwait(false);
+        await _browser.DisposeAsync().ConfigureAwait(false);
+    }
+}

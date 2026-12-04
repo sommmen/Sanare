@@ -1,60 +1,102 @@
-using System.Diagnostics;
-using System.Text.Json;
-using Sanare.Core.Agents;
-using Sanare.Core.Browser;
-using Sanare.Core.Extraction;
-using Sanare.Core.Scripting;
 using Sanare.Sample;
+using Sanare.Sample.Commands;
 
-// Usage: Sanare.Sample [url] [--schema <file.schema.json>] [--expect <expected.json>]
-// One call to Sanare per run. On the first run the git script store in .sanare/scripts is empty, so an agent writes a
-// Playwright script and it is committed. Every later run reads the committed script and calls no model at all.
-var url = new Uri(args.Length > 0 && !args[0].StartsWith("--", StringComparison.Ordinal) ? args[0] : "https://example.com");
-var schemaFile = Option("--schema");
-var schema = schemaFile is null ? SchemaJson.Create<WebPageInfo>() : SchemaJson.Parse(File.ReadAllText(schemaFile));
+SampleCommand[] commands =
+[
+    SingleCommand.Command,
+    PagesCommand.Command,
+    BatchCommand.Command,
+    TemplateCommand.Command,
+    BrowserCommand.Command,
+    AgentCommand.Command,
+    StoreCommand.Command,
+];
 
-var options = OmniRouteOptions.FromEnvironment();
-var store = new ScriptStore(ScriptStore.DefaultDirectory);
-var before = store.Find(url, schema);
-Console.WriteLine($"Extracting {schemaFile ?? nameof(WebPageInfo)} from {url}");
-Console.WriteLine(before is null
-    ? $"Script store {store.Directory}: no script for this page and schema yet"
-    : $"Script store {store.Directory}: script at commit {before.Commit[..8]}");
-
-await using var browser = await BrowserLauncher.LaunchAsync(BrowserLauncher.OrderFromEnvironment());
-await using var agents = new CopilotAgentFactory(options);
-await using var runner = new PlaywrightScriptRunner(browser);
-var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(agents, browser, runner), runner, store);
-
-var stopwatch = Stopwatch.StartNew();
-var result = await extractor.ExtractAsync(url, schema);
-Console.WriteLine(result.Source switch
+if (args.Length == 0 || args[0] is "--help" or "-h" or "help")
 {
-    ExtractionSource.StoredScript => $"Ran the committed script {result.Script.Commit[..8]}, no model call ({stopwatch.Elapsed.TotalSeconds:0.0}s)",
-    ExtractionSource.Authored => $"Agent ('{options.Model}') wrote {Path.GetFileName(result.Script.Path)}, committed as {result.Script.Commit[..8]} ({stopwatch.Elapsed.TotalSeconds:0.0}s)",
-    _ => $"Committed script broke ({result.Breakage?.Failure}); agent rewrote it, committed as {result.Script.Commit[..8]} ({stopwatch.Elapsed.TotalSeconds:0.0}s)",
-});
-Console.WriteLine(JsonSerializer.Serialize(result.Data, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
+    PrintHelp();
+    return 0;
+}
 
-if (Option("--expect") is { } expectedFile)
+var command = commands.FirstOrDefault(candidate => candidate.Name.Equals(args[0], StringComparison.OrdinalIgnoreCase));
+var commandArgs = command is null ? args : args[1..];
+command ??= SingleCommand.Command;
+
+using var cancellation = new CancellationTokenSource();
+Console.CancelKeyPress += (_, eventArgs) =>
 {
-    var comparison = ExpectedComparison.Compare(SchemaJson.Parse(File.ReadAllText(expectedFile)), result.Data);
-    var matched = comparison.Count(field => field.Matches);
-    Console.WriteLine($"\nCompared with {Path.GetFileName(expectedFile)}: {matched} of {comparison.Count} fields match");
-    foreach (var field in comparison.Where(field => !field.Matches))
+    eventArgs.Cancel = true;
+    cancellation.Cancel();
+};
+
+try
+{
+    var parsed = command.Parse(commandArgs);
+    if (parsed.Help)
     {
-        Console.WriteLine($"  {field.Path}: expected {field.Expected}, got {field.Actual}");
+        Console.WriteLine(command.Usage);
+        PrintCommonOptions(command);
+        return 0;
     }
+
+    return await command.RunAsync(parsed, cancellation.Token);
+}
+catch (UsageException exception)
+{
+    Console.Error.WriteLine($"{exception.Message}\n\n{command.Usage}\n\nRun with --help for the common options.");
+    return 2;
+}
+catch (AggregateException exception) when (exception.InnerExceptions.Count > 0)
+{
+    Console.Error.WriteLine($"{exception.Message}");
+    foreach (var failure in exception.InnerExceptions)
+    {
+        Console.Error.WriteLine($"  {failure.Message}");
+    }
+
+    return 1;
+}
+catch (ArgumentException exception) when (exception.ParamName == "template")
+{
+    Console.Error.WriteLine(exception.Message);
+    return 2;
+}
+catch (OperationCanceledException)
+{
+    Console.Error.WriteLine("Cancelled.");
+    return 130;
 }
 
-Console.WriteLine("\nScript history:");
-foreach (var revision in store.History(url, schema))
+void PrintHelp()
 {
-    Console.WriteLine($"  {revision.Commit[..8]} {revision.When:u} {revision.Message.Split('\n')[0]}");
+    Console.WriteLine("Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [arguments]\n");
+    foreach (var sample in commands)
+    {
+        Console.WriteLine($"  {sample.Name,-9} {sample.Summary}");
+    }
+
+    Console.WriteLine("\nRun a command with --help for its options. Without a command name the arguments go to 'single'.");
+    Console.WriteLine("Environment: SANARE_BROWSER, CLOAKBROWSER_LICENSE_KEY, SANARE_BROWSER_ENDPOINT, SANARE_MODEL_BASE_URL, SANARE_MODEL, OMNIROUTE_API_KEY (see DEVELOPMENT.md).");
 }
 
-string? Option(string name)
+void PrintCommonOptions(SampleCommand sample)
 {
-    var index = Array.IndexOf(args, name);
-    return index >= 0 && index + 1 < args.Length ? args[index + 1] : null;
+    if (!sample.ValueOptions.Contains("--max-rewrites"))
+    {
+        return;
+    }
+
+    Console.WriteLine("""
+
+        Common options:
+          --browser <list>         backends to try in order from cloakbrowser, scrapling, camoufox, external or auto (default SANARE_BROWSER)
+          --headed                 show the browser window
+          --store <dir>            script store folder, default .sanare/scripts
+          --remote <url|path>      git remote the store syncs with before and after every write
+          --no-repair              throw when a stored script breaks instead of letting the agent rewrite it
+          --max-rewrites <n>       rewrites one script may have within --rewrite-window before a break is thrown, default 3
+          --rewrite-window <span>  period the rewrite budget counts over, such as 12:00:00 or 2.00:00:00, default 1 day
+          --min-delay <s>          minimum seconds between two requests to one host, default 2
+          --jitter <s>             upper bound of the random delay added to every pause, default 1
+        """);
 }
