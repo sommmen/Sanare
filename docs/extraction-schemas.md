@@ -58,6 +58,33 @@ example `$.products[2].url is required.`, so a failing selector is easy to locat
 An empty list is always valid, because `minItems` is not enforced; a script that finds nothing is caught by the
 empty-result check instead.
 
-Following "next" links across pages, crawling detail pages and scheduled runs are not supported yet; callers loop
-over `ExtractAsync` themselves (see [#90](https://github.com/sommmen/Sanare/issues/90)).
+## Pagination and batches
 
+`ScriptedExtractor.ExtractPagesAsync` follows a listing's "next page" link. Put the link in the schema, and tell it
+how to read the link from a page's data:
+
+```csharp
+var schema = SchemaJson.Parse(json); // has "products" and "nextPage" (a string or null)
+await foreach (var page in extractor.ExtractPagesAsync(
+    new Uri("https://shop.example/products?page=1"),
+    schema,
+    data => data.GetProperty("nextPage").GetString() is { } next ? new Uri(next, UriKind.RelativeOrAbsolute) : null,
+    template: "shop.example/products/**",
+    maxPages: 20))
+{
+    Console.WriteLine(page.Data.GetProperty("products").GetArrayLength());
+}
+```
+
+The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a stored script is not required to fill it; every other field still is.
+
+Pass a `template` so every page reuses the first page's script instead of each page costing a model call. The
+crawl ends at the last page, after `maxPages` (default 10), or when a link is not http(s), leaves the first page's
+host or points back at a page already extracted. A page that cannot be extracted throws, as `ExtractAsync` does.
+
+`ExtractBatchAsync` extracts one schema from a list of URLs, for example the detail pages gathered from a listing,
+and returns one `BatchExtractionResult` per page. A page whose script broke or could not be written is reported in its
+result and the rest still run.
+
+Running either on a schedule is left to the caller, such as a hosted service or a cron job calling these methods
+(see [#90](https://github.com/sommmen/Sanare/issues/90)).

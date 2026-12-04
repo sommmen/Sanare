@@ -128,6 +128,9 @@ The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
 script returns `null` for anything the page does not show.
 
+A listing's pages are followed with `ScriptedExtractor.ExtractPagesAsync` and a list of URLs is extracted with `ExtractBatchAsync`; see
+[docs/extraction-schemas.md](docs/extraction-schemas.md#pagination-and-batches).
+
 Scripts never run in the host application. Each run starts a throwaway
 `Sanare.ScriptHost` process with an empty working directory and an environment
 stripped of everything but what .NET needs (no API keys or tokens), hands it the
@@ -143,6 +146,7 @@ runs as the current user, so this limits what a script can reach and for how
 long but is not an operating-system sandbox; run Sanare in a container or as a
 low-privilege account where scripts must be fully contained, and only run
 scripts this application wrote or a person reviewed.
+
 The sample makes one Sanare call per run for an optional URL and
 `--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
 run the git store is empty, so the agent writes a script and it is committed;
