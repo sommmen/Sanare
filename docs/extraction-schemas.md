@@ -86,5 +86,32 @@ host or points back at a page already extracted. A page that cannot be extracted
 and returns one `BatchExtractionResult` per page. A page whose script broke or could not be written is reported in its
 result and the rest still run.
 
-Running either on a schedule is left to the caller, such as a hosted service or a cron job calling these methods
-(see [#90](https://github.com/sommmen/Sanare/issues/90)).
+## Scheduling
+
+`ExtractionScheduler` re-extracts a set of pages every interval, on top of `ExtractBatchAsync`. Each pass is yielded
+as an `ExtractionRun` with one `BatchExtractionResult` per page:
+
+```csharp
+var scheduler = new ExtractionScheduler(extractor);
+await foreach (var run in scheduler.RunAsync(
+    urls,
+    schema,
+    interval: TimeSpan.FromHours(6),
+    maxRuns: 28,
+    template: "shop.example/products/**",
+    cancellationToken: stoppingToken))
+{
+    foreach (var page in run.Results.Where(result => !result.Succeeded))
+    {
+        logger.LogWarning(page.Failure, "Run {Run}: {Url} failed", run.Number, page.Url);
+    }
+}
+```
+
+The first pass starts at once. `interval` is measured from the start of one pass to the start of the next; a pass that
+outlasts it is followed by the next straight away, and passes it missed are not made up. The schedule is bounded by
+`maxRuns`, and the next pass starts only when your loop asks for it, so a slow consumer slows the schedule down instead
+of piling up passes. Cancelling the token stops it, whether it is waiting or extracting, with an
+`OperationCanceledException`. The scheduler keeps nothing between process runs: for a schedule that survives restarts
+or follows a calendar, call `ExtractBatchAsync` from a hosted service or a cron job instead. Stored scripts make a
+pass cost no model tokens; only a page whose script broke costs a repair.
