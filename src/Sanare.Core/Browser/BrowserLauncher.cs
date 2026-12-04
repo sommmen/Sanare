@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace Sanare.Core.Browser;
 
 /// <summary>A browser that can back an <see cref="IBrowserSession"/>.</summary>
@@ -28,6 +30,11 @@ public static class BrowserLauncher
     /// <summary>The environment variable CloakBrowser reads its license key from.</summary>
     public const string CloakBrowserLicenseVariable = "CLOAKBROWSER_LICENSE_KEY";
 
+    /// <summary>Gets how long <see cref="LaunchAsync(IReadOnlyList{BrowserBackend}?, bool, CancellationToken)"/> keeps retrying while CloakBrowser's only session seat is taken and nothing else launches.</summary>
+    public static TimeSpan SeatRetryTimeout { get; } = TimeSpan.FromSeconds(45);
+
+    private static TimeSpan SeatRetryInterval { get; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Gets the order <c>auto</c> stands for: CloakBrowser, then Scrapling, then Camoufox.</summary>
     public static IReadOnlyList<BrowserBackend> DefaultOrder { get; } =
         [BrowserBackend.CloakBrowser, BrowserBackend.Scrapling, BrowserBackend.Camoufox];
@@ -43,12 +50,23 @@ public static class BrowserLauncher
     /// <remarks>
     /// CloakBrowser is skipped without <c>CLOAKBROWSER_LICENSE_KEY</c> and External without <c>SANARE_BROWSER_ENDPOINT</c>,
     /// so a free CloakBrowser key whose single session is taken, or a missing install, falls through to the next backend.
+    /// When every backend failed and CloakBrowser's failure was a taken session seat, which a browser that has just closed
+    /// still holds for a moment, the whole order is tried again for up to <see cref="SeatRetryTimeout"/>.
     /// </remarks>
     /// <exception cref="AggregateException">No backend could be launched; holds each backend's failure.</exception>
-    public static async Task<IBrowserSession> LaunchAsync(
+    public static Task<IBrowserSession> LaunchAsync(
         IReadOnlyList<BrowserBackend>? order = null,
         bool headless = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        LaunchAsync(order, headless, LaunchAsync, SeatRetryTimeout, SeatRetryInterval, cancellationToken);
+
+    internal static async Task<IBrowserSession> LaunchAsync(
+        IReadOnlyList<BrowserBackend>? order,
+        bool headless,
+        Func<BrowserBackend, bool, CancellationToken, Task<IBrowserSession>> launch,
+        TimeSpan seatRetryTimeout,
+        TimeSpan seatRetryInterval,
+        CancellationToken cancellationToken)
     {
         order ??= DefaultOrder;
         if (order.Count == 0)
@@ -56,26 +74,36 @@ public static class BrowserLauncher
             throw new ArgumentException("At least one backend is required.", nameof(order));
         }
 
-        var failures = new List<Exception>();
-        foreach (var backend in order)
+        var deadline = Stopwatch.StartNew();
+        while (true)
         {
-            if (SkipReason(backend) is { } reason)
+            var failures = new List<Exception>();
+            foreach (var backend in order)
             {
-                failures.Add(new InvalidOperationException($"{backend} skipped: {reason}"));
-                continue;
+                if (SkipReason(backend) is { } reason)
+                {
+                    failures.Add(new InvalidOperationException($"{backend} skipped: {reason}"));
+                    continue;
+                }
+
+                try
+                {
+                    return await launch(backend, headless, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                {
+                    failures.Add(new InvalidOperationException($"{backend} failed: {exception.Message}", exception));
+                }
             }
 
-            try
+            var remaining = seatRetryTimeout - deadline.Elapsed;
+            if (!failures.Any(IsSeatTaken) || remaining <= TimeSpan.Zero)
             {
-                return await LaunchAsync(backend, headless, cancellationToken).ConfigureAwait(false);
+                throw new AggregateException($"No browser backend could be launched (tried {string.Join(", ", order)}).", failures);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-            {
-                failures.Add(new InvalidOperationException($"{backend} failed: {exception.Message}", exception));
-            }
+
+            await Task.Delay(remaining < seatRetryInterval ? remaining : seatRetryInterval, cancellationToken).ConfigureAwait(false);
         }
-
-        throw new AggregateException($"No browser backend could be launched (tried {string.Join(", ", order)}).", failures);
     }
 
     /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
@@ -119,6 +147,10 @@ public static class BrowserLauncher
             : throw new InvalidOperationException(
                 $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external.");
     }
+
+    private static bool IsSeatTaken(Exception failure) =>
+        failure.InnerException is CloakBrowser.CloakBrowserLicenseError license
+        && license.Message.Contains("session limit", StringComparison.OrdinalIgnoreCase);
 
     private static string? SkipReason(BrowserBackend backend) => backend switch
     {
