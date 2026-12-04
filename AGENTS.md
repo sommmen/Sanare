@@ -23,7 +23,7 @@ Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
   `Sanare.Tests.Integration.slnf` filter it per test kind.
 - `Directory.Build.props` / `Directory.Packages.props` — shared build settings
   and central package versions.
-- `docs/` — the original draft and Renovate notes.
+- `docs/` — the original draft, Renovate notes and the supported extraction schema keywords.
 
 Build output goes to the git-ignored `.a/` folder (`UseArtifactsOutput`);
 delete it for a clean build.
