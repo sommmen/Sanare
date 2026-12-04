@@ -200,7 +200,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(offline, browser, runner), runner, store) { RepairBrokenScripts = false };
 
         var pages = new List<ScriptedExtraction<System.Text.Json.JsonElement>>();
-        await foreach (var page in extractor.ExtractPagesAsync(site.Url, schema, data => null, cancellationToken: ct))
+        await foreach (var page in extractor.ExtractPagesAsync(site.Url, schema, _ => null, cancellationToken: ct))
         {
             pages.Add(page);
         }
