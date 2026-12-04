@@ -44,23 +44,22 @@ public class CamoufoxScriptTests
     }
 
     [Fact]
-    public async Task RunAsync_PacesScriptNavigationsThroughTheSessionsRateLimiter()
+    public async Task RunAsync_AnswersALocal429WithoutTouchingTheSiteWhileTheSessionsLimiterBacksOff()
     {
         var ct = TestContext.Current.CancellationToken;
         await CamoufoxBrowserSessionTests.SkipUnlessInstalledAsync(ct);
-        var options = new RateLimitOptions { MinDelay = TimeSpan.FromSeconds(12), Jitter = TimeSpan.Zero };
+        var options = new RateLimitOptions { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero, MaxHold = TimeSpan.FromSeconds(2) };
         await using var site = ScriptedSite.Start();
+        site.Then(429, retryAfter: "25");
         await using var browser = await CamoufoxBrowserSession.LaunchAsync(rateLimiter: new HostRateLimiter(options), cancellationToken: ct);
         await using var runner = new PlaywrightScriptRunner(browser);
 
-        foreach (var name in new[] { "warmup", "first", "second" })
-        {
-            await runner.RunAsync(Script, site.Page(name), Schema, timeout: Timeout, cancellationToken: ct);
-        }
+        var first = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(Script, site.Page("first"), Schema, timeout: Timeout, cancellationToken: ct));
+        var second = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(Script, site.Page("second"), Schema, timeout: Timeout, cancellationToken: ct));
 
-        // The cold first navigation trails its admission, so the first gap is skipped; a Firefox launch is shorter than the delay.
-        Assert.Equal(["/warmup", "/first", "/second"], site.Hits.Select(hit => hit.Path));
-        Assert.All(site.Gaps().Skip(1), gap => Assert.InRange(gap, options.MinDelay - TimeSpan.FromSeconds(2), TimeSpan.MaxValue));
+        Assert.Equal(ScriptFailure.Throttled, first.Failure);
+        Assert.Equal(ScriptFailure.Throttled, second.Failure);
+        Assert.Equal(["/first"], site.Hits.Select(hit => hit.Path));
     }
 
     [Fact]

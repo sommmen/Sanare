@@ -5,7 +5,8 @@ namespace Sanare.Core.Browser;
 /// <summary>
 /// The WebExtension that makes Firefox ask <see cref="NavigationGateServer"/> before every document request, using
 /// blocking <c>webRequest</c> listeners (Firefox has no CDP <c>Fetch</c> equivalent). It fails open: when the server is
-/// unreachable the navigation proceeds.
+/// unreachable the navigation proceeds. It also acknowledges a navigation to the gate's <c>handshake</c> address, so a client that
+/// launches its own Firefox can wait until the extension is actually throttling.
 /// </summary>
 internal static class FirefoxThrottleExtension
 {
@@ -28,7 +29,11 @@ internal static class FirefoxThrottleExtension
         const own = (details) => details.url.startsWith(base);
 
         browser.webRequest.onBeforeRequest.addListener(async (details) => {
-          if (own(details)) return {};
+          if (own(details)) {
+            const nonce = new URL(details.url).searchParams.get("handshake");
+            if (nonce) fetch(`${base}/ack?nonce=${encodeURIComponent(nonce)}`).catch(() => {});
+            return {};
+          }
           try {
             const reply = await fetch(`${base}/admit?url=${encodeURIComponent(details.url)}`);
             const { retryAfter } = await reply.json();

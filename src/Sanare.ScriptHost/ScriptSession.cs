@@ -8,6 +8,8 @@ internal static class ScriptSession
 {
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(2);
 
+    private static readonly TimeSpan ExtensionStartLimit = TimeSpan.FromSeconds(30);
+
     public static async Task<ScriptResponse> RunAsync(ScriptRequest request)
     {
         var errors = ScriptCompiler.Prepare(request.Script, out var prepared);
@@ -47,21 +49,48 @@ internal static class ScriptSession
         }
     }
 
-    private static Task<IBrowser> OpenBrowserAsync(IPlaywright playwright, ScriptRequest request, CancellationToken deadline)
+    private static async Task<IBrowser> OpenBrowserAsync(IPlaywright playwright, ScriptRequest request, CancellationToken deadline)
     {
         if (request.Firefox is not { } firefox)
         {
-            return playwright.Chromium.ConnectOverCDPAsync(request.Endpoint!).WaitAsync(deadline);
+            return await playwright.Chromium.ConnectOverCDPAsync(request.Endpoint!).WaitAsync(deadline).ConfigureAwait(false);
         }
 
-        return playwright.Firefox.LaunchAsync(new BrowserTypeLaunchOptions
+        return await playwright.Firefox.LaunchAsync(new BrowserTypeLaunchOptions
         {
             ExecutablePath = firefox.ExecutablePath,
             Headless = firefox.Headless,
             Env = LaunchEnvironment(firefox.Env),
             FirefoxUserPrefs = firefox.Prefs.ToDictionary(pair => pair.Key, pair => PrefValue(pair.Value)),
             Timeout = 0,
-        }).WaitAsync(deadline);
+        }).WaitAsync(deadline).ConfigureAwait(false);
+    }
+
+    // Firefox starts the extension only once the first page exists, and a navigation before that would skip the rate limiter.
+    private static async Task WaitForThrottleExtensionAsync(IPage page, string gateUrl, CancellationToken deadline)
+    {
+        using var http = new HttpClient();
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(deadline);
+        limit.CancelAfter(ExtensionStartLimit);
+        var nonce = Guid.NewGuid().ToString("N");
+        var gate = gateUrl.TrimEnd('/');
+        try
+        {
+            while (true)
+            {
+                await page.GotoAsync($"{gate}/handshake?handshake={nonce}").WaitAsync(limit.Token).ConfigureAwait(false);
+                if (await http.GetStringAsync($"{gate}/acked?nonce={nonce}", limit.Token).ConfigureAwait(false) == "1")
+                {
+                    return;
+                }
+
+                await Task.Delay(TimeSpan.FromMilliseconds(200), limit.Token).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (!deadline.IsCancellationRequested)
+        {
+            throw new InvalidOperationException($"The browser's rate-limit extension did not start within {ExtensionStartLimit.TotalSeconds:0} seconds.");
+        }
     }
 
     // Playwright replaces the browser's environment rather than extending it, and Firefox needs the host's own variables too.
@@ -91,6 +120,11 @@ internal static class ScriptSession
         try
         {
             var page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
+            if (request.Firefox is { } firefox)
+            {
+                await WaitForThrottleExtensionAsync(page, firefox.GateUrl, deadline).ConfigureAwait(false);
+            }
+
             page.SetDefaultTimeout((float)Math.Min(timeout.TotalMilliseconds, 15_000));
             page.Response += (_, response) =>
             {

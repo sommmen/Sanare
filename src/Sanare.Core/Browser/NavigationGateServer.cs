@@ -10,7 +10,8 @@ namespace Sanare.Core.Browser;
 /// <summary>
 /// A loopback HTTP endpoint the Firefox throttle extension asks before each navigation. It is the Firefox counterpart of
 /// the CDP <c>Fetch</c> handler: <c>admit</c> holds a navigation until its host's turn, <c>response</c> reports a status,
-/// and <c>limited</c> is the 429 page a refused navigation is redirected to. A random path prefix keeps web pages and
+/// and <c>limited</c> is the 429 page a refused navigation is redirected to. <c>handshake</c> and <c>acked</c> let a
+/// client check that the extension is live: it navigates to <c>handshake</c> and waits for the extension to <c>ack</c> it. A random path prefix keeps web pages and
 /// other local processes from calling it.
 /// </summary>
 internal sealed class NavigationGateServer : IAsyncDisposable
@@ -20,6 +21,7 @@ internal sealed class NavigationGateServer : IAsyncDisposable
     private readonly string _prefix;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _acknowledged = new();
 
     private NavigationGateServer(HostRateLimiter limiter, int port, string token)
     {
@@ -33,6 +35,7 @@ internal sealed class NavigationGateServer : IAsyncDisposable
 
     /// <summary>Gets the address the extension calls; it ends with the secret path segment.</summary>
     public Uri BaseUri { get; }
+
 
     public static NavigationGateServer Start(HostRateLimiter limiter) =>
         new(limiter, DevTools.FreeLoopbackPort(), Convert.ToHexString(RandomNumberGenerator.GetBytes(16)));
@@ -83,6 +86,25 @@ internal sealed class NavigationGateServer : IAsyncDisposable
         var request = context.Request;
         var path = request.Url!.AbsolutePath;
         var query = HttpUtility.ParseQueryString(request.Url.Query);
+        if (path == _prefix + "/handshake")
+        {
+            await WriteAsync(context.Response, 200, "text/plain", "ok").ConfigureAwait(false);
+            return;
+        }
+
+        if (path == _prefix + "/ack" && query["nonce"] is { Length: > 0 } acknowledged)
+        {
+            _acknowledged[acknowledged] = true;
+            context.Response.StatusCode = 204;
+            return;
+        }
+
+        if (path == _prefix + "/acked" && query["nonce"] is { Length: > 0 } asked)
+        {
+            await WriteAsync(context.Response, 200, "text/plain", _acknowledged.ContainsKey(asked) ? "1" : "0").ConfigureAwait(false);
+            return;
+        }
+
         if (!path.StartsWith(_prefix + "/", StringComparison.Ordinal)
             || !Uri.TryCreate(query["url"], UriKind.Absolute, out var url)
             || url.Scheme is not ("http" or "https"))

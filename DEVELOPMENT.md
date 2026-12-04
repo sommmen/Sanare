@@ -119,8 +119,10 @@ script, with no model tokens spent.
    (WebDriver BiDi), so for a `CamoufoxBrowserSession` the host instead launches a
    second Camoufox through Playwright's Firefox launcher, with the session's
    build, fingerprint settings and throttle extension, so script navigations
-   share the session's rate limiter. Each run pays that launch (a few seconds)
-   and gets a fresh fingerprint. A BiDi `ExternalBrowserSession` is refused
+   share the session's rate limiter (the host waits for the extension to
+   acknowledge a handshake before the script runs, because Firefox starts it only
+   once the first page exists). Each run pays that launch and wait (several
+   seconds) and gets a fresh fingerprint. A BiDi `ExternalBrowserSession` is refused
    with an error naming the backends that work.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or

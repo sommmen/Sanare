@@ -158,6 +158,9 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
             cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Gets the address of the rate-limit gate a script's own Firefox handshakes with.</summary>
+    internal Uri GateUri => _gate.BaseUri;
+
     private static string ThrottleExtensionDirectory(string profileDir) => Path.Combine(profileDir, "sanare-throttle");
 
     /// <summary>

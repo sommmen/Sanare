@@ -124,7 +124,12 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
         {
             case CamoufoxBrowserSession camoufox:
                 var launch = await camoufox.GetScriptLaunchOptionsAsync(cancellationToken).ConfigureAwait(false);
-                return new ScriptRequest(null, url.ToString(), script, milliseconds, new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs));
+                return new ScriptRequest(
+                    null,
+                    url.ToString(),
+                    script,
+                    milliseconds,
+                    new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()));
             case { Protocol: BrowserProtocol.Cdp }:
                 return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds);
             default:

@@ -16,11 +16,16 @@ internal sealed record ScriptRequest(string? Endpoint, string Url, string Script
 /// <param name="Headless">Whether to run without a window.</param>
 /// <param name="Env">Environment variables for the browser, added to the host's own.</param>
 /// <param name="Prefs">Firefox preferences to set.</param>
+/// <param name="GateUrl">
+/// The rate-limit gate's address; the run waits until the browser's rate-limit extension acknowledges a handshake there,
+/// so the script's first navigation cannot beat the extension.
+/// </param>
 internal sealed record FirefoxLaunch(
     string ExecutablePath,
     bool Headless,
     IReadOnlyDictionary<string, string> Env,
-    IReadOnlyDictionary<string, JsonElement> Prefs);
+    IReadOnlyDictionary<string, JsonElement> Prefs,
+    string GateUrl);
 
 /// <summary>Why a run produced no output.</summary>
 [JsonConverter(typeof(JsonStringEnumConverter<HostFailure>))]
