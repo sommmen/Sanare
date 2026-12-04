@@ -41,7 +41,7 @@ public partial class BrowserToolingTests
     }
 
     [Fact]
-    public void FindAgentBrowserExecutable_FindsTheNativeBinaryNpmInstalledForThisPlatform()
+    public void FindAgentBrowserExecutable_FindsTheNativeBinaryPnpmInstalledForThisPlatform()
     {
         var toolDir = Directory.CreateTempSubdirectory("sanare-test-tool-").FullName;
         try
@@ -146,7 +146,7 @@ public partial class BrowserToolingTests
         await WithToolsDirectoryAsync(async () =>
         {
             await Assert.ThrowsAsync<InvalidOperationException>(() => BrowserTooling.EnsureUnderLockAsync(
-                "fake", "pins.txt", "fake==1.0\n", (_, _, _) => throw new InvalidOperationException("npm not found")));
+                "fake", "pins.txt", "fake==1.0\n", (_, _, _) => throw new InvalidOperationException("pnpm not found")));
 
             Assert.Empty(Directory.GetDirectories(Path.Combine(BrowserTooling.ToolsDirectory, "fake")));
         });

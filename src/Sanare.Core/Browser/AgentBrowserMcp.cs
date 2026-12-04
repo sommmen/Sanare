@@ -17,7 +17,7 @@ public static class AgentBrowserMcp
     /// <param name="endpoint">The CDP endpoint, or a Firefox WebDriver BiDi <c>ws://</c> URL, of the browser to attach to.</param>
     /// <param name="session">An agent-browser session name isolating this browser from other agents on the machine.</param>
     /// <param name="cancellationToken">Cancels the installation.</param>
-    /// <exception cref="InvalidOperationException">agent-browser could not be installed, for example because npm is missing.</exception>
+    /// <exception cref="InvalidOperationException">agent-browser could not be installed, for example because pnpm is missing.</exception>
     public static async Task<McpStdioServerConfig> CreateManagedServerConfigAsync(Uri endpoint, string session, CancellationToken cancellationToken = default)
     {
         var executable = await BrowserTooling.EnsureAgentBrowserAsync(cancellationToken).ConfigureAwait(false);
@@ -43,7 +43,7 @@ public static class AgentBrowserMcp
         ArgumentNullException.ThrowIfNull(cdpEndpoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(session);
 
-        // npm installs agent-browser on PATH as a .cmd shim on Windows, which CreateProcess cannot start without cmd.exe.
+        // pnpm installs agent-browser on PATH as a .cmd shim on Windows, which CreateProcess cannot start without cmd.exe.
         var (command, prefix) = executablePath is { Length: > 0 }
             ? (executablePath, Array.Empty<string>())
             : OperatingSystem.IsWindows()

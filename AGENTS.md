@@ -29,6 +29,12 @@ Build and test commands are in [DEVELOPMENT.md](DEVELOPMENT.md).
 Build output goes to the git-ignored `.a/` folder (`UseArtifactsOutput`);
 delete it for a clean build.
 
+## Node tooling
+
+Always use `pnpm` (and `pnpm dlx` instead of `npx`), never `npm` or `npx`, in
+scripts, CI workflows, docs and code that start Node tooling. The agent-browser
+install in `BrowserTooling` and CI is the current user.
+
 ## Commit conventions
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for
