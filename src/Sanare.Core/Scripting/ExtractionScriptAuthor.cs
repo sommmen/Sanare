@@ -12,7 +12,7 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner)
+public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner)
 {
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";
@@ -88,14 +88,17 @@ public sealed class ExtractionScriptAuthor(CopilotAgentFactory agents, IBrowserS
             }
         }
 
-        var browserServer = await AgentBrowserMcp.CreateManagedServerConfigAsync(browser.Endpoint, $"sanare-{Guid.NewGuid():N}", cancellationToken)
-            .ConfigureAwait(false);
+        var mcpServers = new Dictionary<string, McpServerConfig>();
+        if (agents.SupportsMcpServers)
+        {
+            mcpServers[AgentBrowserMcp.ServerName] = await AgentBrowserMcp
+                .CreateManagedServerConfigAsync(browser.Endpoint, $"sanare-{Guid.NewGuid():N}", cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var agent = await agents.CreateAsync(
             Instructions,
-            new Dictionary<string, McpServerConfig>
-            {
-                [AgentBrowserMcp.ServerName] = browserServer,
-            },
+            mcpServers,
             [
                 new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, RunDraftAsync),
                 new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", ScriptParameters, SubmitAsync),

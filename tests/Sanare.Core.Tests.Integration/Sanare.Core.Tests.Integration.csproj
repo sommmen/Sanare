@@ -15,6 +15,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Sanare.Core.Tests.Unit\Support\ScriptedChatClient.cs" Link="Support\ScriptedChatClient.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

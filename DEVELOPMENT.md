@@ -241,7 +241,13 @@ the agent-browser tests skip when the CLI is not on `PATH`, and CI installs it g
 
 ## Integration tests
 
-The integration tests talk to the OmniRoute gateway on this machine (the same
+`ScriptedExtractorOfflineTests` and `ExtractionScriptAuthorOfflineTests` run the scripted flow (write once, reuse
+without a model, patch after a redesign, the spent rewrite budget, and the script guard rejecting a forbidden script)
+against `ScriptedChatClient`, a model that plays back fixed replies through `ChatClientAgentFactory`, on Playwright's
+Chromium. They need neither OmniRoute nor a CloakBrowser license, so they run in CI. `ExtractionScriptAuthor` takes any
+`IAgentFactory`; `ChatClientAgentFactory` agents have no MCP servers, so they cannot browse and only call the host tools.
+
+The tests below talk to the OmniRoute gateway on this machine (the same
 `SANARE_MODEL_BASE_URL`/`SANARE_MODEL` settings) and run real chat round trips:
 a sum, appended instructions, multi-turn memory within a session, several
 agents sharing one runtime, and scripted extraction (write once, run the script with
