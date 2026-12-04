@@ -86,7 +86,10 @@ missing or fails to start, for example because the free CloakBrowser session
 is taken. When every backend failed and CloakBrowser's failure was a taken seat,
 which a browser that has just closed still holds briefly, it tries the whole order
 again for up to 45 seconds (BrowserLauncher.SeatRetryTimeout). Pass your own order, or set `SANARE_BROWSER`, to mix and match
-backends; `LaunchAsync(BrowserBackend)` launches exactly one. Scrapling and
+backends; `LaunchAsync(BrowserBackend)` launches exactly one, and
+`CloakBrowserSession.LaunchAsync` retries a taken seat itself for up to 45 seconds
+(`seatRetryTimeout`, `TimeSpan.Zero` to fail at once) before it throws the license error.
+Each CloakBrowser launch traces the Chromium build it runs (`CloakBrowserSession.BrowserVersion`). Scrapling and
 Camoufox use throwaway profiles, so any number can run side by side.
 CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
 `RemoteSession(cdp_url=session.Endpoint)` and `agent-browser connect <port>`.
@@ -282,7 +285,15 @@ after an updated Sanare reinstalls that tool from scratch, removing the old
 browser build. Folders of old versions that a running browser kept alive are
 removed on the next launch. Installs are serialized across processes with a lock
 file; a failed install is retried after ten minutes. The first launch of a fresh or
-updated tool therefore takes a few minutes while it downloads.
+updated tool therefore takes a few minutes while it downloads. Call
+`BrowserTooling.EnsureAllAsync()` ahead of time (for example at application start) to
+install or update every tool in parallel instead of on the first launch that needs it.
+
+The browser build of a pin moves only with its package: `camoufox fetch` installs
+the one build the pinned Camoufox release pairs with (even when a newer build exists in
+its channel), and Patchright pins its Chromium revision. A Renovate bump of the package
+is therefore the only way a new Camoufox or Patchright browser build ships. CloakBrowser
+is the exception: it downloads its latest build on launch.
 ## Contributing
 
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for

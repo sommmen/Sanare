@@ -66,6 +66,38 @@ public static class BrowserTooling
     public static Task<string> EnsureAgentBrowserAsync(CancellationToken cancellationToken = default) =>
         EnsureAsync("agent-browser", "package.json", InstallAgentBrowserAsync, cancellationToken);
 
+    /// <summary>
+    /// Installs or updates every managed tool at once, so the first launch after an update does not block while it installs.
+    /// </summary>
+    /// <exception cref="AggregateException">One or more installations failed; the others still completed.</exception>
+    public static Task EnsureAllAsync(CancellationToken cancellationToken = default) =>
+        EnsureAllAsync(
+            [
+                EnsureScraplingAsync,
+                EnsureCamoufoxAsync,
+                EnsureAgentBrowserAsync,
+            ],
+            cancellationToken);
+
+    internal static async Task EnsureAllAsync(IReadOnlyList<Func<CancellationToken, Task<string>>> tools, CancellationToken cancellationToken)
+    {
+        var installs = tools.Select(tool => tool(cancellationToken)).ToList();
+        try
+        {
+            await Task.WhenAll(installs).ConfigureAwait(false);
+        }
+        catch
+        {
+            var failures = installs.Where(install => install.IsFaulted).SelectMany(install => install.Exception!.InnerExceptions).ToList();
+            if (failures.Count == 0)
+            {
+                throw;
+            }
+
+            throw new AggregateException("Some browser tools could not be installed.", failures);
+        }
+    }
+
     /// <summary>Returns the pinned manifest Sanare installs <paramref name="tool"/> from.</summary>
     internal static string ReadManifest(string tool, string file)
     {

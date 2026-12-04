@@ -22,6 +22,28 @@ public partial class BrowserToolingTests
     }
 
     [Fact]
+    public async Task EnsureAll_StartsEveryToolAndReportsEachFailureAfterTheOthersFinished()
+    {
+        var started = new List<string>();
+        var finished = new TaskCompletionSource();
+
+        var failure = await Assert.ThrowsAsync<AggregateException>(() => BrowserTooling.EnsureAllAsync(
+            [
+                _ => { started.Add("first"); return Task.FromException<string>(new InvalidOperationException("first failed")); },
+                async _ => { started.Add("second"); await finished.Task; return "second"; },
+                _ => { started.Add("third"); finished.SetResult(); return Task.FromException<string>(new InvalidOperationException("third failed")); },
+            ],
+            TestContext.Current.CancellationToken));
+
+        Assert.Equal(["first", "second", "third"], started);
+        Assert.Equal(["first failed", "third failed"], failure.InnerExceptions.Select(e => e.Message));
+    }
+
+    [Fact]
+    public async Task EnsureAll_CompletesWhenEveryToolInstalls() =>
+        await BrowserTooling.EnsureAllAsync([_ => Task.FromResult("a"), _ => Task.FromResult("b")], TestContext.Current.CancellationToken);
+
+    [Fact]
     public void AgentBrowserManifest_PinsAnExactVersion()
     {
         using var manifest = JsonDocument.Parse(BrowserTooling.ReadManifest("agent-browser", "package.json"));

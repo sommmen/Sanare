@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using CloakBrowser;
 using Sanare.Core.Throttling;
 
@@ -9,11 +10,13 @@ namespace Sanare.Core.Browser;
 /// </summary>
 /// <remarks>
 /// CloakBrowser reads its license key from <c>CLOAKBROWSER_LICENSE_KEY</c> and downloads its Chromium build on first
-/// launch. The free tier allows one session at a time, so dispose the session promptly to free it; use
-/// <see cref="BrowserLauncher"/> to fall back to other browsers when it is unavailable.
+/// launch. The free tier allows one session at a time, so dispose the session promptly to free it; a launch that finds
+/// the seat taken retries briefly, and <see cref="BrowserLauncher"/> falls back to other browsers when it stays unavailable.
 /// </remarks>
 public sealed class CloakBrowserSession : IBrowserSession
 {
+    private static readonly TimeSpan SeatRetryInterval = TimeSpan.FromSeconds(5);
+
     private readonly CloakBrowserHandle _browser;
 
     private CloakBrowserSession(CloakBrowserHandle browser, int cdpPort)
@@ -21,6 +24,12 @@ public sealed class CloakBrowserSession : IBrowserSession
         _browser = browser;
         CdpPort = cdpPort;
     }
+
+    /// <summary>Gets how long <see cref="LaunchAsync"/> keeps retrying by default while CloakBrowser's only session seat is taken.</summary>
+    public static TimeSpan DefaultSeatRetryTimeout { get; } = TimeSpan.FromSeconds(45);
+
+    /// <summary>Gets the Chromium build this session runs, as CloakBrowser reports it.</summary>
+    public string BrowserVersion => _browser.Browser.Version;
 
     /// <summary>Gets the throttle pacing every navigation in this browser, from Playwright and agent-browser alike.</summary>
     public BrowserThrottle? Throttle { get; private set; }
@@ -40,19 +49,29 @@ public sealed class CloakBrowserSession : IBrowserSession
     /// The per-host limiter every navigation goes through; a new one with <see cref="RateLimitOptions.Default"/> when
     /// omitted. Share one instance between sessions that visit the same sites.
     /// </param>
-    /// <param name="cancellationToken">Cancels waiting for the DevTools endpoint and attaching the throttle.</param>
+    /// <param name="cancellationToken">Cancels waiting for the seat, the DevTools endpoint and attaching the throttle.</param>
+    /// <param name="seatRetryTimeout">
+    /// How long to keep retrying while the free key's only session seat is taken, which a browser that has just closed or
+    /// crashed still holds for a while; <see cref="DefaultSeatRetryTimeout"/> when omitted, <see cref="TimeSpan.Zero"/> to fail at once.
+    /// </param>
+    /// <exception cref="CloakBrowserLicenseError">The seat stayed taken for <paramref name="seatRetryTimeout"/>, or the license was refused.</exception>
     /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
     public static async Task<CloakBrowserSession> LaunchAsync(
         bool headless = true,
         HostRateLimiter? rateLimiter = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        TimeSpan? seatRetryTimeout = null)
     {
         var port = DevTools.FreeLoopbackPort();
-        var browser = await CloakLauncher.LaunchAsync(new LaunchOptions
-        {
-            Headless = headless,
-            Args = [$"--remote-debugging-port={port}"],
-        }).ConfigureAwait(false);
+        var browser = await RetryWhileSeatTakenAsync(
+            () => CloakLauncher.LaunchAsync(new LaunchOptions
+            {
+                Headless = headless,
+                Args = [$"--remote-debugging-port={port}"],
+            }),
+            seatRetryTimeout ?? DefaultSeatRetryTimeout,
+            SeatRetryInterval,
+            cancellationToken).ConfigureAwait(false);
 
         var session = new CloakBrowserSession(browser, port);
         try
@@ -66,12 +85,39 @@ public sealed class CloakBrowserSession : IBrowserSession
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
             session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter(), cancellationToken).ConfigureAwait(false);
+            Trace.TraceInformation($"Sanare launched CloakBrowser Chromium {expected}.");
             return session;
         }
         catch
         {
             await session.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    internal static bool IsSeatTaken(Exception? failure) =>
+        failure is CloakBrowserLicenseError license
+        && license.Message.Contains("session limit", StringComparison.OrdinalIgnoreCase);
+
+    internal static async Task<T> RetryWhileSeatTakenAsync<T>(
+        Func<Task<T>> launch,
+        TimeSpan timeout,
+        TimeSpan interval,
+        CancellationToken cancellationToken)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return await launch().ConfigureAwait(false);
+            }
+            catch (CloakBrowserLicenseError exception) when (IsSeatTaken(exception) && elapsed.Elapsed < timeout)
+            {
+                var remaining = timeout - elapsed.Elapsed;
+                var delay = remaining < interval ? remaining : interval;
+                await Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 
