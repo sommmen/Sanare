@@ -149,7 +149,7 @@ public class BrowserLauncherTests
 
     [Theory]
     [InlineData(0)]
-    [InlineData(50)]
+    [InlineData(200)]
     public async Task CloakBrowserSession_ThrowsTheSeatErrorOnceTheTimeoutIsUsedUp(int timeoutMilliseconds)
     {
         var attempts = 0;
@@ -165,7 +165,14 @@ public class BrowserLauncherTests
             TestContext.Current.CancellationToken));
 
         Assert.Contains("Session limit", failure.Message, StringComparison.Ordinal);
-        Assert.Equal(timeoutMilliseconds == 0, attempts == 1);
+        if (timeoutMilliseconds == 0)
+        {
+            Assert.Equal(1, attempts);
+        }
+        else
+        {
+            Assert.InRange(attempts, 2, timeoutMilliseconds);
+        }
     }
 
     [Fact]

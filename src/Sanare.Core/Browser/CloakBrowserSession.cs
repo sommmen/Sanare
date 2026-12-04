@@ -85,7 +85,7 @@ public sealed class CloakBrowserSession : IBrowserSession
                 TimeSpan.FromSeconds(10),
                 cancellationToken).ConfigureAwait(false);
             session.Throttle = await BrowserThrottle.AttachAsync(browser.RawBrowser, rateLimiter ?? new HostRateLimiter(), cancellationToken).ConfigureAwait(false);
-            Trace.TraceInformation($"Sanare launched CloakBrowser Chromium {session.BrowserVersion}.");
+            Trace.TraceInformation($"Sanare launched CloakBrowser Chromium {expected}.");
             return session;
         }
         catch
@@ -115,7 +115,8 @@ public sealed class CloakBrowserSession : IBrowserSession
             catch (CloakBrowserLicenseError exception) when (IsSeatTaken(exception) && elapsed.Elapsed < timeout)
             {
                 var remaining = timeout - elapsed.Elapsed;
-                await Task.Delay(remaining < interval ? remaining : interval, cancellationToken).ConfigureAwait(false);
+                var delay = remaining < interval ? remaining : interval;
+                await Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, cancellationToken).ConfigureAwait(false);
             }
         }
     }
