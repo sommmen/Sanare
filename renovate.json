@@ -15,8 +15,22 @@
   "labels": [
     "deps"
   ],
-  "packageRules": [
-    {
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": [
+      "/^src/Sanare\\.Core/Browser/Tooling/[^/]+/requirements\\.txt$/"
+    ],
+    "lockFileMaintenance": {
+      "enabled": true,
+      "schedule": [
+        "before 6am on monday"
+      ],
+      "automerge": true
+    }
+  },
+  "packageRules": [    {
       "description": "Browser tooling Sanare installs at runtime (Scrapling, Camoufox, agent-browser and CloakBrowser). Stealth only works on current builds, so these skip the release-age wait and automerge every update type; Sanare reinstalls a tool on the first launch after its pin changes, and the provider tests cover each one.",
       "matchFileNames": [
         "src/Sanare.Core/Browser/Tooling/**"
