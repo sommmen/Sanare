@@ -86,18 +86,24 @@ internal static partial class CatalogCommand
         var results = new CatalogItem?[visit.Count];
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-        // The first page authors the shared script; running the rest only then keeps it to one model call.
-        if (visit.Count > 0)
+        // Pages are visited one by one until one succeeds, so the shared script exists before the parallel phase and is authored once.
+        var next = 0;
+        while (next < visit.Count && !stop.IsCancellationRequested)
         {
-            results[0] = await VisitAsync(run, visit[0], 1, visit.Count, detailTemplate, stop);
+            var visited = results[next] = await VisitAsync(run, visit[next], next + 1, visit.Count, detailTemplate, stop);
+            next++;
+            if (visited is not null)
+            {
+                break;
+            }
         }
 
-        if (visit.Count > 1 && !stop.IsCancellationRequested)
+        if (next < visit.Count && !stop.IsCancellationRequested)
         {
             try
             {
                 await Parallel.ForEachAsync(
-                    Enumerable.Range(1, visit.Count - 1),
+                    Enumerable.Range(next, visit.Count - next),
                     new ParallelOptions { MaxDegreeOfParallelism = concurrency, CancellationToken = stop.Token },
                     async (index, _) => results[index] = await VisitAsync(run, visit[index], index + 1, visit.Count, detailTemplate, stop));
             }
@@ -175,15 +181,16 @@ internal static partial class CatalogCommand
 
     private static bool MatchesTemplate(string template, Uri url)
     {
+        var candidate = $"{url.Host}{url.AbsolutePath}".TrimEnd('/');
         if (!template.Contains('*', StringComparison.Ordinal))
         {
-            return true;
+            return candidate.Equals(template.Trim().TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
         }
 
         var pattern = "^" + Regex.Escape(template.Trim().TrimEnd('/'))
             .Replace(@"\*\*", ".*", StringComparison.Ordinal)
             .Replace(@"\*", "[^/]*", StringComparison.Ordinal) + "$";
-        return Regex.IsMatch($"{url.Host}{url.AbsolutePath}".TrimEnd('/'), pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
+        return Regex.IsMatch(candidate, pattern, RegexOptions.IgnoreCase, TimeSpan.FromSeconds(1));
     }
 
     /// <summary>Compares the lister's and the product page's prices after normalising them to amounts, and the part numbers.</summary>
@@ -229,15 +236,21 @@ internal static partial class CatalogCommand
         var whole = decimals < 0 ? number : number[..decimals];
         var fraction = decimals < 0 ? "0" : number[(decimals + 1)..];
         whole = whole.Replace(".", string.Empty, StringComparison.Ordinal).Replace(",", string.Empty, StringComparison.Ordinal);
-        return decimal.Parse($"{whole}.{fraction}", CultureInfo.InvariantCulture);
+        return decimal.TryParse($"{whole}.{fraction}", NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) ? amount : null;
     }
 
     /// <summary>Returns whether extracted product data is really a bot challenge or block page served with a 200 status.</summary>
     internal static bool IsChallenge(object data) => data switch
     {
         TabletDetail detail => ChallengeText().IsMatch($"{detail.PageTitle} {detail.Name}"),
-        TabletListing listing => listing.Entries is not { Count: > 0 },
         _ => false,
+    };
+
+    /// <summary>Describes why extracted data cannot be right although the page was not blocked, so the script gets repaired; <see langword="null"/> when it is usable.</summary>
+    internal static string? Problem(object data) => data switch
+    {
+        TabletListing { Entries: not { Count: > 0 }, TotalResults: not 0 } => "the lister yielded no entries although the page does not state zero results",
+        _ => null,
     };
 
     private static RateLimitOptions Limits(CommandLine command)
@@ -330,13 +343,20 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
                 Count(extraction.Source);
                 if (!isChallenge(extraction.Data))
                 {
-                    return extraction;
-                }
+                    if (CatalogCommand.Problem(extraction.Data) is not { } problem)
+                    {
+                        return extraction;
+                    }
 
-                Interlocked.Increment(ref _challenges);
-                limiter.RecordResponse(url, 403);
-                blocked = true;
-                failure = "a challenge page instead of the product data";
+                    failure = problem;
+                }
+                else
+                {
+                    Interlocked.Increment(ref _challenges);
+                    limiter.RecordResponse(url, 403);
+                    blocked = true;
+                    failure = "a challenge page instead of the product data";
+                }
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
             {
