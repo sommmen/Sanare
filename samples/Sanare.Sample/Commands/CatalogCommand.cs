@@ -425,7 +425,7 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
 
 internal static class SampleJson
 {
-    public static JsonSerializerOptions Options { get; } = new(Sanare.Core.Extraction.SchemaJson.Options)
+    public static JsonSerializerOptions Options { get; } = new(Core.Extraction.SchemaJson.Options)
     {
         WriteIndented = true,
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
