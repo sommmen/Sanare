@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
@@ -89,15 +88,17 @@ public static class BrowserLauncher
         Func<BrowserBackend, bool, HostRateLimiter?, CancellationToken, Task<IBrowserSession>> launch,
         TimeSpan seatRetryTimeout,
         TimeSpan seatRetryInterval,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        TimeProvider? timeProvider = null)
     {
+        timeProvider ??= TimeProvider.System;
         order ??= DefaultOrder;
         if (order.Count == 0)
         {
             throw new ArgumentException("At least one backend is required.", nameof(order));
         }
 
-        var deadline = Stopwatch.StartNew();
+        var started = timeProvider.GetTimestamp();
         while (true)
         {
             var failures = new List<Exception>();
@@ -119,13 +120,13 @@ public static class BrowserLauncher
                 }
             }
 
-            var remaining = seatRetryTimeout - deadline.Elapsed;
+            var remaining = seatRetryTimeout - timeProvider.GetElapsedTime(started);
             if (!failures.Any(IsSeatTaken) || remaining <= TimeSpan.Zero)
             {
                 throw new AggregateException($"No browser backend could be launched (tried {string.Join(", ", order)}).", failures);
             }
 
-            await Task.Delay(remaining < seatRetryInterval ? remaining : seatRetryInterval, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(remaining < seatRetryInterval ? remaining : seatRetryInterval, timeProvider, cancellationToken).ConfigureAwait(false);
         }
     }
 

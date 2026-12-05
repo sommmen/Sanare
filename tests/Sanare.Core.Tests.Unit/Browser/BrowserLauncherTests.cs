@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Sanare.Core.Browser;
 using Sanare.Core.Throttling;
 
@@ -143,6 +144,7 @@ public class BrowserLauncherTests
     public async Task LaunchAsync_GivesUpOnATakenSeatAfterTheTimeout()
     {
         var attempts = 0;
+        var time = new FakeTimeProvider();
 
         var failure = await WithCloakBrowserLicenseAsync(() => Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
             [BrowserBackend.CloakBrowser],
@@ -151,13 +153,15 @@ public class BrowserLauncherTests
             (_, _, _, _) =>
             {
                 attempts++;
+                time.Advance(TimeSpan.FromMilliseconds(20));
                 return Task.FromException<IBrowserSession>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."));
             },
             TimeSpan.FromMilliseconds(50),
-            TimeSpan.FromMilliseconds(10),
-            TestContext.Current.CancellationToken)));
+            TimeSpan.Zero,
+            TestContext.Current.CancellationToken,
+            time)));
 
-        Assert.True(attempts > 1);
+        Assert.Equal(3, attempts);
         Assert.Contains("Session limit", failure.InnerExceptions[^1].Message, StringComparison.Ordinal);
     }
 
