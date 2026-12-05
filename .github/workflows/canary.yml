@@ -39,6 +39,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup .NET SDK
@@ -48,6 +49,9 @@ jobs:
 
       - name: Build the sample
         run: dotnet build samples/Sanare.Sample --configuration Release
+
+      - name: Install the browser's system libraries
+        run: pwsh .a/bin/Sanare.Sample/release/playwright.ps1 install-deps chromium
 
       - name: Seed the script store with the committed script
         run: |
