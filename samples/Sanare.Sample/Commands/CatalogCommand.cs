@@ -224,7 +224,7 @@ internal static partial class CatalogCommand
             return null;
         }
 
-        var number = match.Value;
+        var number = match.Value.TrimEnd('.', ',');
         var comma = number.LastIndexOf(',');
         var dot = number.LastIndexOf('.');
         var decimals = Math.Max(comma, dot);
@@ -246,7 +246,7 @@ internal static partial class CatalogCommand
         _ => false,
     };
 
-    /// <summary>Describes why extracted data cannot be right although the page was not blocked, so the script gets repaired; <see langword="null"/> when it is usable.</summary>
+    /// <summary>Describes why extracted data cannot be right, which is treated as a possible block page served with a 200 status; <see langword="null"/> when it is usable.</summary>
     internal static string? Problem(object data) => data switch
     {
         TabletListing { Entries: not { Count: > 0 }, TotalResults: not 0 } => "the lister yielded no entries although the page does not state zero results",
@@ -312,7 +312,7 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
 
     /// <summary>
     /// Extracts <typeparamref name="T"/> from <paramref name="url"/>. A 429, 403 or 5xx answer, or data that
-    /// <paramref name="isChallenge"/> recognises as a challenge page, pauses the host and is retried after the backoff up to
+    /// <paramref name="isChallenge"/> recognises as a challenge page or <see cref="CatalogCommand.Problem"/> finds unusable, pauses the host and is retried after the backoff up to
     /// the retry limit; any other failure gets one more attempt on which the agent may repair the script.
     /// </summary>
     /// <returns>The extraction, or <see langword="null"/> when every attempt failed; <see cref="Blocked"/> says whether a block caused it.</returns>
@@ -341,21 +341,23 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
             {
                 var extraction = await extractor.ExtractAsync<T>(url, template, cancellationToken).ConfigureAwait(false);
                 Count(extraction.Source);
-                if (!isChallenge(extraction.Data))
-                {
-                    if (CatalogCommand.Problem(extraction.Data) is not { } problem)
-                    {
-                        return extraction;
-                    }
-
-                    failure = problem;
-                }
-                else
+                if (isChallenge(extraction.Data))
                 {
                     Interlocked.Increment(ref _challenges);
                     limiter.RecordResponse(url, 403);
                     blocked = true;
                     failure = "a challenge page instead of the product data";
+                }
+                else if (CatalogCommand.Problem(extraction.Data) is { } problem)
+                {
+                    Interlocked.Increment(ref _challenges);
+                    limiter.RecordResponse(url, 403);
+                    blocked = true;
+                    failure = problem;
+                }
+                else
+                {
+                    return extraction;
                 }
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
