@@ -393,7 +393,8 @@ public static class BrowserTooling
     private static async Task<string> InstallCamoufoxAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
         var python = await CreateVenvAsync(toolDir, manifestFile, cancellationToken).ConfigureAwait(false);
-        if (PreseededCamoufox(Environment.GetEnvironmentVariable(CamoufoxExecutableVariable)) is { } preseeded)
+        var manifest = await File.ReadAllTextAsync(Path.Combine(toolDir, manifestFile), cancellationToken).ConfigureAwait(false);
+        if (PreseededInManifest(manifest) is { } preseeded)
         {
             Trace.TraceInformation($"Sanare skips camoufox fetch because {CamoufoxExecutableVariable} names {preseeded}.");
             return python;
@@ -415,7 +416,15 @@ public static class BrowserTooling
     // The pre-seeded build is part of what is installed, so switching it on or off reinstalls instead of reusing a venv
     // that lacks the fetched browser. The marker is a pip comment, so the file stays a valid requirements file.
     internal static string CamoufoxManifest(string manifest, string? preseeded) =>
-        preseeded is null ? manifest : $"{manifest.TrimEnd()}\n# browser: {CamoufoxExecutableVariable}={preseeded}\n";
+        preseeded is null ? manifest : $"{manifest.TrimEnd()}\n{PreseededMarker}{preseeded}\n";
+
+    private static readonly string PreseededMarker = $"# browser: {CamoufoxExecutableVariable}=";
+
+    // The install reads the decision back from the manifest it was stamped with, so it cannot disagree with the stamp.
+    private static string? PreseededInManifest(string manifest) =>
+        manifest.Split('\n').Select(line => line.TrimEnd('\r')).FirstOrDefault(line => line.StartsWith(PreseededMarker, StringComparison.Ordinal)) is { } marker
+            ? marker[PreseededMarker.Length..]
+            : null;
 
     internal static IReadOnlyDictionary<string, string>? CamoufoxFetchEnvironment(string? token) =>
         token is { Length: > 0 } ? new Dictionary<string, string> { ["GITHUB_TOKEN"] = token } : null;
