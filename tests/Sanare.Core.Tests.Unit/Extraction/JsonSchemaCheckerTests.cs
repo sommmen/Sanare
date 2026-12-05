@@ -48,6 +48,72 @@ public class JsonSchemaCheckerTests
         Assert.Contains("$.id is required.", JsonSchemaChecker.Check(Json("{}"), schema));
     }
 
+    private static readonly JsonElement RequiredSchema = SchemaJson.Parse("""
+        {"type":"object","required":["title","tags","onSale","rank"],"properties":{
+          "title":{"type":["string","null"]},"tags":{"type":["array","null"],"items":{"type":["string","null"]}},
+          "onSale":{"type":["boolean","null"]},"rank":{"type":["integer","null"]},"note":{"type":["string","null"]},
+          "extras":{"type":["array","null"]}}}
+        """);
+
+    [Theory]
+    [InlineData("""{"title":null,"tags":["a"],"onSale":true,"rank":1}""", "$.title")]
+    [InlineData("""{"title":"","tags":["a"],"onSale":true,"rank":1}""", "$.title")]
+    [InlineData("""{"title":" \t","tags":["a"],"onSale":true,"rank":1}""", "$.title")]
+    [InlineData("""{"title":"A","tags":[],"onSale":true,"rank":1}""", "$.tags")]
+    [InlineData("""{"title":"A","tags":[null,""],"onSale":true,"rank":1}""", "$.tags")]
+    [InlineData("""{"title":"A","tags":["a"],"onSale":null,"rank":1}""", "$.onSale")]
+    [InlineData("""{"title":"A","tags":["a"],"onSale":true,"rank":null}""", "$.rank")]
+    public void EmptyRequired_ReportsARequiredValueThatIsPresentButEmpty(string json, string path)
+    {
+        Assert.Empty(JsonSchemaChecker.Check(Json(json), RequiredSchema));
+        Assert.Equal([path], JsonSchemaChecker.EmptyRequired(Json(json), RequiredSchema));
+    }
+
+    [Fact]
+    public void EmptyRequired_AcceptsFalseAndZeroAndIgnoresEmptyOptionalFields() =>
+        Assert.Empty(JsonSchemaChecker.EmptyRequired(
+            Json("""{"title":"A","tags":["a"],"onSale":false,"rank":0,"note":null,"extras":[]}"""), RequiredSchema));
+
+    [Fact]
+    public void EmptyRequired_ListsEveryEmptyPathAndLeavesAbsentKeysToCheck()
+    {
+        var value = Json("""{"title":null,"tags":[]}""");
+
+        Assert.Equal(["$.title", "$.tags"], JsonSchemaChecker.EmptyRequired(value, RequiredSchema));
+        Assert.Contains("$.onSale is required.", JsonSchemaChecker.Check(value, RequiredSchema));
+    }
+
+    [Fact]
+    public void EmptyRequired_ChecksEachListItemThroughAReference()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","properties":{"products":{"type":"array","items":{"$ref":"#/$defs/product"}}},
+             "$defs":{"product":{"type":"object","required":["name"],"properties":{"name":{"type":["string","null"]},"price":{"type":["number","null"]}}}}}
+            """);
+
+        Assert.Equal(
+            ["$.products[1].name", "$.products[2].name"],
+            JsonSchemaChecker.EmptyRequired(Json("""{"products":[{"name":"A"},{"name":null,"price":1},{"name":" "}]}"""), schema));
+    }
+
+    [Fact]
+    public void EmptyRequired_FollowsTheAlternativeTheValueMatches()
+    {
+        var schema = SchemaJson.Parse("""
+            {"anyOf":[{"type":"null"},{"type":"object","required":["id"],"properties":{"id":{"type":["string","null"]}}}]}
+            """);
+
+        Assert.Empty(JsonSchemaChecker.EmptyRequired(Json("null"), schema));
+        Assert.Empty(JsonSchemaChecker.EmptyRequired(Json("""{"id":"x"}"""), schema));
+        Assert.Equal(["$.id"], JsonSchemaChecker.EmptyRequired(Json("""{"id":""}"""), schema));
+    }
+
+    [Fact]
+    public void EmptyRequired_SkipsExemptPaths() =>
+        Assert.Equal(
+            ["$.title"],
+            JsonSchemaChecker.EmptyRequired(Json("""{"title":null,"tags":null,"onSale":true,"rank":1}"""), RequiredSchema, ["$.tags"]));
+
     [Fact]
     public void Check_ReportsValuesOutsideAnEnum()
     {

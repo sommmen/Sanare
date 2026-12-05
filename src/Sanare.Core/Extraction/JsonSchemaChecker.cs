@@ -12,6 +12,8 @@ namespace Sanare.Core.Extraction;
 /// <c>enum</c>, <c>oneOf</c>, <c>anyOf</c>, document-local <c>$ref</c>, <c>format</c> (<c>uri</c>, <c>uri-reference</c>,
 /// <c>date</c> and <c>date-time</c>), <c>pattern</c> and the numeric bounds <c>minimum</c>, <c>maximum</c>,
 /// <c>exclusiveMinimum</c> and <c>exclusiveMaximum</c>. Other keywords and unknown formats are ignored.
+/// <see cref="Check(JsonElement, JsonElement)"/> reports a missing required key; <see cref="EmptyRequired(JsonElement, JsonElement, IReadOnlyCollection{string})"/> reports a
+/// required value that is present but empty, a stricter meaning of <c>required</c> than JSON Schema's.
 /// </summary>
 internal static partial class JsonSchemaChecker
 {
@@ -35,6 +37,129 @@ internal static partial class JsonSchemaChecker
         Check(value, schema, schema, "$", problems, []);
         return problems;
     }
+
+    /// <summary>
+    /// Returns the paths of properties listed in a <c>required</c> keyword whose value is present but empty: <c>null</c>,
+    /// a blank string or an array without a filled item. Numbers, booleans and objects count as filled when not
+    /// <c>null</c>. Run it on a value that passes <see cref="Check(JsonElement, JsonElement)"/>; absent keys are its concern.
+    /// </summary>
+    /// <param name="value">The extracted data.</param>
+    /// <param name="schema">The schema the data matches.</param>
+    /// <param name="exemptPaths">Paths never reported, such as a listing's next-page link that is empty on the last page.</param>
+    /// <remarks>
+    /// Plain JSON Schema accepts <c>null</c> for a required nullable property. Extraction schemas keep every field nullable,
+    /// so <c>required</c> deliberately means "present and filled" here; otherwise it could not express a field a record is
+    /// useless without.
+    /// </remarks>
+    public static IReadOnlyList<string> EmptyRequired(JsonElement value, JsonElement schema, IReadOnlyCollection<string>? exemptPaths = null)
+    {
+        var empty = new List<string>();
+        EmptyRequired(value, schema, schema, "$", empty, []);
+        return exemptPaths is { Count: > 0 } ? [.. empty.Where(path => !exemptPaths.Contains(path))] : empty;
+    }
+
+    private static void EmptyRequired(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> empty, ImmutableHashSet<string> followed)
+    {
+        if (schema.ValueKind != JsonValueKind.Object)
+        {
+            return;
+        }
+
+        if (schema.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String
+            && reference.GetString() is { } target && (target == "#" || target.StartsWith("#/", StringComparison.Ordinal))
+            && !followed.Contains(target) && TryResolve(root, target, out var resolved))
+        {
+            EmptyRequired(value, resolved, root, path, empty, followed.Add(target));
+        }
+
+        foreach (var keyword in (string[])["anyOf", "oneOf"])
+        {
+            if (schema.TryGetProperty(keyword, out var alternatives) && alternatives.ValueKind == JsonValueKind.Array)
+            {
+                EmptyRequiredInAlternatives(value, alternatives, root, path, empty, followed);
+            }
+        }
+
+        switch (value.ValueKind)
+        {
+            case JsonValueKind.Object:
+                EmptyRequiredInObject(value, schema, root, path, empty);
+                break;
+            case JsonValueKind.Array when schema.TryGetProperty("items", out var items):
+                var index = 0;
+                foreach (var item in value.EnumerateArray())
+                {
+                    EmptyRequired(item, items, root, $"{path}[{index++}]", empty, []);
+                }
+
+                break;
+        }
+    }
+
+    // Only alternatives the value structurally matches apply; when any of them is satisfied, the value is.
+    private static void EmptyRequiredInAlternatives(
+        JsonElement value, JsonElement alternatives, JsonElement root, string path, List<string> empty, ImmutableHashSet<string> followed)
+    {
+        List<string>? first = null;
+        foreach (var alternative in alternatives.EnumerateArray())
+        {
+            var problems = new List<string>();
+            Check(value, alternative, root, path, problems, followed);
+            if (problems.Count > 0)
+            {
+                continue;
+            }
+
+            var branch = new List<string>();
+            EmptyRequired(value, alternative, root, path, branch, followed);
+            if (branch.Count == 0)
+            {
+                return;
+            }
+
+            first ??= branch;
+        }
+
+        if (first is not null)
+        {
+            empty.AddRange(first);
+        }
+    }
+
+    private static void EmptyRequiredInObject(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> empty)
+    {
+        if (schema.TryGetProperty("required", out var required) && required.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var name in required.EnumerateArray().Select(name => name.GetString()).OfType<string>())
+            {
+                if (value.TryGetProperty(name, out var child) && !IsFilled(child))
+                {
+                    empty.Add($"{path}.{name}");
+                }
+            }
+        }
+
+        var hasProperties = schema.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object;
+        var additional = schema.TryGetProperty("additionalProperties", out var additionalSchema) && additionalSchema.ValueKind == JsonValueKind.Object;
+        foreach (var property in value.EnumerateObject())
+        {
+            if (hasProperties && properties.TryGetProperty(property.Name, out var propertySchema))
+            {
+                EmptyRequired(property.Value, propertySchema, root, $"{path}.{property.Name}", empty, []);
+            }
+            else if (additional)
+            {
+                EmptyRequired(property.Value, additionalSchema, root, $"{path}.{property.Name}", empty, []);
+            }
+        }
+    }
+
+    private static bool IsFilled(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.Null or JsonValueKind.Undefined => false,
+        JsonValueKind.String or JsonValueKind.Array => FilledPaths(value).Any(),
+        _ => true,
+    };
 
     /// <summary>Returns <see langword="true"/> when no leaf value in <paramref name="value"/> carries data.</summary>
     /// <remarks>

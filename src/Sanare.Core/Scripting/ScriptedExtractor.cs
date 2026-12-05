@@ -161,7 +161,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="nextPage">Reads the next page's link, absolute or relative to the current page, from a page's data; returns <see langword="null"/> on the last page.</param>
     /// <param name="template">The page template whose script every page shares; without one each page gets its own script.</param>
     /// <param name="maxPages">The most pages to extract.</param>
-    /// <param name="nextPageField">The top-level schema field that holds the next page's link. It is empty on the last page, so it is not required of a stored script's output; every other field still is.</param>
+    /// <param name="nextPageField">The top-level schema field that holds the next page's link. It is empty on the last page, so it is not required of a script's output, even when the schema lists it in <c>required</c>; every other field still is.</param>
     /// <param name="cancellationToken">Cancels the crawl.</param>
     /// <remarks>
     /// The crawl also stops when a link is not http(s), leaves the first page's host or points at a page it already extracted.
@@ -196,7 +196,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         CancellationToken cancellationToken)
     {
         var expected = optionalPath is null ? stored.ExpectedFields : [.. stored.ExpectedFields.Where(path => path != optionalPath)];
-        var data = await runner.RunAsync(stored.Script, url, schema, expected, cancellationToken: cancellationToken)
+        var data = await runner.RunAsync(stored.Script, url, schema, expected, OptionalPaths(optionalPath), timeout: null, cancellationToken)
             .ConfigureAwait(false);
         RecordVerification(url, schema, template);
         return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
@@ -222,7 +222,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         && breakage.Message.StartsWith("The browser ", StringComparison.Ordinal);
 
     private static bool PageProbablyChanged(ScriptBrokenException breakage) =>
-        breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.MissingFields or ScriptFailure.InvalidOutput;
+        breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.MissingFields or ScriptFailure.InvalidOutput
+            or ScriptFailure.RequiredFieldEmpty;
+
+    private static string[]? OptionalPaths(string? optionalPath) => optionalPath is null ? null : [optionalPath];
 
     private async Task<ScriptedExtraction<JsonElement>> AuthorAsync(
         Uri url,
@@ -235,7 +238,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         CancellationToken cancellationToken)
     {
         var failure = breakage is null ? null : $"{breakage.Failure}: {breakage.Message}";
-        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, cancellationToken).ConfigureAwait(false);
+        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, OptionalPaths(optionalPath), cancellationToken).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,

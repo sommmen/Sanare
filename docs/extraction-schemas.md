@@ -12,7 +12,8 @@ loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas
 | Keyword | Checked |
 | --- | --- |
 | `type` | A single type or a list that may include `null`. |
-| `properties`, `required` | Declared properties are checked; missing required ones are reported. |
+| `properties` | Declared properties are checked against their own keywords. |
+| `required` | A listed property must be present and filled: not `null`, not a blank string, not an empty array. Stricter than JSON Schema on purpose; see below. |
 | `additionalProperties` | `false` rejects keys the schema does not declare, which catches a misspelt key. A schema value checks the undeclared keys against it. |
 | `items`, `enum` | Every array item is checked; `null` is always accepted for an enum so nullable fields stay nullable. |
 | `$ref` | Document-local references only (`#`, `#/$defs/name`, `#/definitions/name`). A reference that does not resolve, loops or points outside the document is skipped rather than failing the page. |
@@ -23,6 +24,24 @@ loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas
 
 Keep the fields nullable (`"type": ["string", "null"]`) when the page may not show them, so a script can return `null`
 instead of guessing. `format`, `pattern` and the bounds are skipped for `null`.
+
+## Require what you cannot do without
+
+Goal: fail fast when the one or two fields a record is useless without go missing, instead of ingesting it.
+
+- `required` means present **and filled**: not `null`, not blank, not an empty array. Numbers and booleans only need
+  to be non-null, so `0` and `false` count. Plain JSON Schema would accept `null` for a nullable required field; this
+  deviation is deliberate.
+- List only the title or id. Leave everything else nullable and optional, and let the consumer decide.
+- A missing required key fails the run as `InvalidOutput` (`$.id is required.`); a present but empty one as
+  `RequiredFieldEmpty` (`Required fields are empty: $.title`). Both repair the stored script at once, within
+  `MaxRewrites`. Empty optional fields never fail a run.
+- Inside array items each item is checked, and reported with its index, such as `$.products[2].name`.
+- Do not list the next-page link in `required`; `ExtractPagesAsync` ignores it there because it is empty on the last page.
+- From C#, `SchemaJson.Create<T>()` lists a non-nullable `required` member, `[JsonRequired]` member or positional
+  record parameter without a default. A nullable member (`string?`, `decimal?`) is never listed, whichever of those it
+  is, so `record Product(string Name, decimal? Price)` requires only `name`. To require a nullable field, use a
+  schema file.
 
 ## List pages
 
@@ -55,8 +74,8 @@ The same shape comes from a C# type with a `List<Product>` property. Put the rep
 with `"items": { "$ref": "#/$defs/product" }` when several lists share it. Each item is reported with its index, for
 example `$.products[2].url is required.`, so a failing selector is easy to locate.
 
-An empty list is always valid, because `minItems` is not enforced; a script that finds nothing is caught by the
-empty-result check instead.
+An empty optional list is valid, because `minItems` is not enforced; a script that finds nothing is caught by the
+empty-result check instead. A list named in `required` must hold at least one filled item.
 
 ## Pagination and batches
 
@@ -76,7 +95,7 @@ await foreach (var page in extractor.ExtractPagesAsync(
 }
 ```
 
-The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a stored script is not required to fill it; every other field still is.
+The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a script is not required to fill it, even when the schema lists it in `required`; every other field still is.
 
 Pass a `template` so every page reuses the first page's script instead of each page costing a model call. The
 crawl ends at the last page, after `maxPages` (default 10), or when a link is not http(s), leaves the first page's

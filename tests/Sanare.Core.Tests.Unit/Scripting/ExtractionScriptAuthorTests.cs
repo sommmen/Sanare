@@ -21,6 +21,13 @@ public class ExtractionScriptAuthorTests
     }
 
     [Fact]
+    public void Instructions_OnlyLetFieldsOutsideRequiredBeNull()
+    {
+        Assert.Contains("Every field not listed in a \"required\" array of the schema is nullable.", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.Contains("A required field must be filled", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildPrompt_ForANewScriptMentionsNoPreviousScript()
     {
         var prompt = ExtractionScriptAuthor.BuildPrompt(Url, SchemaJson.Create<Product>(), previousFailure: null);

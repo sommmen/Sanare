@@ -41,23 +41,42 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
     /// </param>
     /// <param name="timeout">How long the script may run; <see cref="DefaultTimeout"/> when omitted.</param>
     /// <param name="cancellationToken">Cancels the run.</param>
+    /// <remarks>
+    /// A property the schema lists in <c>required</c> must be present and filled: not <c>null</c>, not a blank string and
+    /// not an empty array. A missing key fails as <see cref="ScriptFailure.InvalidOutput"/>, an empty value as
+    /// <see cref="ScriptFailure.RequiredFieldEmpty"/>.
+    /// </remarks>
     /// <exception cref="ScriptBrokenException">The script no longer produces data for the schema.</exception>
-    public async Task<JsonElement> RunAsync(
+    public Task<JsonElement> RunAsync(
         string script,
         Uri url,
         JsonElement schema,
         IReadOnlyCollection<string>? expectedFields = null,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunAsync(script, url, schema, expectedFields, optionalPaths: null, timeout, cancellationToken);
+
+    internal async Task<JsonElement> RunAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        IReadOnlyCollection<string>? expectedFields,
+        IReadOnlyCollection<string>? optionalPaths,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
         ArgumentNullException.ThrowIfNull(url);
 
         var output = await ExecuteAsync(script, url, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
-        return Validate(output, schema, expectedFields);
+        return Validate(output, schema, expectedFields, optionalPaths);
     }
 
-    internal static JsonElement Validate(string? output, JsonElement schema, IReadOnlyCollection<string>? expectedFields = null)
+    internal static JsonElement Validate(
+        string? output,
+        JsonElement schema,
+        IReadOnlyCollection<string>? expectedFields = null,
+        IReadOnlyCollection<string>? optionalPaths = null)
     {
         JsonElement result;
         try
@@ -76,6 +95,14 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             throw new ScriptBrokenException(
                 ScriptFailure.InvalidOutput,
                 $"The script's output does not match the schema:\n{string.Join('\n', problems)}");
+        }
+
+        var emptyRequired = JsonSchemaChecker.EmptyRequired(result, schema, optionalPaths);
+        if (emptyRequired.Count > 0)
+        {
+            throw new ScriptBrokenException(
+                ScriptFailure.RequiredFieldEmpty,
+                $"Required fields are empty: {string.Join(", ", emptyRequired)}. The page probably changed, or the script does not read them.");
         }
 
         if (JsonSchemaChecker.IsEmpty(result))

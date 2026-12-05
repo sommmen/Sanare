@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
@@ -89,7 +90,51 @@ public class PlaywrightScriptRunnerTests
         var exception = Assert.Throws<ScriptBrokenException>(() =>
             PlaywrightScriptRunner.Validate("""{"products":[]}""", SchemaJson.Create<CategoryPage>(), ["$.products"]));
 
-        Assert.Equal(ScriptFailure.NoData, exception.Failure);
+        Assert.Equal(ScriptFailure.RequiredFieldEmpty, exception.Failure);
+        Assert.Contains("$.products", exception.Message, StringComparison.Ordinal);
+    }
+
+    private static readonly JsonElement TitledSchema = SchemaJson.Parse("""
+        {"type":"object","required":["title"],"properties":{"title":{"type":["string","null"]},"price":{"type":["number","null"]},
+          "products":{"type":["array","null"],"items":{"type":"object","required":["name"],"properties":{"name":{"type":["string","null"]}}}}}}
+        """);
+
+    [Theory]
+    [InlineData("""{"title":null,"price":5}""", "$.title")]
+    [InlineData("""{"title":"  ","price":5}""", "$.title")]
+    [InlineData("""{"title":null,"price":null}""", "$.title")]
+    [InlineData("""{"title":"T","products":[{"name":"A"},{"name":""}]}""", "$.products[1].name")]
+    public void Validate_FlagsAnEmptyRequiredFieldBeforeAnEmptyResult(string output, string path)
+    {
+        var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.Validate(output, TitledSchema));
+
+        Assert.Equal(ScriptFailure.RequiredFieldEmpty, exception.Failure);
+        Assert.StartsWith($"Required fields are empty: {path}.", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_NamesEveryEmptyRequiredField()
+    {
+        var exception = Assert.Throws<ScriptBrokenException>(() =>
+            PlaywrightScriptRunner.Validate("""{"title":"","products":[{"name":null}]}""", TitledSchema));
+
+        Assert.StartsWith("Required fields are empty: $.title, $.products[0].name.", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Validate_AcceptsEmptyOptionalFieldsAndSkipsOptionalPaths()
+    {
+        PlaywrightScriptRunner.Validate("""{"title":"T","price":null,"products":null}""", TitledSchema);
+        PlaywrightScriptRunner.Validate("""{"title":null,"price":5}""", TitledSchema, optionalPaths: ["$.title"]);
+    }
+
+    [Fact]
+    public void Validate_StillReportsAnAbsentRequiredKeyAsInvalidOutput()
+    {
+        var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.Validate("""{"price":5}""", TitledSchema));
+
+        Assert.Equal(ScriptFailure.InvalidOutput, exception.Failure);
+        Assert.Contains("$.title is required.", exception.Message, StringComparison.Ordinal);
     }
 
     [Fact]

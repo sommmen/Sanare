@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Sanare.Core.Agents;
 using Sanare.Core.Extraction;
@@ -100,6 +101,80 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
 
         Assert.StartsWith($"rejected ({ScriptFailure.Compilation})", exception.LastRejection, StringComparison.Ordinal);
         Assert.Null(store.Find(site.Url, SchemaJson.Create<Product>()));
+    }
+
+    private const string StaleNameScript = ScriptHeader + """
+
+        return JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["name"] = await Text("#product-name"),
+            ["sku"] = await Text("[data-field=article]"),
+        });
+        """;
+
+    private const string FixedNameScript = ScriptHeader + """
+
+        return JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["name"] = await Text(".product-title"),
+            ["sku"] = await Text("[data-field=article]"),
+        });
+        """;
+
+    private static readonly JsonElement NamedSchema = SchemaJson.Parse("""
+        {"type":"object","required":["name"],"properties":{"name":{"type":["string","null"]},"sku":{"type":["string","null"]},
+          "nextPage":{"type":["string","null"]}}}
+        """);
+
+    [Fact]
+    public async Task ExtractAsync_RepairsAStoredScriptWhoseRequiredFieldComesBackEmptyAndRejectsADraftThatLeavesItEmpty()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        store.Save(site.Url, NamedSchema, StaleNameScript);
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(SubmitTool, StaleNameScript),
+            ScriptedChatClient.CallsTool(SubmitTool, FixedNameScript),
+            ScriptedChatClient.Says("Fixed."));
+        var extractor = Extractor(model, chromium, store);
+        extractor.MaxRewrites = 1;
+
+        var repaired = await extractor.ExtractAsync(site.Url, NamedSchema, ct);
+
+        Assert.Equal(ExtractionSource.Repaired, repaired.Source);
+        Assert.Equal(ScriptFailure.RequiredFieldEmpty, repaired.Breakage?.Failure);
+        Assert.Contains("$.name", repaired.Breakage?.Message, StringComparison.Ordinal);
+        Assert.Equal(fixture.Name, repaired.Data.GetProperty("name").GetString());
+        var rejection = model.Calls[1].SelectMany(message => message.Contents).OfType<FunctionResultContent>().Single();
+        Assert.StartsWith($"rejected ({ScriptFailure.RequiredFieldEmpty})", rejection.Result?.ToString(), StringComparison.Ordinal);
+        Assert.Equal(2, store.History(site.Url, NamedSchema).Count);
+    }
+
+    [Fact]
+    public async Task ExtractPagesAsync_DoesNotRequireARequiredNextPageLinkOnTheLastPage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse("""{"type":"object","required":["name","nextPage"],"properties":{"name":{"type":["string","null"]},"nextPage":{"type":["string","null"]}}}""");
+        var script = ScriptHeader + """
+
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Text(".product-title"), ["nextPage"] = null });
+            """;
+        var model = new ScriptedChatClient(ScriptedChatClient.CallsTool(SubmitTool, script), ScriptedChatClient.Says("Submitted."));
+        var extractor = Extractor(model, chromium, store);
+
+        var authored = await extractor.ExtractPagesAsync(site.Url, schema, _ => null, template: "listing", cancellationToken: ct).ToListAsync(ct);
+        var stored = await extractor.ExtractPagesAsync(site.Url, schema, _ => null, template: "listing", cancellationToken: ct).ToListAsync(ct);
+
+        Assert.Equal(ExtractionSource.Authored, Assert.Single(authored).Source);
+        Assert.Equal(ExtractionSource.StoredScript, Assert.Single(stored).Source);
+        Assert.Equal(fixture.Name, stored[0].Data.GetProperty("name").GetString());
     }
 
     private static ScriptedExtractor Extractor(ScriptedChatClient model, ThrottledChromium chromium, ScriptStore store)

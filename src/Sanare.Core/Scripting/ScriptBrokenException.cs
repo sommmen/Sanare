@@ -25,6 +25,12 @@ public enum ScriptFailure
     /// The page answered 429, 403 or a 5xx error, so the site is rate limiting or failing; the script may well still work.
     /// </summary>
     Throttled,
+
+    /// <summary>
+    /// A field the schema lists in <c>required</c> came back <c>null</c>, blank or as an empty array, so the record is
+    /// incomplete and the page has probably changed.
+    /// </summary>
+    RequiredFieldEmpty,
 }
 
 /// <summary>Thrown when an extraction script no longer produces data for its schema.</summary>
