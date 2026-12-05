@@ -23,7 +23,12 @@ public enum ExtractionSource
 /// <param name="Script">The script that produced it.</param>
 /// <param name="Breakage">Why the previous script broke, when it was repaired.</param>
 /// <param name="Usage">What the agent run that authored or repaired the script cost, when the harness reports it; <see langword="null"/> when no model was called.</param>
-public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, StoredScript Script, ScriptBrokenException? Breakage = null, UsageDetails? Usage = null);
+public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, StoredScript Script, ScriptBrokenException? Breakage = null, UsageDetails? Usage = null)
+{
+    /// <summary>Gets which fields of <see cref="Data"/> are filled and which values break their schema keywords, observed once per leaf path; see <see cref="ExtractionQuality"/>.</summary>
+    /// <remarks>Set on every result <see cref="ScriptedExtractor"/> returns, whatever its <see cref="Source"/>; <see cref="ExtractionQuality.Empty"/> when built elsewhere.</remarks>
+    public ExtractionQuality Quality { get; init; } = ExtractionQuality.Empty;
+}
 
 /// <summary>
 /// Extracts a schema from a page by running a stored Playwright script, so repeated extraction costs no model tokens.
@@ -64,7 +69,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
             ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
-        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage);
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality };
     }
 
     /// <summary>Extracts data matching an arbitrary JSON <paramref name="schema"/> from <paramref name="url"/>.</summary>
@@ -199,7 +204,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var data = await runner.RunAsync(stored.Script, url, schema, expected, OptionalPaths(optionalPath), timeout: null, cancellationToken)
             .ConfigureAwait(false);
         RecordVerification(url, schema, template);
-        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored);
+        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = JsonSchemaChecker.Observe(data, schema) };
     }
 
     // The data is already extracted; failing to note which pages the script works on must not fail the extraction.
@@ -246,6 +251,9 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
             failure is null ? null : $"The previous script broke on {url}: {failure}",
             template);
-        return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage, authored.Usage);
+        return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage, authored.Usage)
+        {
+            Quality = JsonSchemaChecker.Observe(authored.SampleData, schema),
+        };
     }
 }

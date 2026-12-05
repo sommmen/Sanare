@@ -38,6 +38,8 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.Equal(authored.Script.Commit, Assert.Single(store.History(site.Url, schema)).Commit);
         Assert.Equal(120, authored.Usage?.InputTokenCount);
         Assert.Equal(30, authored.Usage?.OutputTokenCount);
+        Assert.Contains("$.name", authored.Quality.FilledPaths);
+        Assert.Empty(authored.Quality.Issues);
 
         var second = ProductFixture.Random() with { OnSale = false };
         site.Html = second.Html;
@@ -47,6 +49,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.Equal(ExtractionSource.StoredScript, scripted.Source);
         Assert.Equal(second.Name, scripted.Data.Name);
         Assert.Empty(unused.Calls);
+        Assert.Contains("$.name", scripted.Quality.FilledPaths);
 
         site.Html = second.RedesignedHtml;
         var repairing = new ScriptedChatClient(
@@ -58,6 +61,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.Equal(ScriptFailure.NoData, repaired.Breakage?.Failure);
         Assert.Equal(second.Name, repaired.Data.Name);
         Assert.Equal(second.Price, repaired.Data.Price);
+        Assert.Contains("$.price", repaired.Quality.FilledPaths);
         Assert.Equal(2, store.History(site.Url, schema).Count);
         var prompt = string.Concat(repairing.Calls[0].Where(message => message.Role == ChatRole.User).Select(message => message.Text));
         Assert.Contains("#product-name", prompt, StringComparison.Ordinal);

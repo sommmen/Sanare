@@ -374,4 +374,117 @@ public class JsonSchemaCheckerTests
         Assert.Equal(
             ["$.name", "$.rating", "$.tags"],
             JsonSchemaChecker.FilledPaths(Json("""{"name":"Widget","price":null,"inStock":true,"rating":0,"tags":["a"],"ean":" "}""")));
+
+    private static readonly JsonElement CatalogSchema = SchemaJson.Parse("""
+        {"type":"object","properties":{
+          "title":{"type":["string","null"],"pattern":"\\S+\\s+\\S"},
+          "items":{"type":["array","null"],"items":{"type":"object","properties":{
+            "sku":{"type":["string","null"]},"price":{"type":["number","null"],"minimum":1,"maximum":500},
+            "sizes":{"type":["array","null"],"items":{"type":["string","null"]}}}}}}}
+        """);
+
+    private static FieldObservation Field(ExtractionQuality quality, string path) => Assert.Single(quality.Fields, field => field.Path == path);
+
+    [Fact]
+    public void Observe_FoldsListItemsIntoOnePathAndReportsPartlyFilledFields()
+    {
+        var quality = JsonSchemaChecker.Observe(
+            Json("""{"title":"Blue mug","items":[{"sku":"A-1","price":12,"sizes":["S","M"]},{"sku":" ","price":null,"sizes":[]},{"price":7}]}"""),
+            CatalogSchema);
+
+        Assert.Equal(["$.title", "$.items[].sku", "$.items[].price", "$.items[].sizes[]", "$.items[].sizes", "$.items"], quality.FilledPaths);
+        Assert.Equal((3, 1, FillLevel.Partial), (Field(quality, "$.items[].sku").Count, Field(quality, "$.items[].sku").Filled, Field(quality, "$.items[].sku").Fill));
+        Assert.Equal((3, 2), (Field(quality, "$.items[].price").Count, Field(quality, "$.items[].price").Filled));
+        Assert.Equal((2, 2, FillLevel.Full), (Field(quality, "$.items[].sizes[]").Count, Field(quality, "$.items[].sizes[]").Filled, Field(quality, "$.items[].sizes[]").Fill));
+        Assert.Equal(FillLevel.Full, Field(quality, "$.title").Fill);
+        Assert.Empty(quality.Issues);
+    }
+
+    [Theory]
+    [InlineData("""{"v":null}""")]
+    [InlineData("""{"v":"  "}""")]
+    [InlineData("""{"v":[]}""")]
+    [InlineData("""{"v":[null,""]}""")]
+    [InlineData("""{"v":{}}""")]
+    [InlineData("""{"v":true}""")]
+    [InlineData("""{"v":false}""")]
+    public void Observe_ReportsEmptyValuesAndBooleansAsNotFilled(string json)
+    {
+        var quality = JsonSchemaChecker.Observe(Json(json), SchemaJson.Parse("{}"));
+
+        Assert.Equal(FillLevel.Empty, Field(quality, "$.v").Fill);
+        Assert.Empty(quality.FilledPaths);
+    }
+
+    [Fact]
+    public void Observe_KeepsOneEntryPerPathHoweverLongTheList()
+    {
+        var items = string.Join(",", Enumerable.Range(0, 500).Select(index => $$"""{"sku":"S-{{index}}","price":{{index % 50 + 1}}}"""));
+
+        var quality = JsonSchemaChecker.Observe(Json($$"""{"items":[{{items}}]}"""), CatalogSchema);
+
+        Assert.Equal(["$.items[].sku", "$.items[].price", "$.items"], quality.Fields.Select(field => field.Path));
+        Assert.Equal(500, Field(quality, "$.items[].sku").Count);
+    }
+
+    [Fact]
+    public void Observe_KeepsOnlyAHashAndALengthBucketOfLongText()
+    {
+        var description = string.Concat(Enumerable.Repeat("A sturdy ceramic mug that keeps coffee warm. ", 100));
+        var schema = SchemaJson.Parse("{}");
+
+        var quality = JsonSchemaChecker.Observe(Json($$"""{"description":"{{description}}"}"""), schema);
+        var same = JsonSchemaChecker.Observe(Json($$"""{"description":"{{description}}"}"""), schema);
+        var other = JsonSchemaChecker.Observe(Json($$"""{"description":"{{description}}!"}"""), schema);
+
+        var field = Field(quality, "$.description");
+        Assert.Equal(8192, field.LengthBucket);
+        Assert.Matches("^[0-9a-f]{16}$", field.Fingerprint);
+        Assert.Equal(field.Fingerprint, Field(same, "$.description").Fingerprint);
+        Assert.NotEqual(field.Fingerprint, Field(other, "$.description").Fingerprint);
+        Assert.DoesNotContain("ceramic", quality.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("ceramic", JsonSerializer.Serialize(quality), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Observe_TellsListsApartByTheirItems()
+    {
+        var first = JsonSchemaChecker.Observe(Json("""{"items":[{"sku":"A"},{"sku":"B"}]}"""), CatalogSchema);
+        var second = JsonSchemaChecker.Observe(Json("""{"items":[{"sku":"A"},{"sku":"C"}]}"""), CatalogSchema);
+
+        Assert.NotEqual(Field(first, "$.items[].sku").Fingerprint, Field(second, "$.items[].sku").Fingerprint);
+        Assert.Equal(Field(first, "$.items").Fingerprint, Field(second, "$.items").Fingerprint);
+    }
+
+    [Fact]
+    public void Observe_RecordsKeywordViolationsWithPathAndReasonWithoutTheValue()
+    {
+        var quality = JsonSchemaChecker.Observe(
+            Json("""{"title":"Mug","items":[{"price":900},{"price":12},{"price":0.5}]}"""),
+            CatalogSchema);
+
+        var title = Assert.Single(quality.Issues, issue => issue.Path == "$.title");
+        Assert.Equal(("pattern", 1), (title.Keyword, title.Count));
+        Assert.DoesNotContain("Mug", title.Reason, StringComparison.Ordinal);
+        Assert.Equal(1, Assert.Single(quality.Issues, issue => issue.Keyword == "maximum").Count);
+        Assert.Equal(1, Assert.Single(quality.Issues, issue => issue.Keyword == "minimum").Count);
+        Assert.All(quality.Issues.Where(issue => issue.Keyword != "pattern"), issue => Assert.Equal("$.items[].price", issue.Path));
+        Assert.Equal((3, 1), (Field(quality, "$.items[].price").Count, Field(quality, "$.items[].price").Valid));
+        Assert.Equal(0, Field(quality, "$.title").Valid);
+    }
+
+    [Fact]
+    public void Observe_FollowsReferencesAndTheMatchingAlternative()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","$defs":{"code":{"type":"string","enum":["A","B"]}},"properties":{
+              "code":{"$ref":"#/$defs/code"},
+              "size":{"anyOf":[{"type":"number","maximum":10},{"type":"string","format":"date"}]}}}
+            """);
+
+        var quality = JsonSchemaChecker.Observe(Json("""{"code":"Z","size":"not a date"}"""), schema);
+
+        Assert.Equal(["enum"], quality.Issues.Where(issue => issue.Path == "$.code").Select(issue => issue.Keyword));
+        Assert.DoesNotContain(quality.Issues, issue => issue.Path == "$.size");
+    }
 }
