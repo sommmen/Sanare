@@ -137,6 +137,29 @@ public class PlaywrightScriptRunnerTests
         Assert.Contains("$.title is required.", exception.Message, StringComparison.Ordinal);
     }
 
+    private static readonly JsonElement PlausibleSchema = SchemaJson.Parse("""
+        {"type":"object","required":["sku"],"properties":{"sku":{"type":"string","pattern":"^[A-Z]+$"},
+          "price":{"type":["number","null"],"minimum":50,"maximum":5000}}}
+        """);
+
+    [Fact]
+    public void Validate_AcceptsAnImplausibleOptionalValueAndKeepsIt()
+    {
+        var data = PlaywrightScriptRunner.Validate("""{"sku":"ABC","price":3}""", PlausibleSchema);
+
+        Assert.Equal(3, data.GetProperty("price").GetInt32());
+    }
+
+    [Theory]
+    [InlineData("""{"sku":"abc","price":100}""")]
+    [InlineData("""{"sku":"ABC","price":"cheap"}""")]
+    public void Validate_StillFailsAHardViolationAsInvalidOutput(string output)
+    {
+        var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.Validate(output, PlausibleSchema));
+
+        Assert.Equal(ScriptFailure.InvalidOutput, exception.Failure);
+    }
+
     [Fact]
     public void Validate_AcceptsOutputThatStillFillsTheExpectedFields() =>
         PlaywrightScriptRunner.Validate("""{"name":"Gadget","price":1.5}""", SchemaJson.Create<Product>(), ["$.name", "$.price"]);

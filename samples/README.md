@@ -155,7 +155,7 @@ accept `--schema`; only `single` accepts `--expect`.
 | File | Use |
 | --- | --- |
 | [`page-outline.schema.json`](Sanare.Sample/Schemas/page-outline.schema.json) | A small JSON Schema for any page's outline, for `single <url> --schema`. It requires `title`, so a run that leaves it null or blank fails and repairs the script. |
-| [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the Lenovo Yoga Tab Gen 2 product page, for `single <url> --schema`. It requires the product `name`; every other field may stay null. |
+| [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the Lenovo Yoga Tab Gen 2 product page, for `single <url> --schema`. It requires the product `name`; every other field may stay null, and `title`, `price` and `battery.capacityMah` carry soft plausibility rules (see [extraction schemas](../docs/extraction-schemas.md)). |
 | [`lenovo-yoga-tab-gen-2.expected.json`](Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json) | Hand-checked data for that page, for `single <url> --expect`, which lists every field that differs. |
 
 Without `--schema`, `single` uses the

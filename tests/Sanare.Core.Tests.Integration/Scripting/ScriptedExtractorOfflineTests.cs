@@ -69,6 +69,38 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtractAsync_WithOnlySoftViolations_KeepsTheStoredScriptAndRecordsTheIssues()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse("""
+            {"type":"object","required":["name"],"properties":{"name":{"type":["string","null"]},
+              "sku":{"type":["string","null"],"pattern":"^\\d+$"},"price":{"type":["number","null"],"minimum":100000}}}
+            """);
+        var authoring = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original),
+            ScriptedChatClient.Says("Submitted."));
+
+        var authored = await Extractor(authoring, chromium, store).ExtractAsync(site.Url, schema, ct);
+
+        Assert.Equal(ExtractionSource.Authored, authored.Source);
+        Assert.Equal(fixture.Name, authored.Data.GetProperty("name").GetString());
+        Assert.Equal(["sku", "price"], authored.Quality.Issues.Select(issue => issue.Path[2..]));
+
+        var unused = new ScriptedChatClient();
+        var stored = await Extractor(unused, chromium, store).ExtractAsync(site.Url, schema, ct);
+
+        Assert.Equal(ExtractionSource.StoredScript, stored.Source);
+        Assert.Null(stored.Breakage);
+        Assert.Empty(unused.Calls);
+        Assert.Equal([("$.sku", "pattern"), ("$.price", "minimum")], stored.Quality.Issues.Select(issue => (issue.Path, issue.Keyword)));
+        Assert.Single(store.History(site.Url, schema));
+    }
+
+    [Fact]
     public async Task ExtractAsync_WhenTheRewriteBudgetIsSpent_ReportsTheBrokenScriptWithoutCallingTheModel()
     {
         var ct = TestContext.Current.CancellationToken;

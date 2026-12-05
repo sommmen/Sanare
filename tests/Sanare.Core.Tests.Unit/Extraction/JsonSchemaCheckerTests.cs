@@ -117,7 +117,7 @@ public class JsonSchemaCheckerTests
     [Fact]
     public void Check_ReportsValuesOutsideAnEnum()
     {
-        var schema = SchemaJson.Parse("""{"type":"object","properties":{"size":{"type":["string","null"],"enum":["S","M",null]}}}""");
+        var schema = SchemaJson.Parse("""{"type":"object","required":["size"],"properties":{"size":{"type":["string","null"],"enum":["S","M",null]}}}""");
 
         Assert.Empty(JsonSchemaChecker.Check(Json("""{"size":"M"}"""), schema));
         Assert.Single(JsonSchemaChecker.Check(Json("""{"size":"XL"}"""), schema));
@@ -208,7 +208,7 @@ public class JsonSchemaCheckerTests
     [InlineData("", false)]
     public void Check_ValidatesTheUriFormat(string value, bool valid)
     {
-        var schema = SchemaJson.Parse("""{"type":"object","properties":{"url":{"type":["string","null"],"format":"uri"}}}""");
+        var schema = SchemaJson.Parse("""{"type":"object","required":["url"],"properties":{"url":{"type":["string","null"],"format":"uri"}}}""");
         var json = JsonSerializer.Serialize(new { url = value });
 
         Assert.Equal(valid, JsonSchemaChecker.Check(Json(json), schema).Count == 0);
@@ -270,7 +270,7 @@ public class JsonSchemaCheckerTests
     [InlineData("""{"sku":null}""", true)]
     public void Check_MatchesPatternsAnywhereInTheString(string json, bool valid)
     {
-        var schema = SchemaJson.Parse("""{"type":"object","properties":{"sku":{"type":["string","null"],"pattern":"^[A-Z]{2}-\\d+$"}}}""");
+        var schema = SchemaJson.Parse("""{"type":"object","required":["sku"],"properties":{"sku":{"type":["string","null"],"pattern":"^[A-Z]{2}-\\d+$"}}}""");
 
         Assert.Equal(valid, JsonSchemaChecker.Check(Json(json), schema).Count == 0);
     }
@@ -313,8 +313,8 @@ public class JsonSchemaCheckerTests
     public void Check_ValidatesAListPageOfProducts()
     {
         var schema = SchemaJson.Parse("""
-            {"type":"object","properties":{"products":{"type":"array","items":{"type":"object","additionalProperties":false,
-              "required":["name","url"],"properties":{"name":{"type":"string"},"url":{"type":"string","format":"uri"},
+            {"type":"object","required":["products"],"properties":{"products":{"type":"array","items":{"type":"object","additionalProperties":false,
+              "required":["name","url","price","sku"],"properties":{"name":{"type":"string"},"url":{"type":"string","format":"uri"},
               "price":{"type":["number","null"],"minimum":0},"sku":{"type":["string","null"],"pattern":"^[A-Z0-9-]+$"}}}}}}
             """);
 
@@ -323,7 +323,7 @@ public class JsonSchemaCheckerTests
             """), schema));
 
         var problems = JsonSchemaChecker.Check(Json("""
-            {"products":[{"name":"A","url":"https://shop.test/a","price":-1},{"name":"B","url":"/b","sku":"b 2"},{"name":"C","link":"https://shop.test/c"}]}
+            {"products":[{"name":"A","url":"https://shop.test/a","price":-1,"sku":null},{"name":"B","url":"/b","price":null,"sku":"b 2"},{"name":"C","link":"https://shop.test/c","price":null,"sku":null}]}
             """), schema);
 
         Assert.Equal(5, problems.Count);
@@ -334,6 +334,88 @@ public class JsonSchemaCheckerTests
         Assert.Contains("$.products[2].link is not allowed by the schema.", problems);
     }
 
+    [Fact]
+    public void Check_LeavesValueKeywordViolationsOnOptionalPropertiesToObserve()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","required":["id"],"properties":{"id":{"type":"string","pattern":"^[a-z]+$"},
+              "size":{"type":["string","null"],"enum":["S","M"]},"price":{"type":["number","null"],"minimum":50,"maximum":5000},
+              "url":{"type":["string","null"],"format":"uri"},"title":{"type":["string","null"],"pattern":"\\S+\\s+\\S","minLength":3}}}
+            """);
+        var data = Json("""{"id":"abc","size":"XL","price":3,"url":"nope","title":"x"}""");
+
+        Assert.Empty(JsonSchemaChecker.Check(data, schema));
+        Assert.Equal(["enum", "minimum", "format", "minLength", "pattern"], JsonSchemaChecker.Observe(data, schema).Issues.Select(issue => issue.Keyword));
+        Assert.Single(JsonSchemaChecker.Check(Json("""{"id":"ABC"}"""), schema));
+    }
+
+    [Fact]
+    public void Check_KeepsStructureHardOnOptionalProperties()
+    {
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"price":{"type":["number","null"],"minimum":5},"tags":{"type":["array","null"],"items":{"type":"string"}}}}""");
+
+        Assert.Single(JsonSchemaChecker.Check(Json("""{"price":"cheap"}"""), schema));
+        Assert.Single(JsonSchemaChecker.Check(Json("""{"tags":[1]}"""), schema));
+    }
+
+    [Fact]
+    public void Check_InheritsSoftnessFromAnOptionalListIntoItsItems()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","properties":{"products":{"type":["array","null"],"items":{"type":"object","required":["name"],
+              "properties":{"name":{"type":"string","maxLength":3}}}}}}
+            """);
+        var data = Json("""{"products":[{"name":"Widget"}]}""");
+
+        Assert.Empty(JsonSchemaChecker.Check(data, schema));
+        var issue = Assert.Single(JsonSchemaChecker.Observe(data, schema).Issues);
+        Assert.Equal(("$.products[].name", "maxLength"), (issue.Path, issue.Keyword));
+    }
+
+    [Fact]
+    public void Check_KeepsValueKeywordsInsideAlternativesHard()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","properties":{"size":{"oneOf":[{"type":"integer","minimum":10},{"type":"string","maxLength":2}]}}}
+            """);
+
+        Assert.Empty(JsonSchemaChecker.Check(Json("""{"size":12}"""), schema));
+        Assert.Single(JsonSchemaChecker.Check(Json("""{"size":3}"""), schema));
+        Assert.Single(JsonSchemaChecker.Check(Json("""{"size":"long"}"""), schema));
+    }
+
+    [Theory]
+    [InlineData("minLength", 3, "\"ab\"", false)]
+    [InlineData("minLength", 3, "\"abc\"", true)]
+    [InlineData("maxLength", 3, "\"abcd\"", false)]
+    [InlineData("maxLength", 3, "\"abc\"", true)]
+    [InlineData("maxLength", 2, "\"😀😀\"", true)]
+    [InlineData("minLength", 3, "\"😀😀\"", false)]
+    [InlineData("minLength", 1, "null", true)]
+    [InlineData("minItems", 2, "[1]", false)]
+    [InlineData("minItems", 2, "[1,2]", true)]
+    [InlineData("maxItems", 1, "[1,2]", false)]
+    [InlineData("maxItems", 2, "[1,2]", true)]
+    [InlineData("minItems", 1, "null", true)]
+    public void Check_EnforcesLengthAndSizeKeywordsOnRequiredValues(string keyword, int bound, string value, bool valid)
+    {
+        var schema = SchemaJson.Parse($$"""{"type":["string","array","null"],"{{keyword}}":{{bound}}}""");
+
+        Assert.Equal(valid, JsonSchemaChecker.Check(Json(value), schema).Count == 0);
+    }
+
+    [Fact]
+    public void Observe_RecordsLengthAndSizeViolationsOnOptionalValues()
+    {
+        var schema = SchemaJson.Parse("""
+            {"type":"object","properties":{"title":{"type":["string","null"],"minLength":3},"images":{"type":["array","null"],"minItems":1,"maxItems":2}}}
+            """);
+
+        var quality = JsonSchemaChecker.Observe(Json("""{"title":"😀😀","images":[]}"""), schema);
+
+        Assert.Equal([("$.title", "minLength"), ("$.images", "minItems")], quality.Issues.Select(issue => (issue.Path, issue.Keyword)));
+        Assert.Empty(JsonSchemaChecker.Observe(Json("""{"title":null,"images":null}"""), schema).Issues);
+    }
     [Fact]
     public void Check_AcceptsAnEmptyListWhenTheSchemaAllowsIt()
     {
