@@ -235,7 +235,7 @@ Options shared by the commands that write scripts (`single`, `pages`, `batch`, `
 | `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
 | `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |
 | `--max-rewrites <n>`, `--rewrite-window <span>` | `MaxRewrites` and `RewriteWindow`, the rewrite budget of one script | 3 per 1 day |
-| `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter`; the sample then launches each backend itself (the 45 second retry of a taken CloakBrowser seat does not apply), and an `external` browser is not throttled | library defaults |
+| `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter` through `BrowserLauncher.LaunchAsync(order, headless, rateLimiter)`, which keeps the skip reasons and the retry of a taken CloakBrowser seat; an `external` browser is not throttled | library defaults |
 ## Rate limiting
 
 Every page navigation is paced per host so Sanare does not hammer a site or get

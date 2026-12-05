@@ -1,4 +1,5 @@
 using Sanare.Core.Browser;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Unit.Browser;
 
@@ -74,7 +75,8 @@ public class BrowserLauncherTests
         await using var browser = await WithCloakBrowserLicenseAsync(() => BrowserLauncher.LaunchAsync(
             [BrowserBackend.CloakBrowser],
             true,
-            (backend, _, _) =>
+            null,
+            (backend, _, _, _) =>
             {
                 attempts.Add(backend);
                 return attempts.Count < 3
@@ -90,6 +92,54 @@ public class BrowserLauncherTests
     }
 
     [Fact]
+    public async Task LaunchAsync_HandsTheLimiterToEveryBackendItTriesAcrossSeatRetries()
+    {
+        var limiter = new HostRateLimiter(new RateLimitOptions { MinDelay = TimeSpan.FromMilliseconds(5) });
+        var seen = new List<(BrowserBackend Backend, HostRateLimiter? Limiter)>();
+        var expected = new StubSession();
+
+        await using var browser = await WithCloakBrowserLicenseAsync(() => BrowserLauncher.LaunchAsync(
+            [BrowserBackend.CloakBrowser, BrowserBackend.Scrapling],
+            true,
+            limiter,
+            (backend, _, passed, _) =>
+            {
+                seen.Add((backend, passed));
+                return seen.Count switch
+                {
+                    1 => Task.FromException<IBrowserSession>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key.")),
+                    2 => Task.FromException<IBrowserSession>(new InvalidOperationException("Chromium is missing.")),
+                    _ => Task.FromResult<IBrowserSession>(expected),
+                };
+            },
+            TimeSpan.FromSeconds(30),
+            TimeSpan.FromMilliseconds(1),
+            TestContext.Current.CancellationToken));
+
+        Assert.Same(expected, browser);
+        Assert.Equal([BrowserBackend.CloakBrowser, BrowserBackend.Scrapling, BrowserBackend.CloakBrowser], seen.Select(attempt => attempt.Backend));
+        Assert.All(seen, attempt => Assert.Same(limiter, attempt.Limiter));
+    }
+
+    [Fact]
+    public async Task LaunchAsync_WithALimiterStillSkipsUnconfiguredBackends()
+    {
+        var license = Environment.GetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable);
+        Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, null);
+        try
+        {
+            var failure = await Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
+                [BrowserBackend.CloakBrowser], true, new HostRateLimiter(), TestContext.Current.CancellationToken));
+
+            Assert.Contains(BrowserLauncher.CloakBrowserLicenseVariable, Assert.Single(failure.InnerExceptions).Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(BrowserLauncher.CloakBrowserLicenseVariable, license);
+        }
+    }
+
+    [Fact]
     public async Task LaunchAsync_GivesUpOnATakenSeatAfterTheTimeout()
     {
         var attempts = 0;
@@ -97,7 +147,8 @@ public class BrowserLauncherTests
         var failure = await WithCloakBrowserLicenseAsync(() => Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
             [BrowserBackend.CloakBrowser],
             true,
-            (_, _, _) =>
+            null,
+            (_, _, _, _) =>
             {
                 attempts++;
                 return Task.FromException<IBrowserSession>(new CloakBrowser.CloakBrowserLicenseError("Session limit reached for this key."));
@@ -118,7 +169,8 @@ public class BrowserLauncherTests
         await WithCloakBrowserLicenseAsync(() => Assert.ThrowsAsync<AggregateException>(() => BrowserLauncher.LaunchAsync(
             [BrowserBackend.CloakBrowser],
             true,
-            (_, _, _) =>
+            null,
+            (_, _, _, _) =>
             {
                 attempts++;
                 return Task.FromException<IBrowserSession>(new InvalidOperationException("Chromium is missing."));

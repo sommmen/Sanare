@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Browser;
 
@@ -58,12 +59,34 @@ public static class BrowserLauncher
         IReadOnlyList<BrowserBackend>? order = null,
         bool headless = true,
         CancellationToken cancellationToken = default) =>
-        LaunchAsync(order, headless, LaunchInOrderAsync, SeatRetryTimeout, SeatRetryInterval, cancellationToken);
+        LaunchAsync(order, headless, rateLimiter: null, cancellationToken);
+
+    /// <summary>Launches the first backend in <paramref name="order"/> that starts, pacing its page requests with <paramref name="rateLimiter"/>.</summary>
+    /// <param name="order">Backends to try in turn; <see cref="DefaultOrder"/> when omitted.</param>
+    /// <param name="headless">Whether to run without a window; ignored for <see cref="BrowserBackend.External"/>.</param>
+    /// <param name="rateLimiter">Paces and backs off the launched browser's requests per host, so one limiter can be shared by several browsers; a limiter with <see cref="RateLimitOptions.Default"/> when <see langword="null"/>. Not applied to <see cref="BrowserBackend.External"/>, which is not launched by Sanare.</param>
+    /// <param name="cancellationToken">Cancels the launch.</param>
+    /// <remarks>Skips backends and retries a taken CloakBrowser seat exactly as <see cref="LaunchAsync(IReadOnlyList{BrowserBackend}?, bool, CancellationToken)"/> does.</remarks>
+    /// <exception cref="AggregateException">No backend could be launched; holds each backend's failure.</exception>
+    public static Task<IBrowserSession> LaunchAsync(
+        IReadOnlyList<BrowserBackend>? order,
+        bool headless,
+        HostRateLimiter? rateLimiter,
+        CancellationToken cancellationToken = default) =>
+        LaunchAsync(
+            order,
+            headless,
+            rateLimiter,
+            LaunchInOrderAsync,
+            SeatRetryTimeout,
+            SeatRetryInterval,
+            cancellationToken);
 
     internal static async Task<IBrowserSession> LaunchAsync(
         IReadOnlyList<BrowserBackend>? order,
         bool headless,
-        Func<BrowserBackend, bool, CancellationToken, Task<IBrowserSession>> launch,
+        HostRateLimiter? rateLimiter,
+        Func<BrowserBackend, bool, HostRateLimiter?, CancellationToken, Task<IBrowserSession>> launch,
         TimeSpan seatRetryTimeout,
         TimeSpan seatRetryInterval,
         CancellationToken cancellationToken)
@@ -88,7 +111,7 @@ public static class BrowserLauncher
 
                 try
                 {
-                    return await launch(backend, headless, cancellationToken).ConfigureAwait(false);
+                    return await launch(backend, headless, rateLimiter, cancellationToken).ConfigureAwait(false);
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
                 {
@@ -109,18 +132,18 @@ public static class BrowserLauncher
     /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
     /// <remarks>CloakBrowser retries for up to <see cref="CloakBrowserSession.DefaultSeatRetryTimeout"/> while its only session seat is taken.</remarks>
     public static Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>
-        LaunchAsync(backend, headless, seatRetryTimeout: null, cancellationToken);
+        LaunchAsync(backend, headless, rateLimiter: null, seatRetryTimeout: null, cancellationToken);
 
     // In an ordered launch a taken seat must fall through to the next backend at once; the order is retried as a whole instead.
-    private static Task<IBrowserSession> LaunchInOrderAsync(BrowserBackend backend, bool headless, CancellationToken cancellationToken) =>
-        LaunchAsync(backend, headless, TimeSpan.Zero, cancellationToken);
+    private static Task<IBrowserSession> LaunchInOrderAsync(BrowserBackend backend, bool headless, HostRateLimiter? rateLimiter, CancellationToken cancellationToken) =>
+        LaunchAsync(backend, headless, rateLimiter, TimeSpan.Zero, cancellationToken);
 
-    private static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless, TimeSpan? seatRetryTimeout, CancellationToken cancellationToken) =>
+    private static async Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless, HostRateLimiter? rateLimiter, TimeSpan? seatRetryTimeout, CancellationToken cancellationToken) =>
         backend switch
         {
-            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken, seatRetryTimeout: seatRetryTimeout).ConfigureAwait(false),
-            BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
-            BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, cancellationToken: cancellationToken).ConfigureAwait(false),
+            BrowserBackend.CloakBrowser => await CloakBrowserSession.LaunchAsync(headless, rateLimiter, cancellationToken, seatRetryTimeout).ConfigureAwait(false),
+            BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, rateLimiter: rateLimiter, cancellationToken: cancellationToken).ConfigureAwait(false),
+            BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, rateLimiter, cancellationToken).ConfigureAwait(false),
             BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, null),
         };
