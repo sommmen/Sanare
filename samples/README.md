@@ -155,6 +155,12 @@ accept `--schema`; only `single` accepts `--expect`.
 | [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the Lenovo Yoga Tab Gen 2 product page, for `single <url> --schema`. It requires the product `name`; every other field may stay null. |
 | [`lenovo-yoga-tab-gen-2.expected.json`](Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json) | Hand-checked data for that page, for `single <url> --expect`, which lists every field that differs. |
 
+Without `--schema`, `single` uses the
+[`WebPageInfo`](Sanare.Sample/WebPageInfo.cs) record. Its `Title` is a
+non-nullable `required string`, so `SchemaJson.Create<WebPageInfo>()` lists
+`title` in `required` and a run that leaves it null or blank fails and repairs
+the script; its nullable members stay optional.
+
 The full commands for both schemas are in
 [DEVELOPMENT.md: Scripted extraction](../DEVELOPMENT.md#scripted-extraction),
 and the schema keywords Sanare supports are in

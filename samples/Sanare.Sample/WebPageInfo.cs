@@ -2,11 +2,14 @@ using System.ComponentModel;
 
 namespace Sanare.Sample;
 
-/// <summary>The sample schema: what a simple web page says about itself. Every field is nullable.</summary>
+/// <summary>
+/// The sample schema: what a simple web page says about itself. <see cref="Title"/> is required, so a run that
+/// leaves it null or blank fails and repairs the script; every other field is nullable.
+/// </summary>
 public sealed record WebPageInfo
 {
     [Description("The page title from the <title> element.")]
-    public string? Title { get; init; }
+    public required string Title { get; init; }
 
     [Description("The text of the main (first) heading on the page.")]
     public string? MainHeading { get; init; }
