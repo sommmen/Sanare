@@ -116,7 +116,9 @@ public sealed class CloakBrowserSession : IBrowserSession
             {
                 var remaining = timeout - elapsed.Elapsed;
                 var delay = remaining < interval ? remaining : interval;
-                await Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, cancellationToken).ConfigureAwait(false);
+                // Task.Delay truncates to whole milliseconds, so a sub-millisecond remainder would spin the loop.
+                var wholeMilliseconds = Math.Max(1, Math.Ceiling(delay.TotalMilliseconds));
+                await Task.Delay(TimeSpan.FromMilliseconds(wholeMilliseconds), cancellationToken).ConfigureAwait(false);
             }
         }
     }
