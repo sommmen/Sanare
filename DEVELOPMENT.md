@@ -66,6 +66,8 @@ through environment variables:
 | `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments. |
 | `SANARE_BROWSER_NO_SANDBOX` | unset | Scrapling's Chromium keeps its sandbox unless it cannot work (running as root, in a container, or user namespaces blocked, as on Ubuntu 23.10+ with AppArmor). `1` forces `--no-sandbox`, `0` forces the sandbox on. |
 | `SANARE_TOOLS_DIR` | `%LOCALAPPDATA%\Sanare\tools` (`~/.local/share/Sanare/tools` off Windows) | Where Sanare installs the browser tooling. |
+| `CLOAKBROWSER_VERSION` | unset | Exact CloakBrowser build to launch; a launch running another build fails (see [Reproducible CloakBrowser build](#reproducible-cloakbrowser-build)). |
+| `CAMOUFOX_EXECUTABLE_PATH` | unset | A pre-seeded Camoufox build; Sanare skips `camoufox fetch` (see [Mirrors and offline installs](#mirrors-and-offline-installs)). |
 | `SCRAPLING_EXECUTABLE_PATH` | unset | Chromium to launch for the Scrapling backend instead of the managed one. |
 
 Browsing runs a browser with a remote-control endpoint and attaches the
@@ -324,9 +326,30 @@ automerge only after the required CI check passes. That check installs Scrapling
 through `BrowserTooling` and launches each browser (the agent runs skip without a gateway),
 and runs agent-browser against it, so a bad release of any of the three turns CI red instead of merging.
 
-Install commands inherit the process environment, so pip and pnpm honour their usual mirror settings
-(`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, `npm_config_registry`) for a proxied or air-gapped network. The browser downloads
-(`patchright install chromium` and `camoufox fetch`) have no Sanare-level mirror setting.
+### Mirrors and offline installs
+
+Install commands inherit the process environment, so each tool's own settings point its download at a mirror or a
+pre-seeded cache; Sanare adds no settings of its own:
+
+| Download | Mirror or offline setting |
+| --- | --- |
+| Python packages (pip) | `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, or `PIP_NO_INDEX=1` with `PIP_FIND_LINKS=<folder of wheels>` |
+| agent-browser (pnpm) | `npm_config_registry`, or a pre-filled pnpm store with `npm_config_offline=true` |
+| Scrapling's Chromium (`patchright install chromium`) | `PLAYWRIGHT_DOWNLOAD_HOST` (or `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST`): a host mirroring Playwright's CDN layout |
+| Camoufox (`camoufox fetch`) | `CAMOUFOX_EXECUTABLE_PATH`: the executable of an unpacked Camoufox build; Sanare then skips `camoufox fetch` and Camoufox launches that build |
+| CloakBrowser | `CLOAKBROWSER_BINARY_PATH` (a local build, no download) or `CLOAKBROWSER_CACHE_DIR` (a pre-filled cache) with `CLOAKBROWSER_AUTO_UPDATE=false` |
+
+`camoufox fetch` resolves its build through the GitHub API, so it has no mirror host; seed the build the pinned
+release pairs with (`camoufox path` prints where a machine with internet installed it). Setting or clearing
+`CAMOUFOX_EXECUTABLE_PATH` changes the install stamp, so Camoufox's environment is reinstalled with or without the fetch.
+
+### Reproducible CloakBrowser build
+
+CloakBrowser downloads its latest build on launch. Set `CLOAKBROWSER_VERSION` to an exact build (for example
+`158.0.8127.36.1`; `Download.BinaryInfo()` or the launch trace shows the current one) to run against that build instead.
+CloakBrowser honours the pin only for a Pro key and silently ignores it for a free key, so `CloakBrowserSession.LaunchAsync`
+fails with an `InvalidOperationException` when the launched Chromium is not the pinned build, rather than letting a run
+pass against a different build.
 
 ## Contributing
 
