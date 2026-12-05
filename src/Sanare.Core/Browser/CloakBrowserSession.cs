@@ -15,6 +15,12 @@ namespace Sanare.Core.Browser;
 /// </remarks>
 public sealed class CloakBrowserSession : IBrowserSession
 {
+    /// <summary>
+    /// CloakBrowser's environment variable pinning the exact build it downloads and launches, such as <c>158.0.8127.36.1</c>.
+    /// When it is set, a launch that runs any other build fails instead of silently running the latest one.
+    /// </summary>
+    public const string VersionVariable = "CLOAKBROWSER_VERSION";
+
     private static readonly TimeSpan SeatRetryInterval = TimeSpan.FromSeconds(5);
 
     private readonly CloakBrowserHandle _browser;
@@ -55,7 +61,9 @@ public sealed class CloakBrowserSession : IBrowserSession
     /// crashed still holds for a while; <see cref="DefaultSeatRetryTimeout"/> when omitted, <see cref="TimeSpan.Zero"/> to fail at once.
     /// </param>
     /// <exception cref="CloakBrowserLicenseError">The seat stayed taken for <paramref name="seatRetryTimeout"/>, or the license was refused.</exception>
-    /// <exception cref="InvalidOperationException">The browser started but its DevTools endpoint never answered.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// The browser started but its DevTools endpoint never answered, or it is not the build <see cref="VersionVariable"/> pins.
+    /// </exception>
     public static async Task<CloakBrowserSession> LaunchAsync(
         bool headless = true,
         HostRateLimiter? rateLimiter = null,
@@ -76,8 +84,10 @@ public sealed class CloakBrowserSession : IBrowserSession
         var session = new CloakBrowserSession(browser, port);
         try
         {
-            // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
             var expected = browser.Browser.Version;
+            EnsurePinnedBuild(Environment.GetEnvironmentVariable(VersionVariable), expected);
+
+            // The port is released before Chromium binds it, so confirm the endpoint really is this browser's.
             await DevTools.WaitForEndpointAsync(
                 session.Endpoint,
                 version => version.Contains(expected, StringComparison.Ordinal),
@@ -92,6 +102,26 @@ public sealed class CloakBrowserSession : IBrowserSession
         {
             await session.DisposeAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Throws when <paramref name="pin"/> names a CloakBrowser build (such as <c>158.0.8127.36.1</c>) other than the
+    /// Chromium <paramref name="launched"/> reports (such as <c>158.0.8127.36</c>); CloakBrowser silently ignores a pin
+    /// it cannot honour, as with a free key.
+    /// </summary>
+    internal static void EnsurePinnedBuild(string? pin, string launched)
+    {
+        if (pin?.Trim() is not { Length: > 0 } build)
+        {
+            return;
+        }
+
+        var chromium = string.Join('.', build.Split('.').Take(4));
+        if (!string.Equals(chromium, launched.Trim(), StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                $"{VersionVariable} pins CloakBrowser build {build}, but it launched Chromium {launched}. A pin needs a CloakBrowser Pro key; a free key always runs the latest build.");
         }
     }
 

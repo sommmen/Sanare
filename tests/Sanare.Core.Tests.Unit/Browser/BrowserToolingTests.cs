@@ -192,6 +192,35 @@ public partial class BrowserToolingTests
         Assert.Equal("secret", BrowserTooling.CamoufoxFetchEnvironment("secret")!["GITHUB_TOKEN"]);
     }
 
+    [Fact]
+    public void PreseededCamoufox_NamesTheBuildOnlyWhenTheFileExists()
+    {
+        var executable = Path.GetTempFileName();
+        try
+        {
+            Assert.Null(BrowserTooling.PreseededCamoufox(null));
+            Assert.Null(BrowserTooling.PreseededCamoufox(" "));
+            Assert.Null(BrowserTooling.PreseededCamoufox(executable + ".missing"));
+            Assert.Equal(Path.GetFullPath(executable), BrowserTooling.PreseededCamoufox($" {executable} "));
+        }
+        finally
+        {
+            File.Delete(executable);
+        }
+    }
+
+    [Fact]
+    public void CamoufoxManifest_ChangesTheStampWhenAPreseededBuildIsUsed()
+    {
+        var pins = BrowserTooling.ReadManifest("camoufox", "requirements.txt");
+
+        Assert.Equal(pins, BrowserTooling.CamoufoxManifest(pins, null));
+        var preseeded = BrowserTooling.CamoufoxManifest(pins, "/opt/camoufox/camoufox");
+        Assert.NotEqual(BrowserTooling.Stamp(pins), BrowserTooling.Stamp(preseeded));
+        Assert.NotEqual(BrowserTooling.Stamp(preseeded), BrowserTooling.Stamp(BrowserTooling.CamoufoxManifest(pins, "/opt/other/camoufox")));
+        Assert.StartsWith("#", preseeded.Split('\n', StringSplitOptions.RemoveEmptyEntries)[^1], StringComparison.Ordinal);
+    }
+
     private static async Task WithToolsDirectoryAsync(Func<Task> test)
     {
         var previous = Environment.GetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable);
