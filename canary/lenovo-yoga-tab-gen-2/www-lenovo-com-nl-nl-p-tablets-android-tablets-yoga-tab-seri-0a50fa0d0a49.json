@@ -1,0 +1,419 @@
+{
+  "url": "https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TabletTechSpecs",
+    "description": "The technical specifications of a tablet product page. Every field is nullable; leave it null when the page does not state it. Numbers are plain numbers in the unit the field name states, with a dot as decimal separator.",
+    "type": "object",
+    "properties": {
+      "battery": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "capacityMah": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Battery capacity in mAh."
+          },
+          "rapidChargeSupported": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when the page says the tablet supports rapid or fast charging."
+          },
+          "rapidChargeMinutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Minutes of rapid charging the page quotes, for example 60 in \u002760 minutes = 80% capacity\u0027."
+          },
+          "rapidChargePercent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Capacity percentage reached in rapidChargeMinutes, for example 80."
+          },
+          "rapidChargeAdapterW": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Wattage of the adapter the rapid-charge claim is based on."
+          }
+        }
+      },
+      "audio": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "speakerCount": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "microphoneCount": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        }
+      },
+      "camera": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "frontMegapixels": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Megapixels of each front camera sensor, largest first, for example [8, 0.3].",
+            "items": {
+              "type": "number"
+            }
+          },
+          "frontAutofocus": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True for autofocus, false for fixed focus."
+          },
+          "rearMegapixels": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "rearAutofocus": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "ports": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "list": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "description": "Each port or slot exactly as the page lists it.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "usbCSpeedGbps": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Data rate of the USB-C port in Gbps."
+          },
+          "usbCSupportsCharging": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "usbCSupportsAudio": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "keyboardPogoPinConnector": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when there is a pogo-pin connector for a keyboard."
+          },
+          "microSdCardSlot": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "wireless": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "wifiGeneration": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "The Wi-Fi generation number, for example 7 for Wi-Fi 7."
+          },
+          "wifiBandsGhz": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number"
+            }
+          },
+          "bluetoothVersion": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The Bluetooth version as written, for example \u00225.3\u0022 or \u00226\u0022."
+          },
+          "wwan5gOptional": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "True when the page mentions optional 5G WWAN."
+          }
+        }
+      },
+      "sensors": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "Each sensor exactly as the page lists it.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "dimensions": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "heightMm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "widthMm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "depthMm": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Depth excluding any camera bump."
+          },
+          "depthWithCameraBumpMm": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "heightInches": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "widthInches": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "depthInches": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Depth excluding any camera bump."
+          },
+          "depthWithCameraBumpInches": {
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        }
+      },
+      "weightGrams": {
+        "type": [
+          "number",
+          "null"
+        ],
+        "description": "Weight of the tablet alone in grams (the \u0027starting at\u0027 figure)."
+      },
+      "pen": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "included": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "keyboardIncluded": {
+        "type": [
+          "boolean",
+          "null"
+        ],
+        "description": "False when the keyboard is optional or sold separately."
+      },
+      "certifications": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "Each certification exactly as the page lists it.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "compatibleAccessories": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "type": "string"
+        }
+      },
+      "preinstalledSoftware": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "Every preinstalled app exactly as the page lists it.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "boxContents": {
+        "type": [
+          "array",
+          "null"
+        ],
+        "description": "Every item in the box exactly as the page lists it.",
+        "items": {
+          "type": "string"
+        }
+      },
+      "charger": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "included": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a charging adapter is in the box."
+          },
+          "minimumRequiredPowerW": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "maximumSupportedPowerW": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Charger wattage needed for the fastest charging."
+          },
+          "recommendedCharger": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "usbPowerDeliverySupported": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "authoredAt": "2026-12-04T19:38:25.3884334+00:00",
+  "expectedFields": [
+    "$.battery.capacityMah",
+    "$.battery.rapidChargeMinutes",
+    "$.battery.rapidChargePercent",
+    "$.battery.rapidChargeAdapterW",
+    "$.audio.speakerCount",
+    "$.audio.microphoneCount",
+    "$.camera.frontMegapixels",
+    "$.camera.rearMegapixels",
+    "$.ports.list",
+    "$.ports.usbCSpeedGbps",
+    "$.wireless.wifiGeneration",
+    "$.wireless.wifiBandsGhz",
+    "$.wireless.bluetoothVersion",
+    "$.sensors",
+    "$.dimensions.heightMm",
+    "$.dimensions.widthMm",
+    "$.dimensions.depthMm",
+    "$.dimensions.depthWithCameraBumpMm",
+    "$.dimensions.heightInches",
+    "$.dimensions.widthInches",
+    "$.dimensions.depthInches",
+    "$.dimensions.depthWithCameraBumpInches",
+    "$.weightGrams",
+    "$.pen.model",
+    "$.certifications",
+    "$.compatibleAccessories",
+    "$.preinstalledSoftware",
+    "$.boxContents",
+    "$.charger.minimumRequiredPowerW",
+    "$.charger.maximumSupportedPowerW",
+    "$.charger.recommendedCharger"
+  ],
+  "template": null,
+  "verifiedUrls": [
+    "https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003"
+  ],
+  "verifiedAt": "2026-12-04T19:38:25.3884334+00:00"
+}

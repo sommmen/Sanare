@@ -14,43 +14,6 @@ namespace Sanare.Core.Tests.Integration.Scripting;
 [Collection(ChromiumCollection.Name)]
 public sealed class ScriptedExtractorOfflineTests : IDisposable
 {
-    private const string SubmitTool = "submit_script";
-
-    private const string ScriptHeader = """
-        await Page.GotoAsync(Url);
-        async Task<string?> Text(string selector) =>
-            await Page.Locator(selector).CountAsync() == 0 ? null : (await Page.Locator(selector).First.InnerTextAsync()).Trim();
-        """;
-
-    private const string OriginalScript = ScriptHeader + """
-
-        var price = await Text("#price");
-        return JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["name"] = await Text("#product-name"),
-            ["sku"] = await Text("#sku"),
-            ["price"] = price is null ? null : decimal.Parse(price.TrimStart('€'), CultureInfo.InvariantCulture),
-            ["stock"] = await Text("#stock") is { } stock ? int.Parse(stock, CultureInfo.InvariantCulture) : null,
-            ["onSale"] = await Page.Locator(".badge").CountAsync() > 0,
-            ["ean"] = null,
-        });
-        """;
-
-    private const string PatchedScript = ScriptHeader + """
-
-        var price = await Text("[data-field=cost]");
-        var stock = await Text("[data-field=available]");
-        return JsonSerializer.Serialize(new Dictionary<string, object?>
-        {
-            ["name"] = await Text(".product-title"),
-            ["sku"] = await Text("[data-field=article]"),
-            ["price"] = price is null ? null : decimal.Parse(price.Replace(" EUR", ""), CultureInfo.InvariantCulture),
-            ["stock"] = stock is null ? null : int.Parse(stock, CultureInfo.InvariantCulture),
-            ["onSale"] = await Page.Locator(".promo").CountAsync() > 0,
-            ["ean"] = null,
-        });
-        """;
-
     private readonly string _scripts = Path.Combine(Path.GetTempPath(), $"sanare-offline-scripts-{Guid.NewGuid():N}");
 
     [Fact]
@@ -65,7 +28,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         var usage = new UsageDetails { InputTokenCount = 120, OutputTokenCount = 30 };
 
         var authoring = new ScriptedChatClient(
-            ScriptedChatClient.CallsTool(SubmitTool, OriginalScript, usage),
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original, usage),
             ScriptedChatClient.Says("Submitted."));
         var authored = await Extractor(authoring, chromium, store).ExtractAsync<Product>(site.Url, ct);
 
@@ -86,7 +49,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
 
         site.Html = second.RedesignedHtml;
         var repairing = new ScriptedChatClient(
-            ScriptedChatClient.CallsTool(SubmitTool, PatchedScript),
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Patched),
             ScriptedChatClient.Says("Patched."));
         var repaired = await Extractor(repairing, chromium, store).ExtractAsync<Product>(site.Url, ct);
 
@@ -110,7 +73,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         var store = new ScriptStore(_scripts);
         var schema = SchemaJson.Create<Product>();
         store.Save(site.Url, schema, "return \"{}\";");
-        store.Save(site.Url, schema, OriginalScript);
+        store.Save(site.Url, schema, ProductScripts.Original);
         var model = new ScriptedChatClient();
         var extractor = Extractor(model, chromium, store);
         extractor.MaxRewrites = 1;
@@ -130,7 +93,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
         var store = new ScriptStore(_scripts);
         var model = new ScriptedChatClient(
-            ScriptedChatClient.CallsTool(SubmitTool, """return System.IO.File.ReadAllText("secret.txt");"""),
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, """return System.IO.File.ReadAllText("secret.txt");"""),
             ScriptedChatClient.Says("I could not."));
 
         var exception = await Assert.ThrowsAsync<ScriptAuthoringException>(() => Extractor(model, chromium, store).ExtractAsync<Product>(site.Url, ct));
