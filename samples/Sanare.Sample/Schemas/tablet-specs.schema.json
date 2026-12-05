@@ -1,9 +1,11 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "TabletTechSpecs",
-  "description": "The technical specifications of a tablet product page. Every field is nullable; leave it null when the page does not state it. Numbers are plain numbers in the unit the field name states, with a dot as decimal separator.",
+  "description": "The technical specifications of a tablet product page. Every field is nullable; leave it null when the page does not state it, except name, which is required and must be filled. Numbers are plain numbers in the unit the field name states, with a dot as decimal separator.",
   "type": "object",
+  "required": ["name"],
   "properties": {
+    "name": { "type": ["string", "null"], "description": "The product name as the page states it, for example \"Lenovo Yoga Tab Gen 2\"." },
     "battery": {
       "type": ["object", "null"],
       "properties": {
