@@ -9,5 +9,6 @@
     },
     "linkCount": { "type": ["integer", "null"], "description": "The number of links on the page." },
     "hasForm": { "type": ["boolean", "null"], "description": "True when the page has any input field or form." }
-  }
+  },
+  "required": ["title"]
 }
