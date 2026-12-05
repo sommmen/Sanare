@@ -64,7 +64,13 @@ public class CamoufoxBrowserSessionTests
         await using var worker = await StartWorkerAsync(EchoWorker);
         var ct = TestContext.Current.CancellationToken;
 
-        var replies = await Task.WhenAll(Enumerable.Range(0, 4).Select(i => worker.RequestAsync($"request {i}", ct)));
+        var requests = new List<Task<string>>();
+        for (var i = 0; i < 4; i++)
+        {
+            requests.Add(worker.RequestAsync($"request {i}", ct));
+        }
+
+        var replies = await Task.WhenAll(requests);
 
         Assert.Single(replies.Select(reply => reply.Split(' ')[0]).Distinct());
         Assert.Equal(["request 0", "request 1", "request 2", "request 3"], replies.Select(reply => reply[(reply.IndexOf(' ') + 1)..]).Order());
