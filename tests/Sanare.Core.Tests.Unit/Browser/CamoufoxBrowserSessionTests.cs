@@ -43,4 +43,86 @@ public class CamoufoxBrowserSessionTests
         Assert.Contains("""user_pref("devtools.debugger.prompt-connection", false);""", userJs, StringComparison.Ordinal);
         Assert.DoesNotContain("""user_pref("devtools.debugger.prompt-connection", true);""", userJs, StringComparison.Ordinal);
     }
+
+    private const string EchoWorker = """
+        import os, sys, time
+        print("loading", file=sys.stderr, flush=True)
+        print("ready", flush=True)
+        for line in sys.stdin:
+            if "slow" in line:
+                print("stuck on " + line.strip(), file=sys.stderr, flush=True)
+                time.sleep(60)
+            if "die" in line:
+                print("crashed", file=sys.stderr, flush=True)
+                sys.exit(3)
+            print(f"{os.getpid()} {line.strip()}", flush=True)
+        """;
+
+    [Fact]
+    public async Task LaunchOptionsWorker_AnswersEveryRequestFromOneInterpreter()
+    {
+        await using var worker = await StartWorkerAsync(EchoWorker);
+        var ct = TestContext.Current.CancellationToken;
+
+        var requests = new List<Task<string>>();
+        for (var i = 0; i < 4; i++)
+        {
+            requests.Add(worker.RequestAsync($"request {i}", ct));
+        }
+
+        var replies = await Task.WhenAll(requests);
+
+        Assert.Single(replies.Select(reply => reply.Split(' ')[0]).Distinct());
+        Assert.Equal(["request 0", "request 1", "request 2", "request 3"], replies.Select(reply => reply[(reply.IndexOf(' ') + 1)..]).Order());
+    }
+
+    [Fact]
+    public async Task LaunchOptionsWorker_NamesTheStageAndOutputOnTimeoutAndRestartsAfterwards()
+    {
+        await using var worker = await StartWorkerAsync(EchoWorker, requestTimeout: TimeSpan.FromSeconds(2));
+        var ct = TestContext.Current.CancellationToken;
+        var before = (await worker.RequestAsync("warm", ct)).Split(' ')[0];
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RequestAsync("slow", ct));
+
+        Assert.Contains("while generating launch options", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("stuck on slow", failure.Message, StringComparison.Ordinal);
+        Assert.NotEqual(before, (await worker.RequestAsync("again", ct)).Split(' ')[0]);
+    }
+
+    [Fact]
+    public async Task LaunchOptionsWorker_ReportsTheExitCodeAndOutputWhenTheInterpreterDies()
+    {
+        await using var worker = await StartWorkerAsync(EchoWorker);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RequestAsync("die", TestContext.Current.CancellationToken));
+
+        Assert.Contains("exit code 3", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("crashed", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task LaunchOptionsWorker_NamesTheStartupStageWhenTheInterpreterNeverGetsReady()
+    {
+        await using var worker = await StartWorkerAsync("import sys, time\nprint('importing', file=sys.stderr, flush=True)\ntime.sleep(60)", startTimeout: TimeSpan.FromSeconds(2));
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RequestAsync("{}", TestContext.Current.CancellationToken));
+
+        Assert.Contains("while loading the camoufox package and its fingerprint model", failure.Message, StringComparison.Ordinal);
+        Assert.Contains("importing", failure.Message, StringComparison.Ordinal);
+    }
+
+    private static async Task<CamoufoxBrowserSession.LaunchOptionsWorker> StartWorkerAsync(string script, TimeSpan? startTimeout = null, TimeSpan? requestTimeout = null)
+    {
+        if (await BrowserTooling.RunAsync(BrowserTooling.Python, ["--version"], TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken) is not { ExitCode: 0 })
+        {
+            Assert.Skip($"{BrowserTooling.Python} is not available.");
+        }
+
+        return new CamoufoxBrowserSession.LaunchOptionsWorker(
+            BrowserTooling.Python,
+            ["-c", script],
+            startTimeout ?? TimeSpan.FromSeconds(30),
+            requestTimeout ?? TimeSpan.FromSeconds(30));
+    }
 }
