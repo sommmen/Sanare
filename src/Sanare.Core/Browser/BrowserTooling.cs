@@ -31,6 +31,12 @@ public static class BrowserTooling
     /// <summary>The environment variable naming the Python interpreter used to create the managed environments.</summary>
     public const string PythonVariable = "SANARE_PYTHON";
 
+    /// <summary>
+    /// Camoufox's own environment variable naming a browser executable to launch. When it names an existing file, Sanare
+    /// skips <c>camoufox fetch</c> and Camoufox launches that pre-seeded build, so no browser is downloaded.
+    /// </summary>
+    public const string CamoufoxExecutableVariable = "CAMOUFOX_EXECUTABLE_PATH";
+
     private static readonly TimeSpan StepTimeout = TimeSpan.FromMinutes(20);
 
     // Covers every step of one install (venv, pip, browser download), each of which may take up to StepTimeout.
@@ -59,7 +65,12 @@ public static class BrowserTooling
     /// <summary>Installs or updates Camoufox and its browser, returning the Python of its environment.</summary>
     /// <exception cref="InvalidOperationException">The installation failed; the message carries the failing step's output.</exception>
     public static Task<string> EnsureCamoufoxAsync(CancellationToken cancellationToken = default) =>
-        EnsureAsync("camoufox", "requirements.txt", InstallCamoufoxAsync, cancellationToken);
+        EnsureAsync(
+            "camoufox",
+            "requirements.txt",
+            manifest => CamoufoxManifest(manifest, PreseededCamoufox(Environment.GetEnvironmentVariable(CamoufoxExecutableVariable))),
+            InstallCamoufoxAsync,
+            cancellationToken);
 
     /// <summary>Installs or updates the agent-browser CLI, returning its native executable.</summary>
     /// <exception cref="InvalidOperationException">The installation failed; the message carries the failing step's output.</exception>
@@ -196,9 +207,17 @@ public static class BrowserTooling
     // Bump when the install steps change, so existing installs are redone even if no pin moved.
     private const int InstallerVersion = 1;
 
+    private static Task<string> EnsureAsync(
+        string tool,
+        string manifestFile,
+        Func<string, string, CancellationToken, Task<string>> install,
+        CancellationToken cancellationToken) =>
+        EnsureAsync(tool, manifestFile, manifest => manifest, install, cancellationToken);
+
     private static async Task<string> EnsureAsync(
         string tool,
         string manifestFile,
+        Func<string, string> effectiveManifest,
         Func<string, string, CancellationToken, Task<string>> install,
         CancellationToken cancellationToken)
     {
@@ -207,18 +226,22 @@ public static class BrowserTooling
             throw new InvalidOperationException(failure.Error.Message, failure.Error);
         }
 
-        // A cached path is dropped when its files are gone (another process updated the tool) or when it is a fallback
-        // to an old version, so the update is retried once the cooldown has passed.
+        var manifest = effectiveManifest(ReadManifest(tool, manifestFile));
+
+        // A cached path is dropped when its files are gone (another process updated the tool), when the effective
+        // manifest changed, or when it is a fallback to an old version, so the update is retried once the cooldown has passed.
         if (Installs.TryGetValue(tool, out var cached)
             && cached.IsValueCreated
             && cached.Value.IsCompletedSuccessfully
             && cached.Value.Result is var result
-            && (!File.Exists(result.Executable) || (result.FellBack && DateTimeOffset.UtcNow - result.At >= FailureCooldown)))
+            && (!File.Exists(result.Executable)
+                || result.Manifest != manifest
+                || (result.FellBack && DateTimeOffset.UtcNow - result.At >= FailureCooldown)))
         {
             Installs.TryRemove(new(tool, cached));
         }
 
-        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<EnsureResult>>(() => EnsureCoreAsync(tool, manifestFile, ReadManifest(tool, manifestFile), install)));
+        var lazy = Installs.GetOrAdd(tool, _ => new Lazy<Task<EnsureResult>>(() => EnsureCoreAsync(tool, manifestFile, manifest, install)));
         try
         {
             return (await lazy.Value.WaitAsync(cancellationToken).ConfigureAwait(false)).Executable;
@@ -259,7 +282,7 @@ public static class BrowserTooling
             {
                 // A running browser may have kept an old version's folder alive past the update that replaced it.
                 RemoveOtherVersions(toolRoot, Path.Combine(toolRoot, stamp[..16]));
-                return new EnsureResult(executable, false, DateTimeOffset.UtcNow);
+                return new EnsureResult(executable, manifest, false, DateTimeOffset.UtcNow);
             }
 
             // Each pin installs into its own folder and only replaces the current one once it fully works, so a failed
@@ -273,14 +296,14 @@ public static class BrowserTooling
                 var installedExecutable = await install(versionDir, manifestFile, budget.Token).ConfigureAwait(false);
                 await File.WriteAllTextAsync(currentFile, $"{stamp}\n{installedExecutable}\n", CancellationToken.None).ConfigureAwait(false);
                 RemoveOtherVersions(toolRoot, versionDir);
-                return new EnsureResult(installedExecutable, false, DateTimeOffset.UtcNow);
+                return new EnsureResult(installedExecutable, manifest, false, DateTimeOffset.UtcNow);
             }
             catch (Exception exception) when (current is { Executable: var previous } && File.Exists(previous)
                 && exception is InvalidOperationException or IOException or UnauthorizedAccessException or OperationCanceledException)
             {
                 TryDeleteDirectory(versionDir);
                 Trace.TraceWarning($"Sanare could not update {tool}, so it keeps using the installed version: {exception.Message}");
-                return new EnsureResult(previous, true, DateTimeOffset.UtcNow);
+                return new EnsureResult(previous, manifest, true, DateTimeOffset.UtcNow);
             }
             catch
             {
@@ -370,6 +393,12 @@ public static class BrowserTooling
     private static async Task<string> InstallCamoufoxAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
         var python = await CreateVenvAsync(toolDir, manifestFile, cancellationToken).ConfigureAwait(false);
+        if (PreseededCamoufox(Environment.GetEnvironmentVariable(CamoufoxExecutableVariable)) is { } preseeded)
+        {
+            Trace.TraceInformation($"Sanare skips camoufox fetch because {CamoufoxExecutableVariable} names {preseeded}.");
+            return python;
+        }
+
         await StepAsync(
             "fetch the Camoufox browser",
             python,
@@ -378,6 +407,15 @@ public static class BrowserTooling
             CamoufoxFetchEnvironment(Environment.GetEnvironmentVariable(GitHubTokenVariable))).ConfigureAwait(false);
         return python;
     }
+
+    /// <summary>Returns the pre-seeded Camoufox build <paramref name="executable"/> names, or <see langword="null"/> when it names no file.</summary>
+    internal static string? PreseededCamoufox(string? executable) =>
+        executable?.Trim() is { Length: > 0 } path && File.Exists(path) ? Path.GetFullPath(path) : null;
+
+    // The pre-seeded build is part of what is installed, so switching it on or off reinstalls instead of reusing a venv
+    // that lacks the fetched browser. The marker is a pip comment, so the file stays a valid requirements file.
+    internal static string CamoufoxManifest(string manifest, string? preseeded) =>
+        preseeded is null ? manifest : $"{manifest.TrimEnd()}\n# browser: {CamoufoxExecutableVariable}={preseeded}\n";
 
     internal static IReadOnlyDictionary<string, string>? CamoufoxFetchEnvironment(string? token) =>
         token is { Length: > 0 } ? new Dictionary<string, string> { ["GITHUB_TOKEN"] = token } : null;
@@ -490,7 +528,7 @@ public static class BrowserTooling
 
     internal sealed record CommandResult(int ExitCode, string Output, string Error);
 
-    private sealed record EnsureResult(string Executable, bool FellBack, DateTimeOffset At);
+    private sealed record EnsureResult(string Executable, string Manifest, bool FellBack, DateTimeOffset At);
 
     private sealed record Installed(string InstalledStamp, string Executable);
 }
