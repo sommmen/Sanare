@@ -157,7 +157,8 @@ internal static partial class JsonSchemaChecker
     private static bool IsFilled(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Null or JsonValueKind.Undefined => false,
-        JsonValueKind.String or JsonValueKind.Array => FilledPaths(value).Any(),
+        JsonValueKind.String => !string.IsNullOrWhiteSpace(value.GetString()),
+        JsonValueKind.Array => value.EnumerateArray().Any(IsFilled),
         _ => true,
     };
 
