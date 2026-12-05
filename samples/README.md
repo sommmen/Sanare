@@ -1,0 +1,181 @@
+# Sanare samples
+
+Runnable examples of Sanare's public API, one sub-command per use case.
+
+[`Sanare.Sample`](Sanare.Sample) is a single console app. Each sub-command
+demonstrates one public entry point of `Sanare.Core`, such as
+`ScriptedExtractor.ExtractPagesAsync`, `ExtractionScheduler.RunAsync` or
+`BrowserLauncher.LaunchAsync`, and runs without arguments: `pages`, `batch`,
+`schedule` and `template` default to
+[books.toscrape.com](https://books.toscrape.com), a public site made for
+scraping practice, and `single` and `agent` to `https://example.com`.
+
+The first run of a page has an agent write a Playwright script and commit it to
+a local git store; every later run reuses the committed script with no model
+call.
+
+Status: the samples track the library on `main`, which is being rebuilt feature
+by feature. Every command except `store` needs a browser, and every command
+except `browser` and `store` also needs a running OmniRoute gateway.
+
+```console
+$ dotnet run --project samples/Sanare.Sample -- --help
+Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [arguments]
+
+  single    Extract one page: an agent writes a script once, later runs reuse it without a model.
+  pages     Follow a paginated listing with ExtractPagesAsync, one script shared by every page.
+  batch     Extract a list of URLs with ExtractBatchAsync; one failing page does not stop the rest.
+  schedule  Re-extract a set of pages every interval with ExtractionScheduler; Ctrl+C stops it.
+  template  Share one stored script between pages of the same template.
+  browser   Pick a browser backend and see which one launched and why the others were skipped.
+  agent     Let an agent browse a page with the agent-browser MCP server and answer a free-form question; no script is written.
+  store     Maintain a script store: sync it with a remote and prune scripts nobody has used for a while.
+...
+```
+
+## Requirements
+
+| Requirement | Needed by |
+| --- | --- |
+| .NET SDK 11.0, pinned in [global.json](../global.json) (rolls forward to the latest feature band) | every command |
+| A browser: Python 3.10+ on `PATH` for the Scrapling and Camoufox backends, a CloakBrowser license key in `CLOAKBROWSER_LICENSE_KEY`, or an already running CDP or WebDriver BiDi browser in `SANARE_BROWSER_ENDPOINT` | every command except `store` |
+| A running OmniRoute gateway (default `http://127.0.0.1:20128/v1`) | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
+| Node.js with `pnpm` on `PATH`, for agent-browser | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
+
+Sanare installs and updates the browser tooling (Scrapling, Camoufox,
+agent-browser) itself on first use, and the sample's build downloads the
+GitHub Copilot CLI; nothing needs installing by hand. The environment variables
+(`SANARE_BROWSER`, `SANARE_MODEL_BASE_URL`, `SANARE_MODEL`, `OMNIROUTE_API_KEY`
+and the rest) and the known-good versions are in
+[DEVELOPMENT.md: Prerequisites](../DEVELOPMENT.md#prerequisites) and
+[Agents and OmniRoute](../DEVELOPMENT.md#agents-and-omniroute).
+
+## Quickstart
+
+Run from the repository root of a fresh clone.
+
+1. Build the sample and list its commands:
+
+   ```powershell
+   dotnet run --project samples/Sanare.Sample -- --help
+   ```
+
+   It prints the command list shown above. This needs only the .NET SDK.
+
+2. Check that a browser backend starts; no model is called:
+
+   ```powershell
+   dotnet run --project samples/Sanare.Sample -- browser
+   ```
+
+   It prints which backend launched and its endpoint, and why any backend
+   before it was skipped. When none starts, it prints every backend's reason.
+
+3. With OmniRoute running, extract three pages of a paginated listing:
+
+   ```powershell
+   dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
+   ```
+
+   The output has this shape (values in angle brackets vary):
+
+   ```text
+   Browser: <backend> (<protocol>) at <endpoint>
+   Following https://books.toscrape.com/catalogue/page-1.html for up to 3 pages (template: books.toscrape.com/catalogue/page-*)
+
+   Page 1: authored by '<model>' as <script>.csx, committed <commit> (<seconds>s, <n> tokens)
+     next: https://books.toscrape.com/catalogue/page-2.html
+   { ...page data as JSON... }
+   ...
+   Extracted 3 pages, stopped at --max-pages 3.
+   ```
+
+   The first run writes the script and can take several minutes.
+
+4. Check that it worked: run the same command again. Every page now reports
+   `stored script <commit>, no model call`, and the commit that added the
+   script is in the store:
+
+   ```powershell
+   git -C .sanare/scripts log --oneline
+   ```
+
+## Commands
+
+Run `dotnet run --project samples/Sanare.Sample -- <command> --help` for a
+command's options. Without a command name the arguments go to `single`.
+Commands that write scripts use the git store in `.sanare/scripts` (ignored by
+this repository's git) unless `--store <dir>` says otherwise.
+
+| Command | Shows | Needs |
+| --- | --- | --- |
+| `single [url] [--schema f] [--expect f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data | browser, OmniRoute, pnpm |
+| `pages [url] [--max-pages n] [--template t]` | `ExtractPagesAsync` following a listing's next-page link until the last page or `--max-pages`, printing each page's source (authored, stored or repaired) | browser, OmniRoute, pnpm |
+| `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute, pnpm |
+| `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute, pnpm |
+| `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute, pnpm |
+| `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
+| `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
+| `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
+
+One command line per row:
+
+```powershell
+dotnet run --project samples/Sanare.Sample -- single
+dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
+dotnet run --project samples/Sanare.Sample -- batch
+dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
+dotnet run --project samples/Sanare.Sample -- template
+dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
+dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
+dotnet run --project samples/Sanare.Sample -- store prune 30
+```
+
+Options shared by the commands that write scripts (`single`, `pages`, `batch`,
+`schedule`, `template`) and, where they apply, `browser` and `agent`:
+
+| Option | Maps to | Default |
+| --- | --- | --- |
+| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto` |
+| `--headed` | `headless: false` (ignored by `external`) | headless |
+| `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
+| `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |
+| `--max-rewrites <n>`, `--rewrite-window <span>` | `MaxRewrites` and `RewriteWindow`, the rewrite budget of one script | 3 per 1 day |
+| `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter` through `BrowserLauncher.LaunchAsync(order, headless, rateLimiter)`, which keeps the skip reasons and the retry of a taken CloakBrowser seat; an `external` browser is not throttled | library defaults |
+
+## Schemas
+
+[`Sanare.Sample/Schemas`](Sanare.Sample/Schemas) holds JSON files for
+`--schema` and `--expect`. `single`, `pages`, `batch`, `schedule` and `template`
+accept `--schema`; only `single` accepts `--expect`.
+
+| File | Use |
+| --- | --- |
+| [`page-outline.schema.json`](Sanare.Sample/Schemas/page-outline.schema.json) | A small JSON Schema for any page's outline, for `single <url> --schema`. |
+| [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the Lenovo Yoga Tab Gen 2 product page, for `single <url> --schema`. |
+| [`lenovo-yoga-tab-gen-2.expected.json`](Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json) | Hand-checked data for that page, for `single <url> --expect`, which lists every field that differs. |
+
+The full commands for both schemas are in
+[DEVELOPMENT.md: Scripted extraction](../DEVELOPMENT.md#scripted-extraction),
+and the schema keywords Sanare supports are in
+[docs/extraction-schemas.md](../docs/extraction-schemas.md).
+
+## Limitations
+
+- Every command except `store` launches a real browser, and all but `browser`
+  and `store` call a model through OmniRoute; only `store` and `--help` run on a
+  bare .NET SDK. Run `browser` first to tell a browser problem from a model one.
+- The free CloakBrowser tier allows one browser at a time; without a key the
+  launcher skips CloakBrowser and uses Scrapling or Camoufox.
+- The first run of a page writes its script and spends model tokens; delete it
+  with `ScriptStore.Delete`, or `git rm` it in `.sanare/scripts` and commit, to
+  have it written again.
+
+## Where next
+
+- [README.md](../README.md): what Sanare is.
+- [DEVELOPMENT.md](../DEVELOPMENT.md): build, test, environment variables,
+  browser backends and how scripted extraction works.
+- [docs/](../docs): extraction schema keywords and the original product idea.
+- `dotnet run --project samples/Sanare.Sample -- <command> --help`: every
+  option of a command.

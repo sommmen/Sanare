@@ -18,7 +18,7 @@ background, not as a specification.
 | Project | Purpose |
 | --- | --- |
 | [`src/Sanare.Core`](src/Sanare.Core) | The library: Copilot-harness agents routed through OmniRoute. |
-| [`samples/Sanare.Sample`](samples/Sanare.Sample) | Console app with a sub-command per use case: a single page, a paginated listing, a batch, a schedule, a page template, choosing a browser, a browsing agent and the script store. See [Samples](DEVELOPMENT.md#samples). |
+| [`samples/Sanare.Sample`](samples/Sanare.Sample) | Console app with a sub-command per use case: a single page, a paginated listing, a batch, a schedule, a page template, choosing a browser, a browsing agent and the script store. See [samples/README.md](samples/README.md). |
 | [`tests/Sanare.Core.Tests.Unit`](tests/Sanare.Core.Tests.Unit) | Fast, isolated unit tests. |
 | [`tests/Sanare.Core.Tests.Integration`](tests/Sanare.Core.Tests.Integration) | Tests that exercise real I/O and component wiring. |
 
