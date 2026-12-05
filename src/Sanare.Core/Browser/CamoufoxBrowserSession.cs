@@ -31,15 +31,30 @@ namespace Sanare.Core.Browser;
 /// </remarks>
 public sealed class CamoufoxBrowserSession : IBrowserSession
 {
-    // Firefox only answers agent-browser when both the BiDi socket and the DevTools (RDP) server are up.
+    // Importing camoufox and loading its fingerprint network takes 15-80 s on a busy machine, while a warm interpreter
+    // answers in well under a second with a fresh fingerprint, so one interpreter serves every launch in the process.
     private const string LaunchOptionsScript = """
         import json, os, sys, warnings
         warnings.simplefilter("ignore")
+        out, sys.stdout = sys.stdout, sys.stderr
         from camoufox.utils import launch_options
-        o = launch_options(headless=sys.argv[1] == "1", i_know_what_im_doing=True, addons=sys.argv[2:3])
-        env = {k: str(v) for k, v in (o.get("env") or {}).items() if os.environ.get(k) != str(v)}
-        print(json.dumps({"executable_path": str(o["executable_path"]), "env": env, "prefs": o.get("firefox_user_prefs") or {}}))
+        launch_options(headless=True, i_know_what_im_doing=True, addons=[])
+        out.write("ready\n"); out.flush()
+        for line in sys.stdin:
+            try:
+                r = json.loads(line)
+                o = launch_options(headless=r["headless"], i_know_what_im_doing=True, addons=r["addons"])
+                env = {k: str(v) for k, v in (o.get("env") or {}).items() if os.environ.get(k) != str(v)}
+                reply = {"executable_path": str(o["executable_path"]), "env": env, "prefs": o.get("firefox_user_prefs") or {}}
+            except Exception as e:
+                reply = {"error": f"{type(e).__name__}: {e}"}
+            out.write(json.dumps(reply) + "\n"); out.flush()
         """;
+
+    private static readonly TimeSpan LaunchOptionsStartTimeout = TimeSpan.FromMinutes(3);
+    private static readonly TimeSpan LaunchOptionsRequestTimeout = TimeSpan.FromSeconds(90);
+    private static readonly Lock LaunchOptionsWorkerLock = new();
+    private static LaunchOptionsWorker? _launchOptionsWorker;
 
     private static readonly Dictionary<string, object> RemotePrefs = new()
     {
@@ -256,26 +271,47 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     private static async Task<LaunchOptions> GetLaunchOptionsAsync(bool headless, string? addonDirectory, CancellationToken cancellationToken)
     {
         var python = await BrowserTooling.EnsureCamoufoxAsync(cancellationToken).ConfigureAwait(false);
-        var result = await BrowserTooling.RunAsync(
-            python,
-            addonDirectory is null ? ["-c", LaunchOptionsScript, headless ? "1" : "0"] : ["-c", LaunchOptionsScript, headless ? "1" : "0", addonDirectory],
-            TimeSpan.FromSeconds(90),
-            cancellationToken).ConfigureAwait(false);
-        if (result is not { ExitCode: 0 })
-        {
-            throw new InvalidOperationException($"Camoufox is installed but could not generate launch options: {result?.Error.Trim()}");
-        }
-
+        var request = JsonSerializer.Serialize(new { headless, addons = addonDirectory is null ? Array.Empty<string>() : [addonDirectory] });
+        string response;
         try
         {
-            var options = JsonSerializer.Deserialize<LaunchOptionsJson>(result.Output.Trim().Split('\n')[^1]);
-            return options is { ExecutablePath: { Length: > 0 } path } && File.Exists(path)
-                ? new LaunchOptions(path, options.Env ?? [], options.Prefs ?? [], headless)
-                : throw new InvalidOperationException($"Camoufox reported a browser that does not exist: {options?.ExecutablePath}");
+            response = await LaunchOptionsWorkerFor(python).RequestAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidOperationException($"Camoufox is installed but could not generate launch options: {exception.Message}", exception);
+        }
+
+        LaunchOptionsJson? options;
+        try
+        {
+            options = JsonSerializer.Deserialize<LaunchOptionsJson>(response);
         }
         catch (JsonException exception)
         {
-            throw new InvalidOperationException($"Camoufox returned unreadable launch options: {result.Output.Trim()}", exception);
+            throw new InvalidOperationException($"Camoufox returned unreadable launch options: {response}", exception);
+        }
+
+        return options switch
+        {
+            { Error: { Length: > 0 } error } => throw new InvalidOperationException($"Camoufox is installed but could not generate launch options: {error}"),
+            { ExecutablePath: { Length: > 0 } path } when File.Exists(path) => new LaunchOptions(path, options.Env ?? [], options.Prefs ?? [], headless),
+            _ => throw new InvalidOperationException($"Camoufox reported a browser that does not exist: {options?.ExecutablePath}"),
+        };
+    }
+
+    private static LaunchOptionsWorker LaunchOptionsWorkerFor(string python)
+    {
+        lock (LaunchOptionsWorkerLock)
+        {
+            if (_launchOptionsWorker is { } current && current.FileName == python)
+            {
+                return current;
+            }
+
+            // A tooling update moved the environment; the old interpreter is stopped once its in-flight request is answered.
+            _ = _launchOptionsWorker?.DisposeAsync().AsTask();
+            return _launchOptionsWorker = new LaunchOptionsWorker(python, ["-c", LaunchOptionsScript], LaunchOptionsStartTimeout, LaunchOptionsRequestTimeout);
         }
     }
 
@@ -311,5 +347,203 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
 
         [System.Text.Json.Serialization.JsonPropertyName("prefs")]
         public Dictionary<string, JsonElement>? Prefs { get; init; }
+
+        [System.Text.Json.Serialization.JsonPropertyName("error")]
+        public string? Error { get; init; }
+    }
+
+    /// <summary>
+    /// A long-lived interpreter that answers one JSON line per request line. It is started on first use, answers one
+    /// request at a time, and is restarted after it exits, times out or a request is cancelled.
+    /// </summary>
+    internal sealed class LaunchOptionsWorker : IAsyncDisposable
+    {
+        private const int ErrorLinesKept = 20;
+        private readonly IReadOnlyList<string> _arguments;
+        private readonly TimeSpan _startTimeout;
+        private readonly TimeSpan _requestTimeout;
+        private readonly SemaphoreSlim _lock = new(1, 1);
+        private readonly Queue<string> _errorLines = new();
+        private Process? _process;
+        private bool _disposed;
+
+        public LaunchOptionsWorker(string fileName, IReadOnlyList<string> arguments, TimeSpan startTimeout, TimeSpan requestTimeout)
+        {
+            FileName = fileName;
+            _arguments = arguments;
+            _startTimeout = startTimeout;
+            _requestTimeout = requestTimeout;
+        }
+
+        public string FileName { get; }
+
+        /// <summary>Sends one request line and returns the reply line.</summary>
+        /// <exception cref="InvalidOperationException">The interpreter could not start, exited or did not answer in time.</exception>
+        public async Task<string> RequestAsync(string request, CancellationToken cancellationToken)
+        {
+            await _lock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (_process is not { HasExited: false })
+                {
+                    Stop();
+                    _process = Start();
+                    await ReadLineAsync(_process, _startTimeout, "loading the camoufox package and its fingerprint model", cancellationToken).ConfigureAwait(false);
+                }
+
+                try
+                {
+                    await _process.StandardInput.WriteLineAsync(request.AsMemory(), cancellationToken).ConfigureAwait(false);
+                    await _process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (IOException exception)
+                {
+                    throw await FailureAsync(_process, "receiving the request", exception).ConfigureAwait(false);
+                }
+
+                return await ReadLineAsync(_process, _requestTimeout, "generating launch options", cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                Stop();
+                throw;
+            }
+            finally
+            {
+                // A caller that picked this worker just before it was replaced is still answered, without leaving it running.
+                if (_disposed)
+                {
+                    Stop();
+                }
+
+                _lock.Release();
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await _lock.WaitAsync().ConfigureAwait(false);
+            try
+            {
+                _disposed = true;
+                Stop();
+            }
+            finally
+            {
+                _lock.Release();
+            }
+        }
+
+        private Process Start()
+        {
+            var startInfo = new ProcessStartInfo(FileName)
+            {
+                UseShellExecute = false,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardInputEncoding = new UTF8Encoding(false),
+                StandardOutputEncoding = Encoding.UTF8,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            foreach (var argument in _arguments)
+            {
+                startInfo.ArgumentList.Add(argument);
+            }
+
+            startInfo.Environment.Remove(BrowserTooling.GitHubTokenVariable);
+            startInfo.Environment["PYTHONIOENCODING"] = "utf-8";
+            lock (_errorLines)
+            {
+                _errorLines.Clear();
+            }
+
+            Process process;
+            try
+            {
+                process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Could not start {FileName}.");
+            }
+            catch (System.ComponentModel.Win32Exception exception)
+            {
+                throw new InvalidOperationException($"Could not start {FileName}: {exception.Message}", exception);
+            }
+
+            process.ErrorDataReceived += (_, e) =>
+            {
+                if (e.Data is { } line)
+                {
+                    lock (_errorLines)
+                    {
+                        _errorLines.Enqueue(line);
+                        while (_errorLines.Count > ErrorLinesKept)
+                        {
+                            _errorLines.Dequeue();
+                        }
+                    }
+                }
+            };
+            process.BeginErrorReadLine();
+            return process;
+        }
+
+        private async Task<string> ReadLineAsync(Process process, TimeSpan timeout, string stage, CancellationToken cancellationToken)
+        {
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            deadline.CancelAfter(timeout);
+            string? line;
+            try
+            {
+                line = await process.StandardOutput.ReadLineAsync(deadline.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException(
+                    $"Timed out after {timeout} while {stage} in {FileName} (process {process.Id}, still running).{ErrorTail()}");
+            }
+
+            return line ?? throw await FailureAsync(process, stage, null).ConfigureAwait(false);
+        }
+
+        private async Task<InvalidOperationException> FailureAsync(Process process, string stage, Exception? inner)
+        {
+            using var grace = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            try
+            {
+                await process.WaitForExitAsync(grace.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            var exit = process.HasExited ? $" with exit code {process.ExitCode}" : string.Empty;
+            return new InvalidOperationException($"{FileName} exited{exit} while {stage}.{ErrorTail()}", inner);
+        }
+
+        private string ErrorTail()
+        {
+            lock (_errorLines)
+            {
+                return _errorLines.Count == 0 ? string.Empty : $" Its last output: {string.Join('\n', _errorLines).Trim()}";
+            }
+        }
+
+        private void Stop()
+        {
+            if (_process is null)
+            {
+                return;
+            }
+
+            try
+            {
+                _process.Kill(entireProcessTree: true);
+            }
+            catch (Exception exception) when (exception is InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+            }
+
+            _process.Dispose();
+            _process = null;
+        }
     }
 }
