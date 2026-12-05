@@ -29,17 +29,29 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
     /// <summary>Writes and verifies a script that extracts <paramref name="schema"/> from <paramref name="url"/>.</summary>
     /// <param name="url">The page the script must extract from.</param>
-    /// <param name="schema">The JSON Schema of the data to extract. Every field should be nullable.</param>
+    /// <param name="schema">
+    /// The JSON Schema of the data to extract. Every field not listed in <c>required</c> should be nullable; a required
+    /// field must be filled on the page, or the draft is rejected.
+    /// </param>
     /// <param name="previousFailure">Why the previous script for this page broke, when repairing one.</param>
     /// <param name="previousScript">The script that broke, when repairing one; the agent patches it instead of starting over.</param>
     /// <param name="cancellationToken">Cancels authoring.</param>
     /// <exception cref="ScriptAuthoringException">The agent finished without submitting a working script.</exception>
-    public async Task<AuthoredScript> AuthorAsync(
+    public Task<AuthoredScript> AuthorAsync(
         Uri url,
         JsonElement schema,
         string? previousFailure = null,
         string? previousScript = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        AuthorAsync(url, schema, previousFailure, previousScript, optionalPaths: null, cancellationToken);
+
+    internal async Task<AuthoredScript> AuthorAsync(
+        Uri url,
+        JsonElement schema,
+        string? previousFailure,
+        string? previousScript,
+        IReadOnlyCollection<string>? optionalPaths,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
 
@@ -55,7 +67,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
                 return $"ok: the script returned {data.GetRawText()}";
             }
             catch (ScriptBrokenException exception)
@@ -78,7 +90,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, cancellationToken: ct).ConfigureAwait(false);
+                var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
                 accepted = new AuthoredScript(script, data);
                 return "accepted";
             }
@@ -144,7 +156,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         return !string.IsNullOrWhiteSpace(script);
     }
 
-    private const string Instructions =
+    internal const string Instructions =
         """
         You write C# Playwright scripts that extract structured data from a web page. The script will later run many
         times without you, so it must be robust and must not depend on values you see today.
@@ -173,6 +185,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
         Rules:
         - Use exactly the property names from the schema. Return null for a field the page does not show; never guess.
+        - Every field not listed in a "required" array of the schema is nullable. A required field must be filled: not
+          null, not blank, not an empty list. A script that leaves one empty is rejected, so find where the page shows it.
         - Prefer stable selectors: semantic tags, ids, labels and visible text patterns, not long CSS chains.
         - Parse numbers and booleans in the script (CultureInfo.InvariantCulture) so the JSON types match the schema.
         - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
