@@ -100,7 +100,8 @@ internal static partial class JsonSchemaChecker
                     var filledObject = false;
                     foreach (var property in value.EnumerateObject())
                     {
-                        filledObject |= Visit(property.Value, PropertySchemas(applicable, property.Name), $"{path}.{property.Name}");
+                        var segment = IsMapKey(applicable, property.Name) ? "*" : property.Name;
+                        filledObject |= Visit(property.Value, PropertySchemas(applicable, property.Name), $"{path}.{segment}");
                     }
 
                     return filledObject;
@@ -236,6 +237,12 @@ internal static partial class JsonSchemaChecker
 
                 foreach (var alternative in alternatives.EnumerateArray())
                 {
+                    if (alternative.ValueKind == JsonValueKind.Object && alternative.TryGetProperty("type", out var alternativeType)
+                        && !MatchesType(value, alternativeType))
+                    {
+                        continue;
+                    }
+
                     var problems = new List<string>();
                     Check(value, alternative, root, "$", problems, followed);
                     if (problems.Count == 0)
@@ -245,6 +252,24 @@ internal static partial class JsonSchemaChecker
                     }
                 }
             }
+        }
+
+        // Keys only additionalProperties matches come from the data, so they fold into one path instead of one per key.
+        private static bool IsMapKey(List<JsonElement> applicable, string name)
+        {
+            var mapped = false;
+            foreach (var schema in applicable)
+            {
+                if (schema.TryGetProperty("properties", out var properties) && properties.ValueKind == JsonValueKind.Object
+                    && properties.TryGetProperty(name, out _))
+                {
+                    return false;
+                }
+
+                mapped |= schema.TryGetProperty("additionalProperties", out var additional) && additional.ValueKind == JsonValueKind.Object;
+            }
+
+            return mapped;
         }
 
         private static List<JsonElement> PropertySchemas(List<JsonElement> applicable, string name)
