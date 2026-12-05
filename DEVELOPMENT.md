@@ -164,7 +164,7 @@ long but is not an operating-system sandbox; run Sanare in a container or as a
 low-privilege account where scripts must be fully contained, and only run
 scripts this application wrote or a person reviewed.
 
-The sample app has one sub-command per use case; see [Samples](#samples) for
+The sample app has one sub-command per use case; see [samples/README.md](samples/README.md) for
 how to run each. The `single` command is the flow above for an optional URL and
 `--schema <file.schema.json>` (default: the `WebPageInfo` record). On the first
 run the git store is empty, so the agent writes a script and it is committed;
@@ -195,47 +195,9 @@ write that script again; deleting the whole folder starts a fresh repository.
 
 ## Samples
 
-`samples/Sanare.Sample` is one console app with a sub-command per use case. The
-defaults use [books.toscrape.com](https://books.toscrape.com), a public site made
-for scraping practice, so every command runs without arguments. Run
-`dotnet run --project samples/Sanare.Sample -- <command> --help` for a command's
-options; without a command name the arguments go to `single`. Every command
-except `store` needs a browser (see the variables above); every command except
-`browser` and `store` also needs OmniRoute, and the first run of a page also
-starts the Copilot runtime. Commands that write scripts use the git store in
-`.sanare/scripts` unless `--store <dir>` says otherwise.
+[samples/README.md](samples/README.md) lists the sample commands, what each
+demonstrates, what it needs and how to run it.
 
-| Command | Shows | Needs |
-| --- | --- | --- |
-| `single [url] [--schema f] [--expect f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data | browser, OmniRoute |
-| `pages [url] [--max-pages n] [--template t]` | `ExtractPagesAsync` following a listing's next-page link until the last page or `--max-pages`, printing each page's source (authored, stored or repaired) | browser, OmniRoute |
-| `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute |
-| `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute |
-| `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute |
-| `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
-| `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, npm |
-| `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
-
-```powershell
-dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
-dotnet run --project samples/Sanare.Sample -- batch
-dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
-dotnet run --project samples/Sanare.Sample -- template
-dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
-dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
-dotnet run --project samples/Sanare.Sample -- store prune 30
-```
-
-Options shared by the commands that write scripts (`single`, `pages`, `batch`, `schedule`, `template`) and, where they apply, `browser` and `agent`:
-
-| Option | Maps to | Default |
-| --- | --- | --- |
-| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto` |
-| `--headed` | `headless: false` (ignored by `external`) | headless |
-| `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
-| `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |
-| `--max-rewrites <n>`, `--rewrite-window <span>` | `MaxRewrites` and `RewriteWindow`, the rewrite budget of one script | 3 per 1 day |
-| `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter` through `BrowserLauncher.LaunchAsync(order, headless, rateLimiter)`, which keeps the skip reasons and the retry of a taken CloakBrowser seat; an `external` browser is not throttled | library defaults |
 ## Rate limiting
 
 Every page navigation is paced per host so Sanare does not hammer a site or get
