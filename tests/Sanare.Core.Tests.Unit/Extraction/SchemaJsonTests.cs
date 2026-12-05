@@ -52,6 +52,16 @@ public class SchemaJsonTests
     }
 
     [Fact]
+    public void Options_ReadDataThatOmitsANullableRequiredMember()
+    {
+        var members = JsonSerializer.Deserialize<Members>("""{"title":"T","id":"I"}""", SchemaJson.Options)!;
+
+        Assert.Null(members.Code);
+        Assert.Null(members.Subtitle);
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<Members>("""{"id":"I"}""", SchemaJson.Options));
+    }
+
+    [Fact]
     public void Create_HandlesAMemberWithABooleanSchema() =>
         Assert.Equal(["data"], Required(SchemaJson.Create<Raw>()));
 

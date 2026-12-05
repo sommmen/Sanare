@@ -19,12 +19,26 @@ public static class SchemaJson
         {
             NumberHandling = JsonNumberHandling.AllowReadingFromString,
             Converters = { new JsonStringEnumConverter() },
-            TypeInfoResolver = new DefaultJsonTypeInfoResolver(),
+            TypeInfoResolver = new DefaultJsonTypeInfoResolver { Modifiers = { MakeNullableMembersOptional } },
         };
 
         // Schema generation needs read-only options; freezing them up front avoids a race with first use elsewhere.
         options.MakeReadOnly();
         return options;
+    }
+
+    // Create<T>() leaves nullable members out of "required", so a script may omit them; reading must accept that too.
+    private static void MakeNullableMembersOptional(JsonTypeInfo type)
+    {
+        if (type.Kind != JsonTypeInfoKind.Object)
+        {
+            return;
+        }
+
+        foreach (var property in type.Properties.Where(property => property.IsRequired && property.IsSetNullable))
+        {
+            property.IsRequired = false;
+        }
     }
 
     /// <summary>Creates the JSON Schema of <typeparamref name="T"/> as the agent and the checker see it.</summary>
