@@ -221,12 +221,7 @@ internal static partial class JsonSchemaChecker
             return;
         }
 
-        if (schema.TryGetProperty("enum", out var allowed) && allowed.ValueKind == JsonValueKind.Array
-            && value.ValueKind != JsonValueKind.Null
-            && !allowed.EnumerateArray().Any(option => JsonElement.DeepEquals(option, value)))
-        {
-            problems.Add($"{path} should be one of {allowed.GetRawText()}.");
-        }
+        problems.AddRange(EnumViolations(value, schema).Select(violation => $"{path} {violation.Expectation}."));
 
         CheckAlternatives(value, schema, root, path, problems, followed);
 
@@ -243,11 +238,8 @@ internal static partial class JsonSchemaChecker
                 }
 
                 break;
-            case JsonValueKind.String:
-                CheckString(value, schema, path, problems);
-                break;
-            case JsonValueKind.Number:
-                CheckNumber(value, schema, path, problems);
+            case JsonValueKind.String or JsonValueKind.Number:
+                problems.AddRange(KindViolations(value, schema).Select(violation => $"{path} {violation.Expectation} but is {value.GetRawText()}."));
                 break;
         }
     }
@@ -396,53 +388,16 @@ internal static partial class JsonSchemaChecker
         }
     }
 
-    private static void CheckString(JsonElement value, JsonElement schema, string path, List<string> problems)
+    // An invalid or runaway pattern is skipped rather than failing the value.
+    private static bool MatchesPattern(string text, string pattern)
     {
-        var text = value.GetString() ?? string.Empty;
-
-        if (schema.TryGetProperty("format", out var format) && format.ValueKind == JsonValueKind.String
-            && !MatchesFormat(text, format.GetString()))
-        {
-            problems.Add($"{path} should be a valid {format.GetString()} but is {value.GetRawText()}.");
-        }
-
-        if (!schema.TryGetProperty("pattern", out var pattern) || pattern.ValueKind != JsonValueKind.String)
-        {
-            return;
-        }
-
         try
         {
-            if (!Regex.IsMatch(text, pattern.GetString()!, RegexOptions.CultureInvariant, PatternTimeout))
-            {
-                problems.Add($"{path} should match the pattern {pattern.GetRawText()} but is {value.GetRawText()}.");
-            }
+            return Regex.IsMatch(text, pattern, RegexOptions.CultureInvariant, PatternTimeout);
         }
         catch (Exception ex) when (ex is ArgumentException or RegexMatchTimeoutException)
         {
-        }
-    }
-
-    private static void CheckNumber(JsonElement value, JsonElement schema, string path, List<string> problems)
-    {
-        if (Bound(schema, "minimum") is { } minimum && Compare(value, minimum) < 0)
-        {
-            problems.Add($"{path} should be at least {minimum.GetRawText()} but is {value.GetRawText()}.");
-        }
-
-        if (Bound(schema, "exclusiveMinimum") is { } exclusiveMinimum && Compare(value, exclusiveMinimum) <= 0)
-        {
-            problems.Add($"{path} should be greater than {exclusiveMinimum.GetRawText()} but is {value.GetRawText()}.");
-        }
-
-        if (Bound(schema, "maximum") is { } maximum && Compare(value, maximum) > 0)
-        {
-            problems.Add($"{path} should be at most {maximum.GetRawText()} but is {value.GetRawText()}.");
-        }
-
-        if (Bound(schema, "exclusiveMaximum") is { } exclusiveMaximum && Compare(value, exclusiveMaximum) >= 0)
-        {
-            problems.Add($"{path} should be less than {exclusiveMaximum.GetRawText()} but is {value.GetRawText()}.");
+            return true;
         }
     }
 

@@ -43,6 +43,25 @@ Goal: fail fast when the one or two fields a record is useless without go missin
   is, so `record Product(string Name, decimal? Price)` requires only `name`. To require a nullable field, use a
   schema file.
 
+## Result quality
+
+Goal: see how complete a successful result is without walking `Data` again.
+
+Every result from `ScriptedExtractor` (stored, authored or repaired script) carries `Quality`, observed once per leaf
+path. It never changes what an extraction returns or throws.
+
+| Member | Holds |
+| --- | --- |
+| `FilledPaths` | Paths filled in at least one value. List items share one path: `$.items[].price`. |
+| `Fields` | Per path: `Count` values, how many are `Filled` and `Valid` (pass the path's value keywords), a `Fingerprint` and, for strings, a power-of-two `LengthBucket`. `Fill` is `Empty`, `Partial` or `Full`, so a price filled in 3 of 20 items shows as `Partial`. |
+| `Issues` | One entry per path and violated keyword (`pattern`, `format`, `enum`, bounds) with a reason and a count. |
+
+Filled follows the empty-result check: `null`, blank strings, empty lists and objects are not filled, and booleans
+never count. A list item missing a key counts as an unfilled value at that path. No value is kept: the fingerprint is a
+hash of every value at the path, so long text is reduced to a hash plus a length bucket, and a 500-item list costs one
+entry per path. Today every keyword violation still fails the run, so `Issues` stays empty until optional-field
+keywords become soft.
+
 ## List pages
 
 A page that lists items, such as every product in a category, is an object with an array of objects:
