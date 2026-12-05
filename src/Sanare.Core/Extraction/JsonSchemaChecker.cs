@@ -214,7 +214,8 @@ internal static partial class JsonSchemaChecker
     };
 
     private static void Check(
-        JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed, Mode mode = Mode.Hard)
+        JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed, Mode mode = Mode.Hard,
+        IReadOnlySet<string>? inheritedRequired = null)
     {
         if (schema.ValueKind == JsonValueKind.False)
         {
@@ -227,9 +228,10 @@ internal static partial class JsonSchemaChecker
             return;
         }
 
+        var requiredNames = value.ValueKind == JsonValueKind.Object ? RequiredNames(schema, root, inheritedRequired) : null;
         if (schema.TryGetProperty("$ref", out var reference) && reference.ValueKind == JsonValueKind.String)
         {
-            CheckReference(value, reference.GetString()!, root, path, problems, followed, mode);
+            CheckReference(value, reference.GetString()!, root, path, problems, followed, mode, requiredNames);
         }
 
         if (schema.TryGetProperty("type", out var type) && !MatchesType(value, type))
@@ -239,7 +241,9 @@ internal static partial class JsonSchemaChecker
         }
 
         var reported = mode != Mode.Soft;
-        if (reported)
+
+        // Observe records no issue for a nonempty object itself, so its enum violation cannot be soft.
+        if (reported || value.ValueKind == JsonValueKind.Object && value.EnumerateObject().Any())
         {
             problems.AddRange(EnumViolations(value, schema).Select(violation => $"{path} {violation.Expectation}."));
         }
@@ -249,7 +253,7 @@ internal static partial class JsonSchemaChecker
         switch (value.ValueKind)
         {
             case JsonValueKind.Object:
-                CheckObject(value, schema, root, path, problems, mode);
+                CheckObject(value, schema, root, path, problems, mode, requiredNames!);
                 break;
             case JsonValueKind.Array:
                 if (reported)
@@ -274,7 +278,8 @@ internal static partial class JsonSchemaChecker
     }
 
     private static void CheckReference(
-        JsonElement value, string reference, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed, Mode mode)
+        JsonElement value, string reference, JsonElement root, string path, List<string> problems, ImmutableHashSet<string> followed, Mode mode,
+        IReadOnlySet<string>? requiredNames)
     {
         if (reference != "#" && !reference.StartsWith("#/", StringComparison.Ordinal))
         {
@@ -286,7 +291,30 @@ internal static partial class JsonSchemaChecker
             return;
         }
 
-        Check(value, target, root, path, problems, followed.Add(reference), mode);
+        Check(value, target, root, path, problems, followed.Add(reference), mode, requiredNames);
+    }
+
+    // A property is required when the schema, a sibling of its $ref or the $ref target says so.
+    private static HashSet<string> RequiredNames(JsonElement schema, JsonElement root, IReadOnlySet<string>? inherited)
+    {
+        var names = new HashSet<string>(inherited ?? new HashSet<string>(), StringComparer.Ordinal);
+        var followed = new HashSet<string>(StringComparer.Ordinal);
+        while (schema.ValueKind == JsonValueKind.Object)
+        {
+            if (schema.TryGetProperty("required", out var required) && required.ValueKind == JsonValueKind.Array)
+            {
+                names.UnionWith(required.EnumerateArray().Select(name => name.GetString()).OfType<string>());
+            }
+
+            if (!schema.TryGetProperty("$ref", out var reference) || reference.ValueKind != JsonValueKind.String
+                || reference.GetString() is not { } target || target != "#" && !target.StartsWith("#/", StringComparison.Ordinal)
+                || !followed.Add(target) || !TryResolve(root, target, out schema))
+            {
+                break;
+            }
+        }
+
+        return names;
     }
 
     private static bool TryResolve(JsonElement root, string reference, out JsonElement target)
@@ -370,14 +398,12 @@ internal static partial class JsonSchemaChecker
         return matching;
     }
 
-    private static void CheckObject(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, Mode mode)
+    private static void CheckObject(JsonElement value, JsonElement schema, JsonElement root, string path, List<string> problems, Mode mode, IReadOnlySet<string> requiredNames)
     {
-        var requiredNames = new HashSet<string>(StringComparer.Ordinal);
         if (schema.TryGetProperty("required", out var required) && required.ValueKind == JsonValueKind.Array)
         {
             foreach (var name in required.EnumerateArray().Select(name => name.GetString()).OfType<string>())
             {
-                requiredNames.Add(name);
                 if (!value.TryGetProperty(name, out _))
                 {
                     problems.Add($"{path}.{name} is required.");
@@ -420,7 +446,7 @@ internal static partial class JsonSchemaChecker
         }
     }
 
-    private static Mode ChildMode(Mode mode, HashSet<string> requiredNames, string name) =>
+    private static Mode ChildMode(Mode mode, IReadOnlySet<string> requiredNames, string name) =>
         mode == Mode.Hard && !requiredNames.Contains(name) ? Mode.Soft : mode;
 
     // An invalid or runaway pattern is skipped rather than failing the value.
