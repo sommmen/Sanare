@@ -21,9 +21,24 @@ loaded from a JSON Schema file with `SchemaJson.Parse(json)`. The sample schemas
 | `format` | `uri` (absolute, with a scheme), `uri-reference`, `date` and `date-time`. |
 | `pattern` | An unanchored regular expression on strings, with a one-second timeout. A pattern that is invalid or times out is skipped. |
 | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum` | Numeric bounds. |
+| `minLength`, `maxLength` | String length in Unicode characters (code points), so an emoji counts once. |
+| `minItems`, `maxItems` | Number of items in an array. |
 
 Keep the fields nullable (`"type": ["string", "null"]`) when the page may not show them, so a script can return `null`
-instead of guessing. `format`, `pattern` and the bounds are skipped for `null`.
+instead of guessing. `format`, `pattern`, the bounds and the length and size keywords are skipped for `null`.
+
+## Hard and soft checks
+
+Goal: keep the structure strict, but let one implausible optional value be recorded instead of failing the page.
+
+| | Hard: throws `InvalidOutput`, rewrites the script | Soft: kept in the result, listed in `Quality.Issues` |
+| --- | --- | --- |
+| Structure | Not JSON, `type`, `additionalProperties`, a missing `required` key, `anyOf`/`oneOf` not matching, `$ref` | |
+| Value keywords | On a `required` property, or in an `anyOf`/`oneOf` alternative | `pattern`, `format`, `enum`, the bounds, `minLength`, `maxLength`, `minItems`, `maxItems` on a property that is not in its parent's `required` |
+
+A value is soft when it or an ancestor property is optional; array items are as soft as their array. A page with only
+soft issues is not a broken script and costs no rewrite. A value that is present but empty still follows the
+`required` rules below.
 
 ## Require what you cannot do without
 
@@ -43,24 +58,36 @@ Goal: fail fast when the one or two fields a record is useless without go missin
   is, so `record Product(string Name, decimal? Price)` requires only `name`. To require a nullable field, use a
   schema file.
 
+## Plausibility rules
+
+Goal: say what a plausible value looks like in the schema, so implausible ones are flagged instead of ingested.
+
+```json
+"title":  { "type": ["string", "null"], "pattern": "\\S+\\s+\\S" },
+"price":  { "type": ["number", "null"], "minimum": 50, "maximum": 5000 },
+"images": { "type": ["array", "null"], "minItems": 1 }
+```
+
+A title of at least two words, a price in a normal range and at least one image. On optional properties a violation
+shows up in `Quality.Issues`; list the property in `required` to make it fail the page instead.
+
 ## Result quality
 
 Goal: see how complete a successful result is without walking `Data` again.
 
 Every result from `ScriptedExtractor` (stored, authored or repaired script) carries `Quality`, observed once per leaf
-path. It never changes what an extraction returns or throws.
+path. It never changes what an extraction returns; the soft violations in `Issues` are the ones the run accepted.
 
 | Member | Holds |
 | --- | --- |
 | `FilledPaths` | Paths filled in at least one value. List items share one path: `$.items[].price`. |
 | `Fields` | Per path: `Count` values, how many are `Filled` and `Valid` (pass the path's value keywords), a `Fingerprint` and, for strings, a power-of-two `LengthBucket`. `Fill` is `Empty`, `Partial` or `Full`, so a price filled in 3 of 20 items shows as `Partial`. |
-| `Issues` | One entry per path and violated keyword (`pattern`, `format`, `enum`, bounds) with a reason and a count. |
+| `Issues` | One entry per path and violated keyword (`pattern`, `format`, `enum`, bounds, `minLength`, `maxLength`, `minItems`, `maxItems`) with a reason and a count. These are the soft violations above; use them to flag or drop a single record. |
 
 Filled follows the empty-result check: `null`, blank strings, empty lists and objects are not filled, and booleans
 never count. A list item missing a key counts as an unfilled value at that path. No value is kept: the fingerprint is a
 hash of every value at the path, so long text is reduced to a hash plus a length bucket, and a 500-item list costs one
-entry per path. Today every keyword violation still fails the run, so `Issues` stays empty until optional-field
-keywords become soft.
+entry per path.
 
 ## List pages
 
@@ -93,8 +120,8 @@ The same shape comes from a C# type with a `List<Product>` property. Put the rep
 with `"items": { "$ref": "#/$defs/product" }` when several lists share it. Each item is reported with its index, for
 example `$.products[2].url is required.`, so a failing selector is easy to locate.
 
-An empty optional list is valid, because `minItems` is not enforced; a script that finds nothing is caught by the
-empty-result check instead. A list named in `required` must hold at least one filled item.
+An empty optional list is valid unless it sets `minItems`, which is then recorded as a soft issue; a script that finds
+nothing is caught by the empty-result check instead. A list named in `required` must hold at least one filled item.
 
 ## Pagination and batches
 

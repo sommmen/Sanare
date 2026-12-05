@@ -6,10 +6,12 @@
   "required": ["name"],
   "properties": {
     "name": { "type": ["string", "null"], "description": "The product name as the page states it, for example \"Lenovo Yoga Tab Gen 2\"." },
+    "title": { "type": ["string", "null"], "pattern": "\\S+\\s+\\S", "description": "The product title as the page headline states it; at least two words." },
+    "price": { "type": ["number", "null"], "minimum": 50, "maximum": 5000, "description": "The listed price as a plain number, without currency symbol." },
     "battery": {
       "type": ["object", "null"],
       "properties": {
-        "capacityMah": { "type": ["integer", "null"], "description": "Battery capacity in mAh." },
+        "capacityMah": { "type": ["integer", "null"], "minimum": 1000, "maximum": 20000, "description": "Battery capacity in mAh." },
         "rapidChargeSupported": { "type": ["boolean", "null"], "description": "True when the page says the tablet supports rapid or fast charging." },
         "rapidChargeMinutes": { "type": ["integer", "null"], "description": "Minutes of rapid charging the page quotes, for example 60 in '60 minutes = 80% capacity'." },
         "rapidChargePercent": { "type": ["integer", "null"], "description": "Capacity percentage reached in rapidChargeMinutes, for example 80." },

@@ -41,6 +41,7 @@ internal static partial class JsonSchemaChecker
     {
         JsonValueKind.String => StringViolations(value.GetString() ?? string.Empty, schema),
         JsonValueKind.Number => NumberViolations(value, schema),
+        JsonValueKind.Array => ArrayViolations(value.GetArrayLength(), schema),
         _ => [],
     };
 
@@ -52,10 +53,33 @@ internal static partial class JsonSchemaChecker
             yield return ("format", $"should be a valid {format.GetString()}");
         }
 
+        if (Bound(schema, "minLength") is { } minLength && text.EnumerateRunes().Count() < minLength.GetDouble())
+        {
+            yield return ("minLength", $"should have at least {minLength.GetRawText()} characters");
+        }
+
+        if (Bound(schema, "maxLength") is { } maxLength && text.EnumerateRunes().Count() > maxLength.GetDouble())
+        {
+            yield return ("maxLength", $"should have at most {maxLength.GetRawText()} characters");
+        }
+
         if (schema.TryGetProperty("pattern", out var pattern) && pattern.ValueKind == JsonValueKind.String
             && !MatchesPattern(text, pattern.GetString()!))
         {
             yield return ("pattern", $"should match the pattern {pattern.GetRawText()}");
+        }
+    }
+
+    private static IEnumerable<(string Keyword, string Expectation)> ArrayViolations(int count, JsonElement schema)
+    {
+        if (Bound(schema, "minItems") is { } minimum && count < minimum.GetDouble())
+        {
+            yield return ("minItems", $"should have at least {minimum.GetRawText()} items");
+        }
+
+        if (Bound(schema, "maxItems") is { } maximum && count > maximum.GetDouble())
+        {
+            yield return ("maxItems", $"should have at most {maximum.GetRawText()} items");
         }
     }
 
@@ -244,7 +268,7 @@ internal static partial class JsonSchemaChecker
                     }
 
                     var problems = new List<string>();
-                    Check(value, alternative, root, "$", problems, followed);
+                    Check(value, alternative, root, "$", problems, followed, Mode.Decisive);
                     if (problems.Count == 0)
                     {
                         Expand(value, alternative, applicable, followed);
