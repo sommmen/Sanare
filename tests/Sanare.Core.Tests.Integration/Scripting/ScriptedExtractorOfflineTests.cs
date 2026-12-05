@@ -103,6 +103,14 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.Null(store.Find(site.Url, SchemaJson.Create<Product>()));
     }
 
+    private const string SubmitTool = ProductScripts.SubmitTool;
+
+    private const string ScriptHeader = """
+        await Page.GotoAsync(Url);
+        async Task<string?> Text(string selector) =>
+            await Page.Locator(selector).CountAsync() == 0 ? null : (await Page.Locator(selector).First.InnerTextAsync()).Trim();
+        """;
+
     private const string StaleNameScript = ScriptHeader + """
 
         return JsonSerializer.Serialize(new Dictionary<string, object?>
