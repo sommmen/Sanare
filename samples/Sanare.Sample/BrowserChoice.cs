@@ -57,8 +57,12 @@ internal static class BrowserChoice
     }
 
     /// <summary>Launches the first backend that starts, keeping the library's retry of a taken CloakBrowser seat.</summary>
-    public static async Task<IBrowserSession> LaunchAsync(CommandLine command, CancellationToken cancellationToken) =>
-        await BrowserLauncher.LaunchAsync(Order(command), !command.Flag("--headed"), Limiter(command), cancellationToken);
+    public static Task<IBrowserSession> LaunchAsync(CommandLine command, CancellationToken cancellationToken) =>
+        LaunchAsync(command, Limiter(command), cancellationToken);
+
+    /// <summary>Launches the first backend that starts, pacing it with <paramref name="limiter"/> (the library defaults when <see langword="null"/>).</summary>
+    public static async Task<IBrowserSession> LaunchAsync(CommandLine command, HostRateLimiter? limiter, CancellationToken cancellationToken) =>
+        await BrowserLauncher.LaunchAsync(Order(command), !command.Flag("--headed"), limiter, cancellationToken);
 
     /// <summary>Returns a limiter for custom pacing, or <see langword="null"/> for the library defaults.</summary>
     public static HostRateLimiter? Limiter(CommandLine command) =>

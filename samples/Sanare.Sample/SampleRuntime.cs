@@ -2,6 +2,7 @@ using System.Text.Json;
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
 using Sanare.Core.Scripting;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Sample;
 
@@ -11,6 +12,8 @@ internal sealed class SampleRuntime : IAsyncDisposable
     private readonly IBrowserSession _browser;
     private readonly CopilotAgentFactory _agents;
     private readonly PlaywrightScriptRunner _runner;
+    private readonly ExtractionScriptAuthor _author;
+    private readonly CommandLine _command;
 
     private SampleRuntime(IBrowserSession browser, CommandLine command)
     {
@@ -18,21 +21,27 @@ internal sealed class SampleRuntime : IAsyncDisposable
         Options = OmniRouteOptions.FromEnvironment();
         _agents = new CopilotAgentFactory(Options);
         _runner = new PlaywrightScriptRunner(browser);
+        _command = command;
+        _author = new ExtractionScriptAuthor(_agents, browser, _runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
-        Extractor = new ScriptedExtractor(new ExtractionScriptAuthor(_agents, browser, _runner), _runner, Store)
-        {
-            RepairBrokenScripts = !command.Flag("--no-repair"),
-        };
+        Extractor = CreateExtractor(repair: !command.Flag("--no-repair"));
+    }
 
-        if (command.Int("--max-rewrites") is { } maxRewrites)
+    /// <summary>Creates another extractor over the same browser, agent and store, with the command's rewrite budget.</summary>
+    public ScriptedExtractor CreateExtractor(bool repair)
+    {
+        var extractor = new ScriptedExtractor(_author, _runner, Store) { RepairBrokenScripts = repair };
+        if (_command.Int("--max-rewrites") is { } maxRewrites)
         {
-            Extractor.MaxRewrites = maxRewrites;
+            extractor.MaxRewrites = maxRewrites;
         }
 
-        if (RewriteWindow(command) is { } window)
+        if (RewriteWindow(_command) is { } window)
         {
-            Extractor.RewriteWindow = window;
+            extractor.RewriteWindow = window;
         }
+
+        return extractor;
     }
 
     public OmniRouteOptions Options { get; }
@@ -41,10 +50,17 @@ internal sealed class SampleRuntime : IAsyncDisposable
 
     public ScriptedExtractor Extractor { get; }
 
-    public static async Task<SampleRuntime> CreateAsync(CommandLine command, CancellationToken cancellationToken)
+    public static Task<SampleRuntime> CreateAsync(CommandLine command, CancellationToken cancellationToken)
     {
         Validate(command);
-        var browser = await BrowserChoice.LaunchAsync(command, cancellationToken).ConfigureAwait(false);
+        return CreateAsync(command, BrowserChoice.Limiter(command), cancellationToken);
+    }
+
+    /// <summary>Builds the runtime with a browser paced by <paramref name="limiter"/>, which the caller keeps to read cooldowns from.</summary>
+    public static async Task<SampleRuntime> CreateAsync(CommandLine command, HostRateLimiter? limiter, CancellationToken cancellationToken)
+    {
+        Validate(command);
+        var browser = await BrowserChoice.LaunchAsync(command, limiter, cancellationToken).ConfigureAwait(false);
         Console.WriteLine($"Browser: {browser.GetType().Name} ({browser.Protocol}) at {browser.Endpoint}");
         return new SampleRuntime(browser, command);
     }

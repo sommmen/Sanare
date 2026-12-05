@@ -27,6 +27,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
   batch     Extract a list of URLs with ExtractBatchAsync; one failing page does not stop the rest.
   schedule  Re-extract a set of pages every interval with ExtractionScheduler; Ctrl+C stops it.
   template  Share one stored script between pages of the same template.
+  catalog   Collect every entry of a load-more, lazily loaded lister, visit each product page and cross-check the prices.
   browser   Pick a browser backend and see which one launched and why the others were skipped.
   agent     Let an agent browse a page with the agent-browser MCP server and answer a free-form question; no script is written.
   store     Maintain a script store: sync it with a remote and prune scripts nobody has used for a while.
@@ -114,6 +115,7 @@ this repository's git) unless `--store <dir>` says otherwise.
 | `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute, pnpm |
 | `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute, pnpm |
 | `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute, pnpm |
+| `catalog [url] [--max-items n] [--expect-count n] [--concurrency n] [--backoff s] [--max-retries n]` | A lister-to-PDP flow on the Lenovo NL tablet catalogue: one `ExtractAsync<TabletListing>` script scrolls and clicks "load more" until every entry is shown, every product page then runs one shared `ExtractAsync<TabletDetail>` script, and the lister and product page prices are compared per item. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, page loads, blocks, retries and duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
 | `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
@@ -126,13 +128,14 @@ dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
 dotnet run --project samples/Sanare.Sample -- batch
 dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
 dotnet run --project samples/Sanare.Sample -- template
+dotnet run --project samples/Sanare.Sample -- catalog --max-items 5
 dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
 dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
 dotnet run --project samples/Sanare.Sample -- store prune 30
 ```
 
 Options shared by the commands that write scripts (`single`, `pages`, `batch`,
-`schedule`, `template`) and, where they apply, `browser` and `agent`:
+`schedule`, `template`, `catalog`) and, where they apply, `browser` and `agent`:
 
 | Option | Maps to | Default |
 | --- | --- | --- |
