@@ -39,6 +39,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         with:
+          # Nerdbank.GitVersioning computes the version height from history and fails on a shallow clone.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Setup .NET SDK
