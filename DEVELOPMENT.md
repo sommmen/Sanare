@@ -261,7 +261,7 @@ the agent-browser tests skip when the CLI is not on `PATH`, and CI installs it g
 `ScriptedExtractorOfflineTests` and `ExtractionScriptAuthorOfflineTests` run the scripted flow (write once, reuse
 without a model, patch after a redesign, the spent rewrite budget, and the script guard rejecting a forbidden script)
 against `ScriptedChatClient`, a model that plays back fixed replies through `ChatClientAgentFactory`, on Playwright's
-Chromium. They need neither OmniRoute nor a CloakBrowser license, so they run in CI. `ExtractionScriptAuthor` takes any
+Chromium. ScriptedFlowOnBrowsersTests runs the same flow, and a stored script with its layout-change failure, on Scrapling's Chromium\nand on an external Chromium endpoint (ExternalBrowserSession); the Scrapling cases skip when it cannot be installed.\nThey need neither OmniRoute nor a CloakBrowser license, so they run in CI. `ExtractionScriptAuthor` takes any
 `IAgentFactory`; `ChatClientAgentFactory` agents have no MCP servers, so they cannot browse and only call the host tools.
 
 The tests below talk to the OmniRoute gateway on this machine (the same
@@ -277,6 +277,15 @@ that tooling on first use and skip when it cannot be installed, for example
 without Python or pnpm; the skip message quotes the failing install step and its
 output. CI passes a read-only token in `SANARE_GITHUB_TOKEN`, which only the `camoufox fetch` step receives (as `GITHUB_TOKEN`) so it is not rate limited.
 
+### Lenovo canary
+
+`.github/workflows/canary.yml` runs daily, on demand and when it or `canary/` changes. It copies the script committed in
+`canary/lenovo-yoga-tab-gen-2/` into a fresh script store and runs the sample on the Lenovo Yoga Tab Gen 2 page with
+`--expect`, on Scrapling's Chromium and with no reachable model. It fails when a field differs from
+`lenovo-yoga-tab-gen-2.expected.json`, when the script no longer runs, or when anything would have rewritten the script.
+A red canary means Lenovo changed the page (or blocked the runner): rerun the sample locally, which lets the agent repair
+the script, check the comparison by hand and, if the new result is right, commit the repaired `.csx` and `.json` from
+`.sanare/scripts` into `canary/lenovo-yoga-tab-gen-2/` and update the expected JSON.
 ## Browser tooling
 
 The browsers must stay current to stay stealthy, so their versions are pinned
