@@ -12,7 +12,7 @@ public class ExtractionSchedulerTests
 
     private static readonly StoredScript Script = new("script.csx", "return \"{}\";", DateTimeOffset.UnixEpoch, [], "abc", [], null);
 
-    private readonly FakeTimeProvider _time = new(DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
+    private readonly WaitSignalingTimeProvider _time = new(DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
 
     private static IReadOnlyList<BatchExtractionResult> Results(IReadOnlyList<Uri> urls, Func<Uri, bool> succeeds) =>
         [.. urls.Select(url => succeeds(url)
@@ -46,13 +46,14 @@ public class ExtractionSchedulerTests
             },
             ct);
 
-        while (!consumer.IsCompleted)
+        for (var pass = 2; pass <= 3; pass++)
         {
-            await Task.Delay(10, ct);
+            await _time.WaitForTimerAsync(ct);
             _time.Advance(interval);
         }
 
         await consumer;
+        Assert.Equal(2, _time.TimersCreated);
         Assert.Equal([1, 2, 3], runs.Select(run => run.Number));
         Assert.All(runs, run => Assert.Equal(Pages, run.Results.Select(result => result.Url)));
         Assert.Equal(3, starts.Count);
@@ -76,11 +77,9 @@ public class ExtractionSchedulerTests
         Assert.Equal((1, 1), (enumerator.Current.Succeeded, enumerator.Current.Failed));
 
         var next = enumerator.MoveNextAsync().AsTask();
-        while (!next.IsCompleted)
-        {
-            await Task.Delay(10, ct);
-            _time.Advance(TimeSpan.FromMinutes(1));
-        }
+        await _time.WaitForTimerAsync(ct);
+        Assert.False(next.IsCompleted);
+        _time.Advance(TimeSpan.FromMinutes(1));
 
         Assert.True(await next);
         Assert.Equal((2, 0), (enumerator.Current.Succeeded, enumerator.Current.Failed));
@@ -112,15 +111,22 @@ public class ExtractionSchedulerTests
     public async Task RunAsync_StopsWhileWaitingForTheNextPass()
     {
         using var cancellation = new CancellationTokenSource();
-        var scheduler = Scheduler();
+        var calls = 0;
+        var scheduler = Scheduler((urls, _) =>
+        {
+            calls++;
+            return Task.FromResult(Results(urls, _ => true));
+        });
 
         var enumerator = scheduler.RunAsync(Pages, Schema, TimeSpan.FromHours(1), maxRuns: 5, cancellationToken: cancellation.Token).GetAsyncEnumerator(TestContext.Current.CancellationToken);
         Assert.True(await enumerator.MoveNextAsync());
         var waiting = enumerator.MoveNextAsync().AsTask();
-        await Task.Delay(50, TestContext.Current.CancellationToken);
+        await _time.WaitForTimerAsync(TestContext.Current.CancellationToken);
+        Assert.False(waiting.IsCompleted);
         await cancellation.CancelAsync();
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        Assert.Equal(1, calls);
     }
 
     [Fact]
@@ -162,5 +168,24 @@ public class ExtractionSchedulerTests
         var scheduler = Scheduler();
 
         Assert.ThrowsAny<ArgumentException>(() => scheduler.RunAsync(Pages.Take(pageCount), Schema, TimeSpan.FromSeconds(seconds), maxRuns, cancellationToken: TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>A fake clock that tells the test when the scheduler starts waiting, so the clock is advanced only after the delay is registered.</summary>
+    private sealed class WaitSignalingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private readonly SemaphoreSlim _timerCreated = new(0);
+        private int _timersCreated;
+
+        public int TimersCreated => Volatile.Read(ref _timersCreated);
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            var timer = base.CreateTimer(callback, state, dueTime, period);
+            Interlocked.Increment(ref _timersCreated);
+            _timerCreated.Release();
+            return timer;
+        }
+
+        public Task WaitForTimerAsync(CancellationToken cancellationToken) => _timerCreated.WaitAsync(cancellationToken);
     }
 }
