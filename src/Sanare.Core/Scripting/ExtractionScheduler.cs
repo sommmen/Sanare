@@ -93,8 +93,12 @@ public sealed class ExtractionScheduler
             var startedAt = _time.GetUtcNow();
             var startTimestamp = _time.GetTimestamp();
             var results = await _extractBatch(pages, schema, template, cancellationToken).ConfigureAwait(false);
-            previous = ExtractionRunHealth.From(results, previous);
-            yield return new ExtractionRun(number, startedAt, results) { Health = previous };
+            var health = ExtractionRunHealth.From(results, previous);
+            previous = health with
+            {
+                Scripts = [.. health.Scripts, .. (previous?.Scripts ?? []).Where(old => health.Scripts.All(script => script.Script != old.Script))],
+            };
+            yield return new ExtractionRun(number, startedAt, results) { Health = health };
 
             if (number < maxRuns)
             {

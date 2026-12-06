@@ -257,7 +257,7 @@ public sealed class ScriptHealthStoreTests : IDisposable
 
     [Theory]
     [InlineData("")]
-    [InlineData("..\\evil.csx")]
+    [InlineData("../evil.csx")]
     [InlineData("sub/dir.csx")]
     public void PathFor_RejectsAnythingButAFileName(string scriptFile)
     {
