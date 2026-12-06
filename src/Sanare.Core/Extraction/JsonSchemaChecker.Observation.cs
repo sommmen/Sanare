@@ -17,10 +17,18 @@ internal static partial class JsonSchemaChecker
     /// <see cref="FilledPaths(JsonElement, string)"/>, so booleans never count as filled. Cost is linear in the number of
     /// values, apart from matching <c>anyOf</c>/<c>oneOf</c> alternatives, and the result holds one entry per path however long a list is.
     /// </remarks>
-    public static ExtractionQuality Observe(JsonElement value, JsonElement schema)
+    public static ExtractionQuality Observe(JsonElement value, JsonElement schema) => Observe(value, schema, null);
+
+    /// <summary>Observes <paramref name="value"/> as <see cref="Observe(JsonElement, JsonElement)"/> does and also runs the consumer's <paramref name="rules"/>.</summary>
+    /// <remarks>
+    /// A failing per-path rule makes that value invalid and a failing record rule invalidates the values at the paths it names;
+    /// both add a <see cref="QualityIssue"/>. A rule that throws counts as a failure; nothing a rule does escapes.
+    /// </remarks>
+    public static ExtractionQuality Observe(JsonElement value, JsonElement schema, QualityRules? rules)
     {
-        var observer = new Observer(schema);
+        var observer = new Observer(schema, rules);
         observer.Visit(value, [schema], "$");
+        observer.ApplyRecordRules(value);
         return observer.ToQuality();
     }
 
@@ -106,7 +114,7 @@ internal static partial class JsonSchemaChecker
         }
     }
 
-    private sealed class Observer(JsonElement root)
+    private sealed class Observer(JsonElement root, QualityRules? rules)
     {
         private readonly Dictionary<string, Field> _fields = new(StringComparer.Ordinal);
         private readonly List<Field> _order = [];
@@ -154,6 +162,46 @@ internal static partial class JsonSchemaChecker
             }
         }
 
+        public void ApplyRecordRules(JsonElement value)
+        {
+            foreach (var rule in rules?.Records ?? [])
+            {
+                List<QualityIssue?> found;
+                try
+                {
+                    found = [.. (IEnumerable<QualityIssue>?)rule(value) ?? []];
+                }
+                catch (Exception exception)
+                {
+                    found = [new QualityIssue("$", $"A record rule failed: {Describe(exception)}")];
+                }
+
+                foreach (var issue in found.OfType<QualityIssue>())
+                {
+                    if (string.IsNullOrEmpty(issue.Path))
+                    {
+                        continue;
+                    }
+
+                    var keyword = issue.Keyword ?? "rule";
+                    var reason = issue.Reason ?? string.Empty;
+                    var count = Math.Max(1, issue.Count);
+                    var existing = _issueOrder.Find(known => known.Path == issue.Path && known.Keyword == keyword && known.Reason == reason);
+                    if (existing is null)
+                    {
+                        existing = new Issue(issue.Path, keyword, reason);
+                        _issueOrder.Add(existing);
+                    }
+
+                    existing.Count = (int)Math.Min((long)existing.Count + count, int.MaxValue);
+                    if (_fields.TryGetValue(issue.Path, out var field))
+                    {
+                        field.Invalidated += Math.Clamp(count, 0, Math.Max(0, field.Valid - field.Invalidated));
+                    }
+                }
+            }
+        }
+
         public ExtractionQuality ToQuality()
         {
             var fields = _order.Select(field =>
@@ -163,7 +211,7 @@ internal static partial class JsonSchemaChecker
                     field.Path,
                     count,
                     field.Filled,
-                    field.Valid + count - field.Present,
+                    Math.Clamp(field.Valid + count - field.Present - field.Invalidated, 0, count),
                     field.Fingerprint.ToString("x16", CultureInfo.InvariantCulture),
                     field.LongestString is { } longest ? (int)BitOperations.RoundUpToPowerOf2((uint)longest) : null);
             }).ToList();
@@ -201,6 +249,12 @@ internal static partial class JsonSchemaChecker
             }
 
             var violated = schemas.SelectMany(schema => ValueViolations(value, schema)).DistinctBy(violation => violation.Keyword).ToList();
+            if (filled)
+            {
+                violated.AddRange(RuleViolations(value, path));
+                violated = [.. violated.DistinctBy(violation => violation.Keyword)];
+            }
+
             foreach (var (keyword, expectation) in violated)
             {
                 if (!_issues.TryGetValue((path, keyword), out var issue))
@@ -224,6 +278,32 @@ internal static partial class JsonSchemaChecker
                 field.LongestString = Math.Max(field.LongestString ?? 0, value.GetString()!.Length);
             }
         }
+
+        private IEnumerable<(string Keyword, string Expectation)> RuleViolations(JsonElement value, string path)
+        {
+            foreach (var rule in rules?.ForPath(path) ?? [])
+            {
+                string? failure = null;
+                try
+                {
+                    if (!rule.IsValid(value))
+                    {
+                        failure = $"failed the rule '{rule.Name}'";
+                    }
+                }
+                catch (Exception exception)
+                {
+                    failure = $"failed the rule '{rule.Name}': {Describe(exception)}";
+                }
+
+                if (failure is not null)
+                {
+                    yield return ($"rule:{rule.Name}", failure);
+                }
+            }
+        }
+
+        private static string Describe(Exception exception) => exception.Message.TrimEnd('.');
 
         private List<JsonElement> Applicable(JsonElement value, IReadOnlyList<JsonElement> schemas)
         {
@@ -342,6 +422,8 @@ internal static partial class JsonSchemaChecker
         public int Filled { get; set; }
 
         public int Valid { get; set; }
+
+        public int Invalidated { get; set; }
 
         public ulong Fingerprint { get; set; } = 0xcbf29ce484222325UL;
 
