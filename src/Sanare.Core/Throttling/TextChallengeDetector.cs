@@ -28,12 +28,12 @@ public sealed partial class TextChallengeDetector : IChallengeDetector
             return $"the response carries cf-mitigated: {mitigated.Trim()}";
         }
 
-        if (!string.IsNullOrWhiteSpace(navigation.Title) && ChallengeWording().Match(navigation.Title) is { Success: true } inTitle)
+        if (!string.IsNullOrWhiteSpace(navigation.Title) && TitleWording().Match(navigation.Title) is { Success: true } inTitle)
         {
             return $"the page title says '{inTitle.Value}'";
         }
 
-        if (navigation.Text is { Length: > 0 and <= MaxChallengeTextLength } text && ChallengeWording().Match(text) is { Success: true } inText)
+        if (navigation.Text is { Length: > 0 and <= MaxChallengeTextLength } text && BodyWording().Match(text) is { Success: true } inText)
         {
             return $"the short page says '{inText.Value}'";
         }
@@ -42,5 +42,9 @@ public sealed partial class TextChallengeDetector : IChallengeDetector
     }
 
     [GeneratedRegex(@"access denied|just a moment|attention required|captcha|are you a (robot|human)|pardon our interruption|request (unsuccessful|blocked)|verify you are|rate limited|toegang geweigerd", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex ChallengeWording();
+    private static partial Regex TitleWording();
+
+    // The bare "captcha" and "rate limited" are left out: a short login, contact or API docs page legitimately uses them.
+    [GeneratedRegex(@"access denied|just a moment|attention required|are you a (robot|human)|pardon our interruption|request (unsuccessful|blocked)|verify you are|toegang geweigerd", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
+    private static partial Regex BodyWording();
 }
