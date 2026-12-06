@@ -65,7 +65,7 @@ internal static class BrowserChoice
         };
         return limits.MaxBackoff >= limits.BackoffBase
             ? limits
-            : throw new UsageException("--max-backoff must be at least --backoff.");
+            : throw new UsageException($"--max-backoff ({limits.MaxBackoff.TotalSeconds}s) must be at least --backoff ({limits.BackoffBase.TotalSeconds}s).");
     }
 
     /// <summary>Launches the first backend that starts, keeping the library's retry of a taken CloakBrowser seat.</summary>

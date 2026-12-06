@@ -181,8 +181,14 @@ internal static class ScriptSession
         {
             NavigationHeaders = headers,
             PageTitle = title,
-            PageText = text is { Length: > ScriptProtocol.PageTextLimit } ? text[..ScriptProtocol.PageTextLimit] : text,
+            PageText = text is { Length: > ScriptProtocol.PageTextLimit } ? TruncatePageText(text) : text,
         };
+    }
+
+    private static string TruncatePageText(string text)
+    {
+        var length = ScriptProtocol.PageTextLimit;
+        return text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
     }
 
     // The page may be closed or navigating away when the run ends; what could not be read is simply missing.

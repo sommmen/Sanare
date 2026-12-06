@@ -70,6 +70,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                blocked = null;
                 return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
                     : $"ok: the script returned {data.GetRawText()}";
@@ -81,6 +82,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             }
             catch (ScriptBrokenException exception)
             {
+                blocked = null;
                 return $"failed ({exception.Failure}): {exception.Message}";
             }
         }
@@ -100,6 +102,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                blocked = null;
                 if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
@@ -115,6 +118,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             }
             catch (ScriptBrokenException exception)
             {
+                blocked = null;
                 return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.";
             }
         }
