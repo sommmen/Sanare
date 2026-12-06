@@ -28,6 +28,10 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
     /// <summary>Gets which fields of <see cref="Data"/> are filled and which values break their schema keywords, observed once per leaf path; see <see cref="ExtractionQuality"/>.</summary>
     /// <remarks>Set on every result <see cref="ScriptedExtractor"/> returns, whatever its <see cref="Source"/>; <see cref="ExtractionQuality.Empty"/> when built elsewhere.</remarks>
     public ExtractionQuality Quality { get; init; } = ExtractionQuality.Empty;
+
+    /// <summary>Gets the script's health after this extraction: whether its fields are still filled and valid as often as they used to be; see <see cref="ScriptHealthStore"/>.</summary>
+    /// <remarks>Set on every result <see cref="ScriptedExtractor"/> returns; <see cref="ScriptHealth.Healthy"/> when built elsewhere or when the health history could not be written.</remarks>
+    public ScriptHealth Health { get; init; } = ScriptHealth.Healthy;
 }
 
 /// <summary>
@@ -37,8 +41,10 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 /// is on and its <see cref="MaxRewrites"/> budget is not spent. The agent is given the broken script and the failure, so it patches rather than starts over. A script that no longer compiles or yields no, invalid or incomplete data is rewritten at once; one that throws
 /// or times out is run once more first, because that can be a passing hiccup, and rewritten only if it fails again.
 /// </summary>
-public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store)
+public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
 {
+    private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
+
     /// <summary>Gets or sets whether a broken script is replaced by a newly authored one. When off, the breakage is thrown.</summary>
     public bool RepairBrokenScripts { get; set; } = true;
 
@@ -69,7 +75,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
             ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
-        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality };
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health };
     }
 
     /// <summary>Extracts data matching an arbitrary JSON <paramref name="schema"/> from <paramref name="url"/>.</summary>
@@ -144,6 +150,25 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         return await AuthorAsync(url, schema, template, optionalPath, ExtractionSource.Repaired, breakage, stored.Script, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Returns the health of the script that extracts <typeparamref name="T"/> from <paramref name="url"/>, as last recorded, without extracting.</summary>
+    /// <param name="url">A page of the template, or the page itself without one.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <returns>The recorded health, or <see cref="ScriptHealth.Healthy"/> when none was recorded yet.</returns>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public ScriptHealth GetHealth<T>(Uri url, string? template = null) => GetHealth(url, SchemaJson.Create<T>(), template);
+
+    /// <summary>Returns the health of the script that extracts <paramref name="schema"/> from <paramref name="url"/>, as last recorded, without extracting.</summary>
+    /// <param name="url">A page of the template, or the page itself without one.</param>
+    /// <param name="schema">The JSON Schema the script returns.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <returns>The recorded health, or <see cref="ScriptHealth.Healthy"/> when none was recorded yet.</returns>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public ScriptHealth GetHealth(Uri url, JsonElement schema, string? template = null)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        return _health.Get(ScriptStore.FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
+    }
+
     /// <summary>Extracts the same schema from each of <paramref name="urls"/> in turn, so one failing page does not stop the run.</summary>
     /// <param name="urls">The pages to extract from.</param>
     /// <param name="schema">The JSON Schema of the data to extract.</param>
@@ -204,7 +229,21 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var data = await runner.RunAsync(stored.Script, url, schema, expected, OptionalPaths(optionalPath), timeout: null, cancellationToken)
             .ConfigureAwait(false);
         RecordVerification(url, schema, template);
-        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = JsonSchemaChecker.Observe(data, schema) };
+        var quality = JsonSchemaChecker.Observe(data, schema);
+        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url) };
+    }
+
+    // The data is already extracted; a health history that cannot be read or written must not fail the extraction.
+    private ScriptHealth RecordHealth(StoredScript script, ExtractionQuality quality, Uri url)
+    {
+        try
+        {
+            return _health.Record(Path.GetFileName(script.Path), quality, url);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return ScriptHealth.Healthy;
+        }
     }
 
     // The data is already extracted; failing to note which pages the script works on must not fail the extraction.
@@ -251,9 +290,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
             failure is null ? null : $"The previous script broke on {url}: {failure}",
             template);
+        var quality = JsonSchemaChecker.Observe(authored.SampleData, schema);
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage, authored.Usage)
         {
-            Quality = JsonSchemaChecker.Observe(authored.SampleData, schema),
+            Quality = quality,
+            Health = RecordHealth(saved, quality, url),
         };
     }
 }

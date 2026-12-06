@@ -19,13 +19,14 @@ internal static class BatchCommand
         "batch",
         "Extract a list of URLs with ExtractBatchAsync; one failing page does not stop the rest.",
         $"""
-        batch [url ...] [--schema <file.schema.json>] [--template <pattern>] [common options]
+        batch [url ...] [--schema <file.schema.json>] [--template <pattern>] [--fail-on-decay] [common options]
           url         the pages to extract, default three book pages on books.toscrape.com
           --schema    a JSON Schema file; default is the BookInfo record
           --template  page template whose script the pages share, default {DefaultTemplate}
+          --fail-on-decay  exit non-zero when a script's health is Decayed, see docs/extraction-health.md
         """,
         ["--schema", "--template", .. CommandLine.CommonValues],
-        CommandLine.CommonFlags,
+        [.. CommandLine.CommonFlags, "--fail-on-decay"],
         RunAsync);
 
     private static async Task<int> RunAsync(CommandLine command, CancellationToken cancellationToken)
@@ -55,12 +56,20 @@ internal static class BatchCommand
         }
 
         var succeeded = results.Where(result => result.Succeeded).ToList();
+        var health = ExtractionRunHealth.From(results, previous: null);
+        Console.WriteLine($"\nScript health: {health.Status}");
+        foreach (var script in health.Scripts)
+        {
+            Console.WriteLine($"  {script.Script}: {SampleRuntime.DescribeHealth(script.Health)}");
+        }
+
         Console.WriteLine(
             $"\n{succeeded.Count} of {results.Count} pages extracted in {stopwatch.Elapsed.TotalSeconds:0.0}s: " +
             $"{succeeded.Count(result => result.Extraction!.Source == ExtractionSource.Authored)} authored, " +
             $"{succeeded.Count(result => result.Extraction!.Source == ExtractionSource.StoredScript)} reused a stored script, " +
             $"{succeeded.Count(result => result.Extraction!.Source == ExtractionSource.Repaired)} repaired, " +
             $"{results.Count - succeeded.Count} failed.");
-        return results.Count == succeeded.Count ? 0 : 1;
+        var decayed = command.Flag("--fail-on-decay") && health.Status == ScriptHealthStatus.Decayed;
+        return results.Count == succeeded.Count && !decayed ? 0 : 1;
     }
 }
