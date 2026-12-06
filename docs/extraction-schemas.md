@@ -50,9 +50,10 @@ Goal: fail fast when the one or two fields a record is useless without go missin
 - List only the title or id. Leave everything else nullable and optional, and let the consumer decide.
 - A missing required key fails the run as `InvalidOutput` (`$.id is required.`); a present but empty one as
   `RequiredFieldEmpty` (`Required fields are empty: $.title`). Both repair the stored script at once, within
-  `MaxRewrites`. Empty optional fields never fail a run.
+  `ScriptRepairPolicy.MaxRewrites`. Empty optional fields never fail a run; a script that quietly stops filling one
+  is caught by [extraction health](extraction-health.md#repairing-decay) instead.
 - Inside array items each item is checked, and reported with its index, such as `$.products[2].name`.
-- Do not list the next-page link in `required`; `ExtractPagesAsync` ignores it there because it is empty on the last page.
+- Do not list the next-page link in `required`; it is empty on the last page, and a required field that is empty counts as a break.
 - From C#, `SchemaJson.Create<T>()` lists a non-nullable `required` member, `[JsonRequired]` member or positional
   record parameter without a default. A nullable member (`string?`, `decimal?`) is never listed, whichever of those it
   is, so `record Product(string Name, decimal? Price)` requires only `name`. To require a nullable field, use a
@@ -141,7 +142,7 @@ await foreach (var page in extractor.ExtractPagesAsync(
 }
 ```
 
-The link field is `nextPage` unless you pass `nextPageField`. It is empty on the last page, so a script is not required to fill it, even when the schema lists it in `required`; every other field still is.
+The link field is empty on the last page, so keep it out of `required`, like any field the page may not show.
 
 Pass a `template` so every page reuses the first page's script instead of each page costing a model call. The
 crawl ends at the last page, after `maxPages` (default 10), or when a link is not http(s), leaves the first page's

@@ -75,7 +75,7 @@ public sealed class ScriptedFlowOnBrowsersTests : IDisposable
         await using var site = StaticPageServer.Start(fixture.Html);
         var store = new ScriptStore(_scripts);
         var schema = SchemaJson.Create<Product>();
-        store.Save(site.Url, schema, ProductScripts.Original, ["$.name", "$.sku", "$.price", "$.stock"]);
+        store.Save(site.Url, schema, ProductScripts.Original);
         var model = new ScriptedChatClient();
         var extractor = Extractor(model, browser, store);
         extractor.RepairBrokenScripts = false;

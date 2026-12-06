@@ -48,7 +48,6 @@ internal static class PagesCommand
             data => NextLink(data, nextField),
             template,
             maxPages,
-            nextField,
             cancellationToken))
         {
             pages++;

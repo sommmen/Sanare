@@ -129,14 +129,21 @@ script, with no model tokens spent.
    with an error naming the backends that work.
 4. A script counts as broken when it fails to compile, throws, times out,
    returns output that does not match the schema, returns nothing at all, or
-   leaves empty a field it filled when it was written. A broken script is
+   leaves empty a field the schema requires. A broken script is
    rewritten by the agent once (`ExtractionSource.Repaired`), which is given the
    broken script and the failure and asked to patch it; one that only threw
    or timed out is run once more first, in case that was a passing hiccup. Set
    `RepairBrokenScripts = false` to get a `ScriptBrokenException` instead. A
-   script is rewritten at most `MaxRewrites` times (default 3) per
-   `RewriteWindow` (default one day); past that the break is thrown instead of
-   calling the model again. `ScriptedExtraction.Usage` reports the model usage
+   script that still returns data but fills a field far less often than it used
+   to (health `Decayed`, see [docs/extraction-health.md](docs/extraction-health.md))
+   is rewritten on the next extraction, and the rewrite must fill the decayed
+   fields again on a reference page where they were last filled. Both kinds of
+   rewrite are governed by `ScriptedExtractor.RepairPolicy`
+   (`ScriptRepairPolicy`): a script is rewritten at most `MaxRewrites` times
+   (default 3) per `RewriteWindow` (default one day), shared by both kinds;
+   past that a break is thrown instead of calling the model again and a decay
+   is only reported. `RepairOnDecay`, `RepairDelay` and `ShouldRepair` defer
+   or veto decay repairs and never apply to a hard break. `ScriptedExtraction.Usage` reports the model usage
    of an authoring or repair run.
 5. Every new or rewritten script is one commit by `Sanare <sanare@localhost>`
    (*Add script for …* or *Rewrite script for …*, with why the old one broke in

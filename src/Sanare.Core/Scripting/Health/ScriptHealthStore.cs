@@ -18,7 +18,8 @@ namespace Sanare.Core.Scripting;
 /// </remarks>
 /// <param name="directory">The folder holding the health files, created on the first write; <see cref="DefaultDirectory"/> next to the default script store.</param>
 /// <param name="options">When a drop counts as decay, or <see langword="null"/> for the defaults.</param>
-public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions? options = null)
+/// <param name="timeProvider">The clock that dates the start of a decay, or <see langword="null"/> for the system clock.</param>
+public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions? options = null, TimeProvider? timeProvider = null)
 {
     /// <summary>The default folder, relative to the working directory.</summary>
     public const string DefaultDirectory = ".sanare/health";
@@ -33,6 +34,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     private readonly Lock _gate = new();
     private readonly ExtractionHealthOptions _options = Validated(options);
+    private readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
 
     /// <summary>Gets the folder holding the health files.</summary>
     public string Directory { get; } = Path.GetFullPath(directory);
@@ -89,8 +91,43 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
             Apply(file, quality, url);
             file.Observations++;
+            var health = Evaluate(file);
+            file.DecayedSince = health.Status == ScriptHealthStatus.Decayed ? file.DecayedSince ?? _time.GetUtcNow() : null;
             Save(path, file);
-            return Evaluate(file);
+            return health with { DecayedSince = file.DecayedSince };
+        }
+    }
+
+    internal TimeProvider Clock => _time;
+
+    /// <summary>Forgets the recent values of every field of a script that was just rewritten, keeping the baselines, so the new script is judged on its own extractions.</summary>
+    /// <remarks>Until a field has <see cref="ExtractionHealthOptions.MinSamples"/> values again it counts as healthy. Does nothing when nothing was recorded for the script.</remarks>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
+    internal void ResetRecent(string scriptFile)
+    {
+        var path = PathFor(scriptFile);
+        lock (_gate)
+        {
+            if (!System.IO.Directory.Exists(Directory))
+            {
+                return;
+            }
+
+            using var fileLock = AcquireFileLock();
+            if (!File.Exists(path))
+            {
+                return;
+            }
+
+            var file = Load(path);
+            foreach (var state in file.Paths.Values)
+            {
+                state.Fill.Clear();
+                state.Valid.Clear();
+            }
+
+            file.DecayedSince = null;
+            Save(path, file);
         }
     }
 
@@ -186,11 +223,12 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         var paths = new List<PathHealth>();
         foreach (var (path, state) in file.Paths)
         {
-            var fill = state.Fill.Count == 0 ? 0d : state.Fill.Average();
-            var valid = state.Valid.Count == 0 ? 0d : state.Valid.Average();
+            var fill = state.Fill.Count == 0 ? state.BaselineFill ?? 0d : state.Fill.Average();
+            var valid = state.Valid.Count == 0 ? state.BaselineValid ?? 0d : state.Valid.Average();
             var reasons = new List<string>();
-            var fillStatus = Judge(fill, state.BaselineFill);
-            var validStatus = Judge(valid, state.BaselineValid);
+            var enough = state.Fill.Count >= _options.MinSamples;
+            var fillStatus = enough ? Judge(fill, state.BaselineFill) : ScriptHealthStatus.Healthy;
+            var validStatus = enough ? Judge(valid, state.BaselineValid) : ScriptHealthStatus.Healthy;
             if (fillStatus != ScriptHealthStatus.Healthy)
             {
                 reasons.Add(Reason(path, "fill", fill, state.BaselineFill!.Value));
@@ -213,7 +251,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
 
         var status = paths.Count == 0 ? ScriptHealthStatus.Healthy : paths.Max(path => path.Status);
-        return new ScriptHealth(status, [.. paths.SelectMany(path => path.Reasons)], paths, file.Observations);
+        return new ScriptHealth(status, [.. paths.SelectMany(path => path.Reasons)], paths, file.Observations, status == ScriptHealthStatus.Decayed ? file.DecayedSince : null);
     }
 
     private ScriptHealthStatus Judge(double rate, double? baseline)
@@ -299,6 +337,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         public int Version { get; set; } = FileVersion;
 
         public int Observations { get; set; }
+
+        public DateTimeOffset? DecayedSince { get; set; }
 
         public Dictionary<string, PathState> Paths { get; set; } = [];
     }

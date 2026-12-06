@@ -105,7 +105,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         store.Save(site.Url, schema, broken);
         await using var runner = new PlaywrightScriptRunner(browser);
         var extractor = Extractor(offline, browser, runner, store);
-        extractor.MaxRewrites = 1;
+        extractor.RepairPolicy.MaxRewrites = 1;
 
         var thrown = await Assert.ThrowsAsync<ScriptBrokenException>(() => extractor.ExtractAsync<Product>(site.Url, ct));
 
@@ -159,7 +159,7 @@ public sealed class ScriptedExtractorTests : IDisposable
         var saved = store.Save(first, schema, """
             await Page.GotoAsync(Url);
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Page.Locator("#product-name").InnerTextAsync() });
-            """, ["$.name"], template: template);
+            """, template: template);
 
         var result = await Extractor(offline, browser, runner, store).ExtractAsync<Product>(second, template, ct);
 
@@ -207,7 +207,7 @@ public sealed class ScriptedExtractorTests : IDisposable
     }
 
     [Fact]
-    public async Task ExtractPagesAsync_AcceptsAnEmptyNextLinkOnTheLastPageEvenWhenTheStoredScriptExpectedOne()
+    public async Task ExtractPagesAsync_AcceptsAnEmptyNextLinkOnTheLastPage()
     {
         var ct = TestContext.Current.CancellationToken;
         await TestBrowser.SkipUnlessAvailableAsync(ct);
@@ -224,7 +224,7 @@ public sealed class ScriptedExtractorTests : IDisposable
             await Page.GotoAsync(Url);
             var next = await Page.Locator("a.next").CountAsync() == 0 ? null : await Page.Locator("a.next").GetAttributeAsync("href");
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Page.Locator("#product-name").InnerTextAsync(), ["nextPage"] = next });
-            """, ["$.name", "$.nextPage"]);
+            """);
         var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(offline, browser, runner), runner, store) { RepairBrokenScripts = false };
 
         var pages = new List<ScriptedExtraction<System.Text.Json.JsonElement>>();

@@ -113,7 +113,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         store.Save(site.Url, schema, ProductScripts.Original);
         var model = new ScriptedChatClient();
         var extractor = Extractor(model, chromium, store);
-        extractor.MaxRewrites = 1;
+        extractor.RepairPolicy.MaxRewrites = 1;
 
         var thrown = await Assert.ThrowsAsync<ScriptBrokenException>(() => extractor.ExtractAsync<Product>(site.Url, ct));
 
@@ -184,7 +184,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
             ScriptedChatClient.CallsTool(SubmitTool, FixedNameScript),
             ScriptedChatClient.Says("Fixed."));
         var extractor = Extractor(model, chromium, store);
-        extractor.MaxRewrites = 1;
+        extractor.RepairPolicy.MaxRewrites = 1;
 
         var repaired = await extractor.ExtractAsync(site.Url, NamedSchema, ct);
 
@@ -198,14 +198,14 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
     }
 
     [Fact]
-    public async Task ExtractPagesAsync_DoesNotRequireARequiredNextPageLinkOnTheLastPage()
+    public async Task ExtractPagesAsync_ExtractsALastPageWithoutANextLinkWithoutAnyExemption()
     {
         var ct = TestContext.Current.CancellationToken;
         var fixture = ProductFixture.Random();
         await using var site = StaticPageServer.Start(fixture.RedesignedHtml);
         await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
         var store = new ScriptStore(_scripts);
-        var schema = SchemaJson.Parse("""{"type":"object","required":["name","nextPage"],"properties":{"name":{"type":["string","null"]},"nextPage":{"type":["string","null"]}}}""");
+        var schema = SchemaJson.Parse("""{"type":"object","required":["name"],"properties":{"name":{"type":["string","null"]},"nextPage":{"type":["string","null"]}}}""");
         var script = ScriptHeader + """
 
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["name"] = await Text(".product-title"), ["nextPage"] = null });

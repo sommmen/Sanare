@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
@@ -78,6 +79,49 @@ public sealed class ScriptHealthStoreTests : IDisposable
         Assert.Equal(1d, Assert.Single(health.Paths).FillRate);
     }
 
+    [Fact]
+    public void Record_DatesTheFirstDecayAndClearsItOnRecovery()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+        var store = new ScriptHealthStore(_directory, new() { MinSamples = 10, WindowSize = 10 }, time);
+
+        Feed(store, Capacity, 10, _ => true);
+        Assert.Null(store.Get(Script).DecayedSince);
+
+        Feed(store, Capacity, 6, _ => false);
+        var first = time.GetUtcNow();
+        time.Advance(TimeSpan.FromDays(2));
+        Feed(store, Capacity, 1, _ => false);
+
+        Assert.Equal(first, store.Get(Script).DecayedSince);
+
+        Feed(store, Capacity, 10, _ => true);
+
+        Assert.Null(store.Get(Script).DecayedSince);
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void ResetRecent_KeepsTheBaselineAndJudgesAgainOnlyOnceMinSamplesNewValuesExist()
+    {
+        var store = Store(new() { MinSamples = 10, WindowSize = 10 });
+        Feed(store, Capacity, 10, _ => true);
+        Feed(store, Capacity, 10, _ => false);
+        Assert.Equal(ScriptHealthStatus.Decayed, store.Get(Script).Status);
+
+        store.ResetRecent(Script);
+
+        var reset = store.Get(Script);
+        Assert.Equal(ScriptHealthStatus.Healthy, reset.Status);
+        Assert.Null(reset.DecayedSince);
+        Assert.Equal(1d, Assert.Single(reset.Paths).BaselineFill);
+
+        Feed(store, Capacity, 9, _ => false);
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+
+        Feed(store, Capacity, 1, _ => false);
+        Assert.Equal(ScriptHealthStatus.Decayed, store.Get(Script).Status);
+    }
     [Fact]
     public void Record_WhenAFieldIsStablyFilledFortyPercentOfTheTime_IsHealthy()
     {

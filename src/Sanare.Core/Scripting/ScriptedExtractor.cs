@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Sanare.Core.Extraction;
@@ -13,7 +14,7 @@ public enum ExtractionSource
     /// <summary>No script existed, so the agent wrote one.</summary>
     Authored,
 
-    /// <summary>The stored script broke, so the agent wrote a replacement.</summary>
+    /// <summary>The stored script broke or decayed, so the agent wrote a replacement.</summary>
     Repaired,
 }
 
@@ -21,7 +22,7 @@ public enum ExtractionSource
 /// <param name="Data">The extracted data.</param>
 /// <param name="Source">How the data was obtained.</param>
 /// <param name="Script">The script that produced it.</param>
-/// <param name="Breakage">Why the previous script broke, when it was repaired.</param>
+/// <param name="Breakage">Why the previous script broke, when it was repaired; <see cref="ScriptFailure.Decayed"/> when it only filled fields less often than it used to.</param>
 /// <param name="Usage">What the agent run that authored or repaired the script cost, when the harness reports it; <see langword="null"/> when no model was called.</param>
 public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, StoredScript Script, ScriptBrokenException? Breakage = null, UsageDetails? Usage = null)
 {
@@ -37,26 +38,27 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 /// <summary>
 /// Extracts a schema from a page by running a stored Playwright script, so repeated extraction costs no model tokens.
 /// Scripts are stored per page template (see <see cref="ScriptStore"/>), so every page sharing a template runs the first
-/// page's script and only a page where it breaks costs a model call. The agent is only called when no script exists yet, or when the stored script breaks and <see cref="RepairBrokenScripts"/>
-/// is on and its <see cref="MaxRewrites"/> budget is not spent. The agent is given the broken script and the failure, so it patches rather than starts over. A script that no longer compiles or yields no, invalid or incomplete data is rewritten at once; one that throws
+/// page's script and only a page where it breaks costs a model call. The agent is only called when no script exists yet, or when the stored script breaks or decays and <see cref="RepairBrokenScripts"/>
+/// is on and the rewrite budget of <see cref="RepairPolicy"/> is not spent. The agent is given the broken script and the failure, so it patches rather than starts over. A script that no longer compiles or yields no, invalid or
+/// incomplete data (a field the schema requires is empty) is rewritten at once; one that throws
 /// or times out is run once more first, because that can be a passing hiccup, and rewritten only if it fails again.
+/// A script that keeps returning data but fills a field far less often than it used to (see <see cref="ScriptHealth"/>) is
+/// rewritten on the next extraction once <see cref="ScriptRepairPolicy"/> allows it, and the rewrite must fill the decayed fields again.
 /// </summary>
 public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
 {
     private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
+    private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
 
-    /// <summary>Gets or sets whether a broken script is replaced by a newly authored one. When off, the breakage is thrown.</summary>
+    /// <summary>Gets or sets whether a broken or decayed script is replaced by a newly authored one. When off, a breakage is thrown and a decay is only reported in <see cref="ScriptedExtraction{T}.Health"/>.</summary>
     public bool RepairBrokenScripts { get; set; } = true;
 
-    /// <summary>
-    /// Gets or sets how many times one script may be rewritten within <see cref="RewriteWindow"/> before a break is thrown
-    /// as a <see cref="ScriptBrokenException"/> instead of calling the agent again; <see langword="null"/> means no limit.
-    /// A page that keeps changing, or a script that is wrong only some of the time, would otherwise cost a model call on every extraction.
-    /// </summary>
-    public int? MaxRewrites { get; set; } = 3;
-
-    /// <summary>Gets or sets the period over which <see cref="MaxRewrites"/> counts rewrites of one script.</summary>
-    public TimeSpan RewriteWindow { get; set; } = TimeSpan.FromDays(1);
+    /// <summary>Gets or sets when a script is rewritten and how often; see <see cref="ScriptRepairPolicy"/>.</summary>
+    public ScriptRepairPolicy RepairPolicy
+    {
+        get;
+        set => field = value ?? throw new ArgumentNullException(nameof(value));
+    } = new();
 
     /// <summary>Extracts <typeparamref name="T"/> from <paramref name="url"/>; the schema is generated from the type.</summary>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
@@ -91,18 +93,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="cancellationToken">Cancels extraction; required so a call passing only a token keeps binding to the overload without a template.</param>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
     /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
-    public Task<ScriptedExtraction<JsonElement>> ExtractAsync(
+    public async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
         Uri url,
         JsonElement schema,
         string? template,
-        CancellationToken cancellationToken) =>
-        ExtractAsync(url, schema, template, optionalPath: null, cancellationToken);
-
-    private async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
-        Uri url,
-        JsonElement schema,
-        string? template,
-        string? optionalPath,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
@@ -110,44 +104,90 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var stored = store.Find(url, schema, template);
         if (stored is null)
         {
-            return await AuthorAsync(url, schema, template, optionalPath, ExtractionSource.Authored, breakage: null, brokenScript: null, cancellationToken).ConfigureAwait(false);
+            return await AuthorAsync(url, schema, template, ExtractionSource.Authored, breakage: null, brokenScript: null, decayedPaths: null, cancellationToken).ConfigureAwait(false);
         }
 
-        ScriptBrokenException breakage;
-        try
-        {
-            return await RunStoredAsync(stored, url, schema, template, optionalPath, cancellationToken).ConfigureAwait(false);
-        }
-        catch (ScriptBrokenException exception) when (RepairBrokenScripts)
-        {
-            breakage = exception;
-        }
+        var (run, breakage) = await TryRunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
 
         // A throw or timeout can be a passing network or site hiccup, so the script gets one more run before it is
         // rewritten. Removed elements also surface this way, which is why a second failure does count as a change.
-        if (!PageProbablyChanged(breakage))
+        if (run is null && !PageProbablyChanged(breakage!))
         {
-            try
-            {
-                return await RunStoredAsync(stored, url, schema, template, optionalPath, cancellationToken).ConfigureAwait(false);
-            }
-            catch (ScriptBrokenException retryBreakage)
-            {
-                breakage = retryBreakage;
-            }
+            (run, breakage) = await TryRunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
         }
 
-        if (BrowserUnavailable(breakage))
+        if (run is not null)
         {
-            throw breakage;
+            return await RepairDecayAsync(stored, run, url, schema, template, cancellationToken).ConfigureAwait(false);
         }
 
-        if (RewriteBudgetSpent(url, schema, template))
+        if (BrowserUnavailable(breakage!) || RewriteBudgetSpent(url, schema, template))
         {
-            throw breakage;
+            throw breakage!;
         }
 
-        return await AuthorAsync(url, schema, template, optionalPath, ExtractionSource.Repaired, breakage, stored.Script, cancellationToken).ConfigureAwait(false);
+        return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths: null, cancellationToken).ConfigureAwait(false);
+    }
+
+    // With repair off a breakage propagates from the first run.
+    private async Task<(ScriptedExtraction<JsonElement>? Run, ScriptBrokenException? Breakage)> TryRunStoredAsync(
+        StoredScript stored,
+        Uri url,
+        JsonElement schema,
+        string? template,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return (await RunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false), null);
+        }
+        catch (ScriptBrokenException exception) when (RepairBrokenScripts)
+        {
+            return (null, exception);
+        }
+    }
+
+    // The stored script returned data, so a rewrite that fails is not an error: the extraction keeps its data and the
+    // decay stays visible in its health.
+    private async Task<ScriptedExtraction<JsonElement>> RepairDecayAsync(
+        StoredScript stored,
+        ScriptedExtraction<JsonElement> run,
+        Uri url,
+        JsonElement schema,
+        string? template,
+        CancellationToken cancellationToken)
+    {
+        if (!ShouldRepairDecay(stored, run.Health, url, schema, template))
+        {
+            return run;
+        }
+
+        var decayed = run.Health.Paths.Where(path => path.Status == ScriptHealthStatus.Decayed).ToList();
+        var decayedPaths = decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList();
+        var breakage = new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)));
+        try
+        {
+            return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ScriptAuthoringException)
+        {
+            // A failed attempt spends no rewrite, so without this pause every page of the template would call the agent again.
+            _failedDecayRepairs[Path.GetFileName(stored.Path)] = _health.Clock.GetUtcNow();
+            return run;
+        }
+    }
+
+    private bool ShouldRepairDecay(StoredScript stored, ScriptHealth health, Uri url, JsonElement schema, string? template)
+    {
+        var policy = RepairPolicy;
+        var now = _health.Clock.GetUtcNow();
+        return RepairBrokenScripts
+            && policy.RepairOnDecay
+            && health is { Status: ScriptHealthStatus.Decayed, DecayedSince: { } since }
+            && now - since >= policy.RepairDelay
+            && !(_failedDecayRepairs.TryGetValue(Path.GetFileName(stored.Path), out var failedAt) && now - failedAt < policy.RewriteWindow)
+            && (policy.ShouldRepair?.Invoke(health) ?? true)
+            && !RewriteBudgetSpent(url, schema, template);
     }
 
     /// <summary>Returns the health of the script that extracts <typeparamref name="T"/> from <paramref name="url"/>, as last recorded, without extracting.</summary>
@@ -191,9 +231,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="nextPage">Reads the next page's link, absolute or relative to the current page, from a page's data; returns <see langword="null"/> on the last page.</param>
     /// <param name="template">The page template whose script every page shares; without one each page gets its own script.</param>
     /// <param name="maxPages">The most pages to extract.</param>
-    /// <param name="nextPageField">The top-level schema field that holds the next page's link. It is empty on the last page, so it is not required of a script's output, even when the schema lists it in <c>required</c>; every other field still is.</param>
+
     /// <param name="cancellationToken">Cancels the crawl.</param>
     /// <remarks>
+    /// The link field is empty on the last page, so leave it out of the schema's <c>required</c>.
     /// The crawl also stops when a link is not http(s), leaves the first page's host or points at a page it already extracted.
     /// A page that cannot be extracted throws as <see cref="ExtractAsync(Uri, JsonElement, string?, CancellationToken)"/> does.
     /// </remarks>
@@ -203,31 +244,25 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         Func<JsonElement, Uri?> nextPage,
         string? template = null,
         int maxPages = 10,
-        string nextPageField = "nextPage",
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentNullException.ThrowIfNull(nextPage);
-        ArgumentException.ThrowIfNullOrWhiteSpace(nextPageField);
-        var optionalPath = $"$.{nextPageField}";
-        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, optionalPath, token), nextPage, maxPages, cancellationToken);
+        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, token), nextPage, maxPages, cancellationToken);
     }
 
     private bool RewriteBudgetSpent(Uri url, JsonElement schema, string? template) =>
-        MaxRewrites is { } limit
-        && store.CountRewrites(url, schema, RewriteWindow, template) >= limit;
+        RepairPolicy.MaxRewrites is { } limit
+        && store.CountRewrites(url, schema, RepairPolicy.RewriteWindow, template) >= limit;
 
     private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
         StoredScript stored,
         Uri url,
         JsonElement schema,
         string? template,
-        string? optionalPath,
         CancellationToken cancellationToken)
     {
-        var expected = optionalPath is null ? stored.ExpectedFields : [.. stored.ExpectedFields.Where(path => path != optionalPath)];
-        var data = await runner.RunAsync(stored.Script, url, schema, expected, OptionalPaths(optionalPath), timeout: null, cancellationToken)
-            .ConfigureAwait(false);
+        var data = await runner.RunAsync(stored.Script, url, schema, timeout: null, cancellationToken).ConfigureAwait(false);
         RecordVerification(url, schema, template);
         var quality = JsonSchemaChecker.Observe(data, schema);
         return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url) };
@@ -243,6 +278,19 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return ScriptHealth.Healthy;
+        }
+    }
+
+    // The recent values describe the script that was just replaced; kept, they would have the new one repaired again at once.
+    private void ResetRecentHealth(StoredScript script)
+    {
+        try
+        {
+            _health.ResetRecent(Path.GetFileName(script.Path));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Best effort: the window rolls over as the new script's pages are recorded.
         }
     }
 
@@ -266,30 +314,34 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         && breakage.Message.StartsWith("The browser ", StringComparison.Ordinal);
 
     private static bool PageProbablyChanged(ScriptBrokenException breakage) =>
-        breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.MissingFields or ScriptFailure.InvalidOutput
+        breakage.Failure is ScriptFailure.Compilation or ScriptFailure.NoData or ScriptFailure.InvalidOutput
             or ScriptFailure.RequiredFieldEmpty;
 
-    private static string[]? OptionalPaths(string? optionalPath) => optionalPath is null ? null : [optionalPath];
+
 
     private async Task<ScriptedExtraction<JsonElement>> AuthorAsync(
         Uri url,
         JsonElement schema,
         string? template,
-        string? optionalPath,
         ExtractionSource source,
         ScriptBrokenException? breakage,
         string? brokenScript,
+        IReadOnlyList<DecayedPath>? decayedPaths,
         CancellationToken cancellationToken)
     {
-        var failure = breakage is null ? null : $"{breakage.Failure}: {breakage.Message}";
-        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, OptionalPaths(optionalPath), cancellationToken).ConfigureAwait(false);
+        var decayed = breakage?.Failure == ScriptFailure.Decayed;
+        var failure = breakage is null ? null : decayed ? breakage.Message : $"{breakage.Failure}: {breakage.Message}";
+        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,
             authored.Script,
-            [.. JsonSchemaChecker.FilledPaths(authored.SampleData)],
-            failure is null ? null : $"The previous script broke on {url}: {failure}",
+            failure is null ? null : $"The previous script {(decayed ? "decayed" : "broke")} on {url}: {failure}",
             template);
+        if (source == ExtractionSource.Repaired)
+        {
+            ResetRecentHealth(saved);
+        }
         var quality = JsonSchemaChecker.Observe(authored.SampleData, schema);
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage, authored.Usage)
         {
