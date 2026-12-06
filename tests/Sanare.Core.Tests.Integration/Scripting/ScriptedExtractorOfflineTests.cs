@@ -315,10 +315,15 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         await Extractor(authoring, chromium, store).ExtractAsync<Product>(site.Url, ct);
         site.Html = "<!doctype html><html><head><title>Just a moment...</title></head><body>Please verify you are a human.</body></html>";
 
-        var repairing = new ScriptedChatClient(ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original));
-        await Assert.ThrowsAnyAsync<Exception>(() => Extractor(repairing, chromium, store).ExtractAsync<Product>(site.Url, ct));
+        var repairing = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original),
+            ScriptedChatClient.Says("The page no longer has the product."));
+        var failed = await Assert.ThrowsAsync<ScriptAuthoringException>(
+            () => Extractor(repairing, chromium, store).ExtractAsync<Product>(site.Url, ct));
 
         Assert.NotEmpty(repairing.Calls);
+        Assert.NotNull(failed.LastRejection);
+        Assert.DoesNotContain(ScriptFailure.Throttled.ToString(), failed.LastRejection, StringComparison.Ordinal);
     }
 
     private static ScriptedExtractor Extractor(ScriptedChatClient model, ThrottledChromium chromium, ScriptStore store, IChallengeDetector? detector = null)
