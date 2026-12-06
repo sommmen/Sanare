@@ -49,6 +49,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
 {
     private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
+    private readonly ConcurrentDictionary<string, byte> _decayRepairsInFlight = [];
 
     /// <summary>Gets or sets whether a broken or decayed script is replaced by a newly authored one. When off, a breakage is thrown and a decay is only reported in <see cref="ScriptedExtraction{T}.Health"/>.</summary>
     public bool RepairBrokenScripts { get; set; } = true;
@@ -157,23 +158,30 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         string? template,
         CancellationToken cancellationToken)
     {
-        if (!ShouldRepairDecay(stored, run.Health, url, schema, template))
+        var key = Path.GetFileName(stored.Path);
+        if (!ShouldRepairDecay(stored, run.Health, url, schema, template) || !_decayRepairsInFlight.TryAdd(key, 0))
         {
             return run;
         }
 
-        var decayed = run.Health.Paths.Where(path => path.Status == ScriptHealthStatus.Decayed).ToList();
-        var decayedPaths = decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList();
-        var breakage = new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)));
         try
         {
-            return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
+            var decayed = run.Health.Paths.Where(path => path.Status == ScriptHealthStatus.Decayed).ToList();
+            var decayedPaths = decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList();
+            var breakage = new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)));
+            var repaired = await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
+            _failedDecayRepairs.TryRemove(key, out _);
+            return repaired;
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (exception is ScriptAuthoringException or ScriptBrokenException or IOException)
         {
             // A failed attempt spends no rewrite, so without this pause every page of the template would call the agent again.
-            _failedDecayRepairs[Path.GetFileName(stored.Path)] = _health.Clock.GetUtcNow();
+            _failedDecayRepairs[key] = _health.Clock.GetUtcNow();
             return run;
+        }
+        finally
+        {
+            _decayRepairsInFlight.TryRemove(key, out _);
         }
     }
 
@@ -186,8 +194,21 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             && health is { Status: ScriptHealthStatus.Decayed, DecayedSince: { } since }
             && now - since >= policy.RepairDelay
             && !(_failedDecayRepairs.TryGetValue(Path.GetFileName(stored.Path), out var failedAt) && now - failedAt < policy.RewriteWindow)
-            && (policy.ShouldRepair?.Invoke(health) ?? true)
+            && PolicyAllowsRepair(policy, health)
             && !RewriteBudgetSpent(url, schema, template);
+    }
+
+    // A throwing veto must not fail an extraction that already has its data, so it counts as "do not repair".
+    private static bool PolicyAllowsRepair(ScriptRepairPolicy policy, ScriptHealth health)
+    {
+        try
+        {
+            return policy.ShouldRepair?.Invoke(health) ?? true;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Returns the health of the script that extracts <typeparamref name="T"/> from <paramref name="url"/>, as last recorded, without extracting.</summary>

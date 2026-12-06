@@ -134,6 +134,9 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             : accepted with { Usage = response.Usage };
     }
 
+    // Each reference page costs a full script-host run, so a decay spread over many pages checks only the current page and the first few others.
+    private const int MaxReferencePagesChecked = 3;
+
     // A reference page that cannot be run says nothing about the draft, so only a field left empty where the script ran rejects it.
     private async Task<string?> CheckDecayedAsync(
         string script,
@@ -143,7 +146,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         IReadOnlyList<DecayedPath>? decayedPaths,
         CancellationToken cancellationToken)
     {
-        foreach (var reference in (decayedPaths ?? []).Where(path => path.ReferenceUrl is not null).GroupBy(path => path.ReferenceUrl!, StringComparer.Ordinal))
+        var references = (decayedPaths ?? []).Where(path => path.ReferenceUrl is not null).GroupBy(path => path.ReferenceUrl!, StringComparer.Ordinal);
+        foreach (var reference in references.OrderBy(group => group.Key == url.AbsoluteUri ? 0 : 1).Take(MaxReferencePagesChecked))
         {
             JsonElement data;
             if (reference.Key == url.AbsoluteUri)

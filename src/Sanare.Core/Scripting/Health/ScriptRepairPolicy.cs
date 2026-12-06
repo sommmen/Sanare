@@ -29,5 +29,6 @@ public sealed class ScriptRepairPolicy
     public TimeSpan RepairDelay { get; set; } = TimeSpan.Zero;
 
     /// <summary>Gets or sets a check that can veto a decay repair: it is given the script's health and returns <see langword="false"/> to leave the script alone. It never applies to a hard break.</summary>
+    /// <remarks>An exception it throws is treated as <see langword="false"/>.</remarks>
     public Func<ScriptHealth, bool>? ShouldRepair { get; set; }
 }
