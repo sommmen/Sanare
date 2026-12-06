@@ -189,7 +189,7 @@ internal static partial class JsonSchemaChecker
                     existing.Count += count;
                     if (_fields.TryGetValue(issue.Path, out var field))
                     {
-                        field.Invalidated += Math.Min(count, field.Filled);
+                        field.Invalidated += Math.Clamp(count, 0, Math.Max(0, field.Valid - field.Invalidated));
                     }
                 }
             }
@@ -245,6 +245,7 @@ internal static partial class JsonSchemaChecker
             if (filled)
             {
                 violated.AddRange(RuleViolations(value, path));
+                violated = [.. violated.DistinctBy(violation => violation.Keyword)];
             }
 
             foreach (var (keyword, expectation) in violated)
