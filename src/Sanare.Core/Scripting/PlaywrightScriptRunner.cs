@@ -145,8 +145,10 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
     {
         var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
         var throttleResponsesBefore = RateLimiter?.GetAllStatistics();
+        var pausedBefore = RateLimiter is not null && LimiterOf(browser) == RateLimiter && RateLimiter.Cooldown(url) > RateLimiter.Options.MaxHold;
         var response = await ScriptProcess.RunAsync(request, timeout, cancellationToken).ConfigureAwait(false);
-        var reportThrottleStatus = RateLimiter is not null && throttleResponsesBefore is not null && !ThrottleResponseRecorded(throttleResponsesBefore, Snapshot(response)?.Url);
+        // A browser that holds a paused host answers locally with a 429 the site never sent, which must not extend the pause.
+        var reportThrottleStatus = RateLimiter is not null && throttleResponsesBefore is not null && !pausedBefore && !ThrottleResponseRecorded(throttleResponsesBefore, Snapshot(response)?.Url);
 
         if (response.Failure is { } failure)
         {
@@ -176,14 +178,16 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                     script,
                     milliseconds,
                     new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()),
-                    ChallengeDetector is not null);
+                    InspectNavigation);
             case { Protocol: BrowserProtocol.Cdp }:
-                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: ChallengeDetector is not null);
+                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation);
             default:
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");
         }
     }
+
+    private bool InspectNavigation => ChallengeDetector is not null || RateLimiter is not null;
 
     // A limiter given for a browser that does not pace its own navigations never hears of a 429, which shows as no new throttle response during the run.
     private bool ThrottleResponseRecorded(IReadOnlyDictionary<string, HostStatistics> before, Uri? url)
@@ -233,7 +237,8 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
 
         if (detector?.Detect(navigation) is { } reason)
         {
-            limiter?.RecordChallenge(navigation.Url);
+            navigation.Headers.TryGetValue("retry-after", out var challengeRetryAfter);
+            limiter?.RecordChallenge(navigation.Url, challengeRetryAfter);
             throw new ScriptBrokenException(
                 ScriptFailure.Throttled,
                 $"The site answered {navigation.Status} for {navigation.Url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.");
