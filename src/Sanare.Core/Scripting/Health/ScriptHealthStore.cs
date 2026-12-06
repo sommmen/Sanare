@@ -108,13 +108,16 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     private void Apply(HealthFile file, ExtractionQuality quality, Uri? url)
     {
         var observed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in quality.Fields.Where(field => field.Count > 0))
+        var counted = quality.Fields.Where(field => field.Count > 0).ToList();
+        var allPaths = counted.Select(field => field.Path).ToList();
+        foreach (var field in counted)
         {
             observed.Add(field.Path);
             var state = StateOf(file, field.Path);
             var reference = field.Filled == field.Count && field.Valid >= field.Count ? url?.AbsoluteUri : null;
             Add(state, (double)field.Filled / field.Count, Math.Min(1d, (double)field.Valid / field.Count), field.Fingerprint, reference);
-            if (field.Filled > 0)
+            // A list's own fingerprint hashes only its length, so equal sizes would read as one constant value; its items are judged at their own paths.
+            if (field.Filled > 0 && !allPaths.Any(other => other.StartsWith(field.Path + "[]", StringComparison.Ordinal)))
             {
                 NotePage(state, url, field);
             }
@@ -267,7 +270,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             run++;
         }
 
-        return run >= _options.MinDistinctPages ? run : 0;
+        var needed = Math.Min(_options.MinDistinctPages, _options.WindowSize);
+        return needed >= 2 && run >= needed ? run : 0;
     }
 
     private ScriptHealthStatus Judge(double rate, double? baseline)
