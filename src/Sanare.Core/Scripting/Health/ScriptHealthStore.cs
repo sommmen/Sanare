@@ -113,10 +113,22 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
 
         // A field the script stopped returning at all is empty; one inside a list that came back empty says nothing.
-        foreach (var path in file.Paths.Keys.Where(path => !observed.Contains(path) && !path.Contains("[]", StringComparison.Ordinal)).ToList())
+        foreach (var path in file.Paths.Keys.Where(path => !observed.Contains(path) && InNonEmptyList(path, observed)).ToList())
         {
             Add(file.Paths[path], 0d, 1d, fingerprint: null, reference: null);
         }
+    }
+
+    private static bool InNonEmptyList(string path, HashSet<string> observed)
+    {
+        var end = path.LastIndexOf("[]", StringComparison.Ordinal);
+        if (end < 0)
+        {
+            return true;
+        }
+
+        var list = path[..(end + 2)];
+        return observed.Any(other => other.StartsWith(list, StringComparison.Ordinal));
     }
 
     private static PathState StateOf(HealthFile file, string path)
