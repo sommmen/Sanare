@@ -282,6 +282,26 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtractAsync_WhenAuthoringMeetsAThrottledPage_TellsTheModelItIsNotAScriptFaultAndThrowsThrottled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = ScriptedSite.Start();
+        site.Then(429);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool("run_script", ProductScripts.Original),
+            ScriptedChatClient.Says("The site is blocking me."));
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
+            () => Extractor(model, chromium, new ScriptStore(_scripts)).ExtractAsync<Product>(site.Page("item"), ct));
+
+        Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+        var result = model.Calls[1].SelectMany(message => message.Contents).OfType<FunctionResultContent>().Single().Result?.ToString();
+        Assert.StartsWith($"blocked ({ScriptFailure.Throttled})", result, StringComparison.Ordinal);
+        Assert.Contains("not a problem with the script", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task ExtractAsync_WithoutADetector_StillTreatsAChallengePageAsAChangedPage()
     {
         var ct = TestContext.Current.CancellationToken;

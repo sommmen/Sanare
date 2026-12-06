@@ -57,6 +57,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
         AuthoredScript? accepted = null;
         string? lastRejection = null;
+        ScriptBrokenException? blocked = null;
 
         async Task<string> RunDraftAsync(JsonElement arguments, CancellationToken ct)
         {
@@ -69,6 +70,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             {
                 var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
                 return $"ok: the script returned {data.GetRawText()}";
+            }
+            catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
+            {
+                blocked = exception;
+                return BlockedMessage(exception);
             }
             catch (ScriptBrokenException exception)
             {
@@ -93,6 +99,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
                 var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
                 accepted = new AuthoredScript(script, data);
                 return "accepted";
+            }
+            catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
+            {
+                blocked = exception;
+                return lastRejection = BlockedMessage(exception);
             }
             catch (ScriptBrokenException exception)
             {
@@ -120,12 +131,20 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        if (accepted is null && blocked is not null)
+        {
+            throw blocked;
+        }
+
         return accepted is null
             ? throw new ScriptAuthoringException(
                 $"The agent did not submit a working script for {url}. Last response: {response.Text}",
                 lastRejection)
             : accepted with { Usage = response.Usage };
     }
+
+    private static string BlockedMessage(ScriptBrokenException exception) =>
+        $"blocked ({exception.Failure}): {exception.Message} This is the site rate limiting or blocking requests, not a problem with the script; stop and do not rewrite it.";
 
     internal static string BuildPrompt(Uri url, JsonElement schema, string? previousFailure, string? previousScript = null)
     {
