@@ -169,7 +169,7 @@ internal static partial class JsonSchemaChecker
                 List<QualityIssue?> found;
                 try
                 {
-                    found = [.. rule(value) ?? []];
+                    found = [.. (IEnumerable<QualityIssue>?)rule(value) ?? []];
                 }
                 catch (Exception exception)
                 {
