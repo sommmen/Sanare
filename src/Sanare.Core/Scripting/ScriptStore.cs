@@ -99,7 +99,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <param name="url">The page the script was verified on.</param>
     /// <param name="schema">The schema the script returns.</param>
     /// <param name="script">The script source.</param>
-    /// <param name="expectedFields">Paths the script filled when it was verified; a later run leaving one empty counts as broken.</param>
     /// <param name="reason">Why the script was written, recorded in the commit message, for example why the old one broke.</param>
     /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
     /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
@@ -107,7 +106,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         Uri url,
         JsonElement schema,
         string script,
-        IReadOnlyList<string>? expectedFields = null,
         string? reason = null,
         string? template = null)
     {
@@ -117,7 +115,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         var key = ScriptTemplate.KeyFor(url, template);
         var name = FileName(url, schema, key);
         var authoredAt = _time.GetUtcNow();
-        var metadata = new ScriptMetadata(url.ToString(), schema, authoredAt, expectedFields ?? [], key, [url.AbsoluteUri], authoredAt);
+        var metadata = new ScriptMetadata(url.ToString(), schema, authoredAt, key, [url.AbsoluteUri], authoredAt);
 
         return Write(repository =>
         {
@@ -480,7 +478,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             Path.Combine(Directory, name),
             script,
             metadata.AuthoredAt,
-            metadata.ExpectedFields ?? [],
             commit,
             metadata.VerifiedUrls ?? [],
             metadata.VerifiedAt);
@@ -550,7 +547,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         string Url,
         JsonElement Schema,
         DateTimeOffset AuthoredAt,
-        IReadOnlyList<string>? ExpectedFields,
         string? Template = null,
         IReadOnlyList<string>? VerifiedUrls = null,
         DateTimeOffset? VerifiedAt = null);
@@ -560,7 +556,6 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 /// <param name="Path">The script file in the repository's working tree.</param>
 /// <param name="Script">The committed script source.</param>
 /// <param name="AuthoredAt">When the agent wrote it; <see cref="ScriptStore.Prune"/> falls back to it for a script never verified since.</param>
-/// <param name="ExpectedFields">Paths the script filled when it was verified.</param>
 /// <param name="Commit">The id of the commit that last changed the script.</param>
 /// <param name="VerifiedUrls">The pages it was seen working on, oldest first, at most 20.</param>
 /// <param name="VerifiedAt">When it was last seen working.</param>
@@ -568,7 +563,6 @@ public sealed record StoredScript(
     string Path,
     string Script,
     DateTimeOffset AuthoredAt,
-    IReadOnlyList<string> ExpectedFields,
     string Commit,
     IReadOnlyList<string> VerifiedUrls,
     DateTimeOffset? VerifiedAt);

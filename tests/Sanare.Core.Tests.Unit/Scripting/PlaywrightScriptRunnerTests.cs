@@ -48,16 +48,6 @@ public class PlaywrightScriptRunnerTests
         Assert.Equal(failure, exception.Failure);
     }
 
-    [Fact]
-    public void Validate_FlagsFieldsThatWereFilledWhenTheScriptWasWrittenButAreNowEmpty()
-    {
-        var exception = Assert.Throws<ScriptBrokenException>(() =>
-            PlaywrightScriptRunner.Validate("""{"name":"Widget","price":null}""", SchemaJson.Create<Product>(), ["$.name", "$.price"]));
-
-        Assert.Equal(ScriptFailure.MissingFields, exception.Failure);
-        Assert.Contains("$.price", exception.Message, StringComparison.Ordinal);
-    }
-
     // ReSharper disable once NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record ListedProduct(string Name, decimal? Price);
 
@@ -69,8 +59,7 @@ public class PlaywrightScriptRunnerTests
     {
         var data = PlaywrightScriptRunner.Validate(
             """{"products":[{"name":"A","price":9.5},{"name":"B","price":null}]}""",
-            SchemaJson.Create<CategoryPage>(),
-            ["$.products"]);
+            SchemaJson.Create<CategoryPage>());
 
         Assert.Equal(["A", "B"], data.GetProperty("products").EnumerateArray().Select(item => item.GetProperty("name").GetString()));
     }
@@ -90,7 +79,7 @@ public class PlaywrightScriptRunnerTests
     public void Validate_FlagsAListPageWhoseItemsDisappeared()
     {
         var exception = Assert.Throws<ScriptBrokenException>(() =>
-            PlaywrightScriptRunner.Validate("""{"products":[]}""", SchemaJson.Create<CategoryPage>(), ["$.products"]));
+            PlaywrightScriptRunner.Validate("""{"products":[]}""", SchemaJson.Create<CategoryPage>()));
 
         Assert.Equal(ScriptFailure.RequiredFieldEmpty, exception.Failure);
         Assert.Contains("$.products", exception.Message, StringComparison.Ordinal);
@@ -124,10 +113,9 @@ public class PlaywrightScriptRunnerTests
     }
 
     [Fact]
-    public void Validate_AcceptsEmptyOptionalFieldsAndSkipsOptionalPaths()
+    public void Validate_AcceptsEmptyOptionalFields()
     {
         PlaywrightScriptRunner.Validate("""{"title":"T","price":null,"products":null}""", TitledSchema);
-        PlaywrightScriptRunner.Validate("""{"title":null,"price":5}""", TitledSchema, optionalPaths: ["$.title"]);
     }
 
     [Fact]
@@ -161,10 +149,6 @@ public class PlaywrightScriptRunnerTests
 
         Assert.Equal(ScriptFailure.InvalidOutput, exception.Failure);
     }
-
-    [Fact]
-    public void Validate_AcceptsOutputThatStillFillsTheExpectedFields() =>
-        PlaywrightScriptRunner.Validate("""{"name":"Gadget","price":1.5}""", SchemaJson.Create<Product>(), ["$.name", "$.price"]);
 
     [Fact]
     public async Task RunAsync_RefusesABiDiBrowserThatIsNotCamoufoxWithAnActionableError()

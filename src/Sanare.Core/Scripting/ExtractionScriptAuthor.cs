@@ -43,15 +43,16 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         string? previousFailure = null,
         string? previousScript = null,
         CancellationToken cancellationToken = default) =>
-        AuthorAsync(url, schema, previousFailure, previousScript, optionalPaths: null, cancellationToken);
+        AuthorAsync(url, schema, previousFailure, previousScript, decayedPaths: null, cancellationToken);
 
     internal async Task<AuthoredScript> AuthorAsync(
         Uri url,
         JsonElement schema,
         string? previousFailure,
         string? previousScript,
-        IReadOnlyCollection<string>? optionalPaths,
-        CancellationToken cancellationToken)
+        IReadOnlyList<DecayedPath>? decayedPaths,
+        CancellationToken cancellationToken,
+        QualityRules? qualityRules = null)
     {
         ArgumentNullException.ThrowIfNull(url);
 
@@ -68,8 +69,10 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
-                return $"ok: the script returned {data.GetRawText()}";
+                var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
+                    ? $"failed: {stillEmpty}"
+                    : $"ok: the script returned {data.GetRawText()}";
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
             {
@@ -96,7 +99,12 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, expectedFields: null, optionalPaths, timeout: null, ct).ConfigureAwait(false);
+                var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
+                {
+                    return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
+                }
+
                 accepted = new AuthoredScript(script, data);
                 return "accepted";
             }
@@ -128,7 +136,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             ],
             cancellationToken).ConfigureAwait(false);
 
-        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript), cancellationToken: cancellationToken)
+        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         if (accepted is null && blocked is not null)
@@ -146,7 +154,82 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
     private static string BlockedMessage(ScriptBrokenException exception) =>
         $"blocked ({exception.Failure}): {exception.Message} This is the site rate limiting or blocking requests, not a problem with the script; stop and do not rewrite it.";
 
-    internal static string BuildPrompt(Uri url, JsonElement schema, string? previousFailure, string? previousScript = null)
+    // Each reference page costs a full script-host run, so a decay spread over many pages checks only the current page and the first few others.
+    private const int MaxReferencePagesChecked = 3;
+
+    // A reference page that cannot be run says nothing about the draft, so only a field left empty where the script ran rejects it.
+    private async Task<string?> CheckDecayedAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        JsonElement currentData,
+        IReadOnlyList<DecayedPath>? decayedPaths,
+        QualityRules? qualityRules,
+        CancellationToken cancellationToken)
+    {
+        var references = (decayedPaths ?? []).Where(path => path.ReferenceUrl is not null).GroupBy(path => path.ReferenceUrl!, StringComparer.Ordinal);
+        foreach (var reference in references.OrderBy(group => group.Key == url.AbsoluteUri ? 0 : 1).Take(MaxReferencePagesChecked))
+        {
+            JsonElement data;
+            if (reference.Key == url.AbsoluteUri)
+            {
+                data = currentData;
+            }
+            else
+            {
+                if (!Uri.TryCreate(reference.Key, UriKind.Absolute, out var referenceUri)
+                    || referenceUri.Scheme is not ("http" or "https")
+                    || !string.Equals(referenceUri.Host, url.Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                try
+                {
+                    data = await runner.RunAsync(script, referenceUri, schema, timeout: null, cancellationToken).ConfigureAwait(false);
+                }
+                catch (ScriptBrokenException)
+                {
+                    continue;
+                }
+            }
+
+            var quality = JsonSchemaChecker.Observe(data, schema, qualityRules);
+            var fields = quality.Fields.ToDictionary(field => field.Path, StringComparer.Ordinal);
+            var empty = new List<string>();
+            var invalid = new List<string>();
+            foreach (var path in reference.Select(path => path.Path))
+            {
+                if (!fields.TryGetValue(path, out var field) || field.Filled == 0)
+                {
+                    empty.Add(path);
+                }
+                else if (field.Valid - (field.Count - field.Filled) <= 0)
+                {
+                    invalid.Add(path);
+                }
+            }
+
+            if (empty.Count > 0)
+            {
+                return $"{string.Join(", ", empty)} {(empty.Count == 1 ? "is" : "are")} still empty on {reference.Key}, where {(empty.Count == 1 ? "it was" : "they were")} last filled and valid.";
+            }
+
+            if (invalid.Count > 0)
+            {
+                return $"{string.Join(", ", invalid)} {(invalid.Count == 1 ? "is" : "are")} still filled only with invalid values on {reference.Key}, where {(invalid.Count == 1 ? "it was" : "they were")} last filled and valid.";
+            }
+        }
+
+        return null;
+    }
+
+    internal static string BuildPrompt(
+        Uri url,
+        JsonElement schema,
+        string? previousFailure,
+        string? previousScript = null,
+        IReadOnlyList<DecayedPath>? decayedPaths = null)
     {
         var prompt =
             $"Write an extraction script for {url}.\n\n" +
@@ -157,7 +240,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             return prompt;
         }
 
-        prompt += $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";
+        prompt += decayedPaths is { Count: > 0 }
+            ? $"\nThe previous script for this page still runs but extracts less, or worse, data than it used to: {previousFailure}\n" +
+              "The script must fill these fields again. Each was last filled and valid on the reference page named; compare it with the current page to see what changed:\n" +
+              string.Join('\n', decayedPaths.Select(path => path.ReferenceUrl is null ? $"- {path.Path}" : $"- {path.Path}: {path.ReferenceUrl}")) + "\n"
+            : $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";
         return previousScript is null
             ? prompt
             : prompt +
@@ -217,6 +304,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
           wait tool, then try again, at most three times. Such an error says nothing about whether your script works.
         """;
 }
+
+/// <summary>A field a script fills less often than it used to, and a page where it was last filled and valid.</summary>
+/// <param name="Path">The path of the field, as in <see cref="PathHealth.Path"/>.</param>
+/// <param name="ReferenceUrl">The newest page where the field was filled and valid, or <see langword="null"/> when none is known.</param>
+internal sealed record DecayedPath(string Path, string? ReferenceUrl);
 
 /// <summary>A script that passed verification, with the data it extracted when it was accepted.</summary>
 /// <param name="Script">The script source.</param>

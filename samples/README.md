@@ -145,8 +145,8 @@ Options shared by the commands that write scripts (`single`, `pages`, `batch`,
 | `--headed` | `headless: false` (ignored by `external`) | headless |
 | `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
 | `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |
-| `--max-rewrites <n>`, `--rewrite-window <span>` | `MaxRewrites` and `RewriteWindow`, the rewrite budget of one script | 3 per 1 day |
 | `--backoff <s>`, `--max-backoff <s>`, `--max-retries <n>` | `RateLimitOptions.BackoffBase`, `MaxBackoff` and `MaxRetries`; `catalog` retries a blocked page that many times, the other commands use them for the shared limiter | library defaults (5 s, 5 min, 4) |
+| `--max-rewrites <n>`, `--rewrite-window <span>` | `RepairPolicy.MaxRewrites` and `RepairPolicy.RewriteWindow`, the rewrite budget of one script, shared by hard-break and decay repairs | 3 per 1 day |
 | `--min-delay <s>`, `--jitter <s>` | `RateLimitOptions.MinDelay` and `Jitter`, handed to the launched browser's `HostRateLimiter` through `BrowserLauncher.LaunchAsync(order, headless, rateLimiter)`, which keeps the skip reasons and the retry of a taken CloakBrowser seat; an `external` browser is not throttled | library defaults |
 
 ## Schemas
