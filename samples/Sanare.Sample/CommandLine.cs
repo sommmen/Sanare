@@ -6,7 +6,7 @@ namespace Sanare.Sample;
 internal sealed class CommandLine
 {
     public static readonly string[] CommonValues =
-        ["--browser", "--store", "--remote", "--max-rewrites", "--rewrite-window", "--min-delay", "--jitter"];
+        ["--browser", "--store", "--remote", "--max-rewrites", "--rewrite-window", "--min-delay", "--jitter", "--backoff", "--max-backoff", "--max-retries"];
 
     public static readonly string[] CommonFlags = ["--headed", "--no-repair", "--help"];
 

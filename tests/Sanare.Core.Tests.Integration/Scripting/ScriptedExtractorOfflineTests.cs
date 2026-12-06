@@ -5,6 +5,7 @@ using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Core.Tests.Integration.Throttling;
 using Sanare.Core.Tests.Support;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Scripting;
 
@@ -221,9 +222,113 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.Equal(fixture.Name, stored[0].Data.GetProperty("name").GetString());
     }
 
-    private static ScriptedExtractor Extractor(ScriptedChatClient model, ThrottledChromium chromium, ScriptStore store)
+    [Fact]
+    public async Task ExtractAsync_WhenAStoredScriptMeetsAChallengePageServedWith200_ThrowsThrottledPausesTheHostAndDoesNotRepair()
     {
-        var runner = new PlaywrightScriptRunner(chromium.Session);
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var authoring = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original),
+            ScriptedChatClient.Says("Submitted."));
+        await Extractor(authoring, chromium, store).ExtractAsync<Product>(site.Url, ct);
+
+        site.Html = "<!doctype html><html><head><title>Just a moment...</title></head><body>Please verify you are a human.</body></html>";
+        var unused = new ScriptedChatClient();
+        var limiter = chromium.Throttle.Limiter;
+        var before = limiter.GetStatistics(site.Url);
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
+            () => Extractor(unused, chromium, store, new TextChallengeDetector()).ExtractAsync<Product>(site.Url, ct));
+
+        Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+        Assert.Empty(unused.Calls);
+        Assert.Single(store.History(site.Url, SchemaJson.Create<Product>()));
+        var after = limiter.GetStatistics(site.Url);
+        Assert.Equal(1, after.Challenges);
+        Assert.Equal(before.Requests + 1, after.Requests);
+        Assert.True(limiter.Cooldown(site.Url) > TimeSpan.Zero);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WhenTheRetryOfAFailedRunIsThrottled_ThrowsThrottledWithoutRepairing()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        const string script = """
+            await Page.GotoAsync(Url);
+            var title = await Page.TitleAsync();
+            if (title.StartsWith("404")) throw new InvalidOperationException("selector gone");
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["title"] = title });
+            """;
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"title":{"type":["string","null"]}}}""");
+        await using var site = ScriptedSite.Start();
+        site.Then(200).Then(404).Then(429);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var authoring = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, script),
+            ScriptedChatClient.Says("Submitted."));
+        var url = site.Page("item");
+        await Extractor(authoring, chromium, store).ExtractAsync(url, schema, cancellationToken: ct);
+
+        var unused = new ScriptedChatClient();
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => Extractor(unused, chromium, store).ExtractAsync(url, schema, cancellationToken: ct));
+
+        Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+        Assert.Empty(unused.Calls);
+        Assert.Single(store.History(url, schema));
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WhenAuthoringMeetsAThrottledPage_TellsTheModelItIsNotAScriptFaultAndThrowsThrottled()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = ScriptedSite.Start();
+        site.Then(429);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool("run_script", ProductScripts.Original),
+            ScriptedChatClient.Says("The site is blocking me."));
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
+            () => Extractor(model, chromium, new ScriptStore(_scripts)).ExtractAsync<Product>(site.Page("item"), ct));
+
+        Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+        var result = model.Calls[1].SelectMany(message => message.Contents).OfType<FunctionResultContent>().Single().Result?.ToString();
+        Assert.StartsWith($"blocked ({ScriptFailure.Throttled})", result, StringComparison.Ordinal);
+        Assert.Contains("not a problem with the script", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithoutADetector_StillTreatsAChallengePageAsAChangedPage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var authoring = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original),
+            ScriptedChatClient.Says("Submitted."));
+        await Extractor(authoring, chromium, store).ExtractAsync<Product>(site.Url, ct);
+        site.Html = "<!doctype html><html><head><title>Just a moment...</title></head><body>Please verify you are a human.</body></html>";
+
+        var repairing = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original),
+            ScriptedChatClient.Says("The page no longer has the product."));
+        var failed = await Assert.ThrowsAsync<ScriptAuthoringException>(
+            () => Extractor(repairing, chromium, store).ExtractAsync<Product>(site.Url, ct));
+
+        Assert.NotEmpty(repairing.Calls);
+        Assert.NotNull(failed.LastRejection);
+        Assert.DoesNotContain(ScriptFailure.Throttled.ToString(), failed.LastRejection, StringComparison.Ordinal);
+    }
+
+    private static ScriptedExtractor Extractor(ScriptedChatClient model, ThrottledChromium chromium, ScriptStore store, IChallengeDetector? detector = null)
+    {
+        var runner = new PlaywrightScriptRunner(chromium.Session, detector, chromium.Throttle.Limiter);
         return new ScriptedExtractor(new ExtractionScriptAuthor(new ChatClientAgentFactory(model), chromium.Session, runner), runner, store);
     }
 

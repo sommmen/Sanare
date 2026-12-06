@@ -21,6 +21,7 @@ public sealed record RateLimitOptions
     /// <summary>
     /// Gets how often <see cref="Browser.BrowserThrottle.GotoAsync"/> retries a navigation that failed with 429, 403 or 5xx.
     /// It has no effect on scripted extraction: scripts run out of process, and a throttled page ends as a throttled script failure.
+    /// Each retry is counted in <see cref="HostStatistics.Retries"/>.
     /// </summary>
     public int MaxRetries { get; init; } = 4;
 
