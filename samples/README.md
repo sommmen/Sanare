@@ -31,6 +31,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
   browser   Pick a browser backend and see which one launched and why the others were skipped.
   agent     Let an agent browse a page with the agent-browser MCP server and answer a free-form question; no script is written.
   store     Maintain a script store: sync it with a remote and prune scripts nobody has used for a while.
+  tools     Install or update the browser tooling ahead of time, so the first launch does not wait for it.
 ...
 ```
 
@@ -39,7 +40,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
 | Requirement | Needed by |
 | --- | --- |
 | .NET SDK 11.0, pinned in [global.json](../global.json) (rolls forward to the latest feature band) | every command |
-| A browser: Python 3.10+ on `PATH` for the Scrapling and Camoufox backends, a CloakBrowser license key in `CLOAKBROWSER_LICENSE_KEY`, or an already running CDP or WebDriver BiDi browser in `SANARE_BROWSER_ENDPOINT` | every command except `store` |
+| A browser: Python 3.10+ on `PATH` for the Scrapling and Camoufox backends, a CloakBrowser license key in `CLOAKBROWSER_LICENSE_KEY`, or an already running CDP or WebDriver BiDi browser in `SANARE_BROWSER_ENDPOINT` | every command except `store` and `tools` |
 | A running OmniRoute gateway (default `http://127.0.0.1:20128/v1`) | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
 | Node.js with `pnpm` on `PATH`, for agent-browser | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
 
@@ -119,6 +120,7 @@ this repository's git) unless `--store <dir>` says otherwise.
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
 | `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
+| `tools [install]` | `BrowserTooling.EnsureAllAsync`: installs or updates Scrapling, Camoufox and agent-browser in parallel and prints where each lives; calls no model and launches no browser | Python 3.10+, pnpm |
 
 One command line per row:
 
