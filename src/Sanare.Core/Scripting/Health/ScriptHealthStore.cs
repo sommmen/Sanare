@@ -1,0 +1,310 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
+using Sanare.Core.Extraction;
+
+namespace Sanare.Core.Scripting;
+
+/// <summary>
+/// Keeps, per script, how often each field of its extractions is filled and valid over time, and judges from that whether
+/// the script is decaying silently: still returning data, but less of it or worse.
+/// </summary>
+/// <remarks>
+/// One <c>&lt;script-file&gt;.health.json</c> per script lives in <paramref name="directory"/>, outside the script git
+/// repository, so a run makes no commit. Writes are atomic and serialised across threads and processes; a corrupt file
+/// resets that script's history instead of failing. Each extraction adds one entry per field, the share of the field's
+/// values that are filled and the share that are valid, to a rolling window of <see cref="ExtractionHealthOptions.WindowSize"/>;
+/// the first <see cref="ExtractionHealthOptions.MinSamples"/> entries fix the field's baseline, and a later rewrite of the script does not reset it.
+/// </remarks>
+/// <param name="directory">The folder holding the health files, created on the first write; <see cref="DefaultDirectory"/> next to the default script store.</param>
+/// <param name="options">When a drop counts as decay, or <see langword="null"/> for the defaults.</param>
+public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions? options = null)
+{
+    /// <summary>The default folder, relative to the working directory.</summary>
+    public const string DefaultDirectory = ".sanare/health";
+
+    private const int FileVersion = 1;
+    private const int MaxFingerprints = 5;
+    private const int MaxReferenceUrls = 3;
+    private const double Tolerance = 1e-9;
+    private static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
+
+    private static readonly JsonSerializerOptions FileOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
+
+    private readonly Lock _gate = new();
+    private readonly ExtractionHealthOptions _options = Validated(options);
+
+    /// <summary>Gets the folder holding the health files.</summary>
+    public string Directory { get; } = Path.GetFullPath(directory);
+
+    /// <summary>Gets the health file of the script stored as <paramref name="scriptFile"/>.</summary>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>, such as <c>shop.example-products-1a2b3c4d5e6f.csx</c>.</param>
+    public string PathFor(string scriptFile)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(scriptFile);
+        if (Path.GetFileName(scriptFile) != scriptFile)
+        {
+            throw new ArgumentException("A script file is a file name, not a path.", nameof(scriptFile));
+        }
+
+        return Path.Combine(Directory, $"{scriptFile}.health.json");
+    }
+
+    /// <summary>Returns the health of a script as last recorded, without recording anything.</summary>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
+    /// <returns>The recorded health, or <see cref="ScriptHealth.Healthy"/> when nothing was recorded or the file is corrupt.</returns>
+    public ScriptHealth Get(string scriptFile)
+    {
+        var path = PathFor(scriptFile);
+        lock (_gate)
+        {
+            if (!System.IO.Directory.Exists(Directory))
+            {
+                return ScriptHealth.Healthy;
+            }
+
+            using var fileLock = AcquireFileLock();
+            return Evaluate(Load(path));
+        }
+    }
+
+    /// <summary>Adds one extraction's per-field observations to a script's history and returns its health afterwards.</summary>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
+    /// <param name="quality">What the extraction filled and which values broke their schema keywords.</param>
+    /// <param name="url">The page that was extracted; kept as a reference for fields that were filled and valid on it.</param>
+    /// <returns>The script's health including this extraction; an extraction that observed no field changes nothing.</returns>
+    public ScriptHealth Record(string scriptFile, ExtractionQuality quality, Uri? url = null)
+    {
+        ArgumentNullException.ThrowIfNull(quality);
+        var path = PathFor(scriptFile);
+        lock (_gate)
+        {
+            System.IO.Directory.CreateDirectory(Directory);
+            using var fileLock = AcquireFileLock();
+            var file = Load(path);
+            if (quality.Fields.Count == 0)
+            {
+                return Evaluate(file);
+            }
+
+            Apply(file, quality, url);
+            file.Observations++;
+            Save(path, file);
+            return Evaluate(file);
+        }
+    }
+
+    private static ExtractionHealthOptions Validated(ExtractionHealthOptions? options)
+    {
+        var result = options ?? new ExtractionHealthOptions();
+        result.Validate();
+        return result;
+    }
+
+    private void Apply(HealthFile file, ExtractionQuality quality, Uri? url)
+    {
+        var observed = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var field in quality.Fields.Where(field => field.Count > 0))
+        {
+            observed.Add(field.Path);
+            var state = StateOf(file, field.Path);
+            var reference = field.Filled == field.Count && field.Valid >= field.Count ? url?.AbsoluteUri : null;
+            Add(state, (double)field.Filled / field.Count, Math.Min(1d, (double)field.Valid / field.Count), field.Fingerprint, reference);
+        }
+
+        // A field the script stopped returning at all is empty; one inside a list that came back empty says nothing.
+        foreach (var path in file.Paths.Keys.Where(path => !observed.Contains(path) && !path.Contains("[]", StringComparison.Ordinal)).ToList())
+        {
+            Add(file.Paths[path], 0d, 1d, fingerprint: null, reference: null);
+        }
+    }
+
+    private static PathState StateOf(HealthFile file, string path)
+    {
+        if (!file.Paths.TryGetValue(path, out var state))
+        {
+            state = new PathState();
+            file.Paths.Add(path, state);
+        }
+
+        return state;
+    }
+
+    private void Add(PathState state, double fill, double valid, string? fingerprint, string? reference)
+    {
+        state.Seen++;
+        Push(state.Fill, fill);
+        Push(state.Valid, valid);
+        if (fingerprint is not null && (state.Fingerprints.Count == 0 || state.Fingerprints[^1] != fingerprint))
+        {
+            state.Fingerprints.Add(fingerprint);
+            Trim(state.Fingerprints, MaxFingerprints);
+        }
+
+        if (reference is not null)
+        {
+            state.ReferenceUrls.Remove(reference);
+            state.ReferenceUrls.Add(reference);
+            Trim(state.ReferenceUrls, MaxReferenceUrls);
+        }
+
+        if (state.BaselineFill is null && state.Seen >= _options.MinSamples)
+        {
+            state.BaselineFill = state.Fill.Average();
+            state.BaselineValid = state.Valid.Average();
+        }
+    }
+
+    private void Push<T>(List<T> window, T entry)
+    {
+        window.Add(entry);
+        Trim(window, _options.WindowSize);
+    }
+
+    private static void Trim<T>(List<T> list, int max)
+    {
+        if (list.Count > max)
+        {
+            list.RemoveRange(0, list.Count - max);
+        }
+    }
+
+    private ScriptHealth Evaluate(HealthFile file)
+    {
+        var paths = new List<PathHealth>();
+        foreach (var (path, state) in file.Paths)
+        {
+            var fill = state.Fill.Count == 0 ? 0d : state.Fill.Average();
+            var valid = state.Valid.Count == 0 ? 0d : state.Valid.Average();
+            var reasons = new List<string>();
+            var fillStatus = Judge(fill, state.BaselineFill);
+            var validStatus = Judge(valid, state.BaselineValid);
+            if (fillStatus != ScriptHealthStatus.Healthy)
+            {
+                reasons.Add(Reason(path, "fill", fill, state.BaselineFill!.Value));
+            }
+
+            if (validStatus != ScriptHealthStatus.Healthy)
+            {
+                reasons.Add(Reason(path, "valid", valid, state.BaselineValid!.Value));
+            }
+
+            paths.Add(new PathHealth(
+                path,
+                (ScriptHealthStatus)Math.Max((int)fillStatus, (int)validStatus),
+                fill,
+                valid,
+                state.BaselineFill,
+                state.BaselineValid,
+                reasons,
+                [.. state.ReferenceUrls]));
+        }
+
+        var status = paths.Count == 0 ? ScriptHealthStatus.Healthy : paths.Max(path => path.Status);
+        return new ScriptHealth(status, [.. paths.SelectMany(path => path.Reasons)], paths, file.Observations);
+    }
+
+    private ScriptHealthStatus Judge(double rate, double? baseline)
+    {
+        if (baseline is not { } reference || reference < _options.MinBaseline - Tolerance)
+        {
+            return ScriptHealthStatus.Healthy;
+        }
+
+        var drop = reference - rate;
+        if (drop >= _options.DropThreshold - Tolerance)
+        {
+            return ScriptHealthStatus.Decayed;
+        }
+
+        return drop >= _options.DegradedThreshold - Tolerance ? ScriptHealthStatus.Degraded : ScriptHealthStatus.Healthy;
+    }
+
+    private static string Reason(string path, string measure, double rate, double baseline)
+    {
+        var name = path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path;
+        return $"{name} {measure} {Percent(rate)} (baseline {Percent(baseline)})";
+    }
+
+    private static string Percent(double rate) =>
+        string.Create(CultureInfo.InvariantCulture, $"{Math.Round(rate * 100, MidpointRounding.AwayFromZero):0}%");
+
+    private static HealthFile Load(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                return new HealthFile();
+            }
+
+            var file = JsonSerializer.Deserialize<HealthFile>(File.ReadAllText(path), FileOptions);
+            return file is { Version: FileVersion, Paths: not null } && file.Paths.Values.All(IsComplete) ? file : new HealthFile();
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return new HealthFile();
+        }
+    }
+
+    private static bool IsComplete(PathState? state) =>
+        state is { Fill: not null, Valid: not null, Fingerprints: not null, ReferenceUrls: not null };
+
+    private static void Save(string path, HealthFile file)
+    {
+        var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
+        try
+        {
+            File.WriteAllText(temporary, JsonSerializer.Serialize(file, FileOptions));
+            File.Move(temporary, path, overwrite: true);
+        }
+        finally
+        {
+            File.Delete(temporary);
+        }
+    }
+
+    // One lock file for the folder; it is not a health file, so no script's history ever sees it.
+    private FileStream AcquireFileLock()
+    {
+        var path = Path.Combine(Directory, ".lock");
+        var waited = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            }
+            catch (IOException) when (waited.Elapsed < LockTimeout)
+            {
+                Thread.Sleep(25);
+            }
+        }
+    }
+
+    private sealed class HealthFile
+    {
+        public int Version { get; set; } = FileVersion;
+
+        public int Observations { get; set; }
+
+        public Dictionary<string, PathState> Paths { get; set; } = [];
+    }
+
+    private sealed class PathState
+    {
+        public int Seen { get; set; }
+
+        public List<double> Fill { get; set; } = [];
+
+        public List<double> Valid { get; set; } = [];
+
+        public double? BaselineFill { get; set; }
+
+        public double? BaselineValid { get; set; }
+
+        public List<string> Fingerprints { get; set; } = [];
+
+        public List<string> ReferenceUrls { get; set; } = [];
+    }
+}

@@ -170,6 +170,69 @@ public class ExtractionSchedulerTests
         Assert.ThrowsAny<ArgumentException>(() => scheduler.RunAsync(Pages.Take(pageCount), Schema, TimeSpan.FromSeconds(seconds), maxRuns, cancellationToken: TestContext.Current.CancellationToken));
     }
 
+    private static BatchExtractionResult WithHealth(Uri url, params (string Path, ScriptHealthStatus Status)[] fields)
+    {
+        var paths = fields.Select(field => new PathHealth(field.Path, field.Status, 1, 1, 1, 1, [], [])).ToList();
+        var health = new ScriptHealth(paths.Count == 0 ? ScriptHealthStatus.Healthy : paths.Max(path => path.Status), [], paths, 12);
+        var script = Script with { Path = Path.Combine("scripts", "shop.example-products-1a2b3c4d5e6f.csx") };
+        return new BatchExtractionResult(url, new ScriptedExtraction<JsonElement>(Schema, ExtractionSource.StoredScript, script) { Health = health }, null);
+    }
+
+    [Fact]
+    public async Task RunAsync_ReportsWhichFieldsGotWorseOrRecoveredSinceThePreviousPass()
+    {
+        const string Capacity = "$.battery.capacityMah";
+        const string Price = "$.price";
+        var passes = new Queue<(string, ScriptHealthStatus)[]>(
+        [
+            [(Capacity, ScriptHealthStatus.Healthy), (Price, ScriptHealthStatus.Degraded)],
+            [(Capacity, ScriptHealthStatus.Decayed), (Price, ScriptHealthStatus.Degraded)],
+            [(Capacity, ScriptHealthStatus.Decayed), (Price, ScriptHealthStatus.Healthy)],
+        ]);
+        var scheduler = Scheduler((urls, _) => Task.FromResult<IReadOnlyList<BatchExtractionResult>>([WithHealth(urls[0], passes.Dequeue())]));
+        var ct = TestContext.Current.CancellationToken;
+
+        var runs = new List<ExtractionRun>();
+        var consumer = Task.Run(
+            async () =>
+            {
+                await foreach (var run in scheduler.RunAsync(Pages, Schema, TimeSpan.FromMinutes(1), maxRuns: 3, cancellationToken: ct))
+                {
+                    runs.Add(run);
+                }
+            },
+            ct);
+        for (var pass = 2; pass <= 3; pass++)
+        {
+            await _time.WaitForTimerAsync(ct);
+            _time.Advance(TimeSpan.FromMinutes(1));
+        }
+
+        await consumer;
+
+        Assert.Equal([ScriptHealthStatus.Degraded, ScriptHealthStatus.Decayed, ScriptHealthStatus.Decayed], runs.Select(run => run.Health.Status));
+        Assert.Empty(runs[0].Health.Worsened);
+        Assert.Empty(runs[0].Health.Recovered);
+        var worsened = Assert.Single(runs[1].Health.Worsened);
+        Assert.Equal((Capacity, ScriptHealthStatus.Healthy, ScriptHealthStatus.Decayed), (worsened.Path, worsened.From, worsened.To));
+        Assert.Empty(runs[1].Health.Recovered);
+        var recovered = Assert.Single(runs[2].Health.Recovered);
+        Assert.Equal((Price, ScriptHealthStatus.Degraded, ScriptHealthStatus.Healthy), (recovered.Path, recovered.From, recovered.To));
+        Assert.Empty(runs[2].Health.Worsened);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenNoPageSucceeded_ReportsAHealthyEmptyHealth()
+    {
+        var scheduler = Scheduler((urls, _) => Task.FromResult(Results(urls, _ => false)));
+
+        var run = await scheduler
+            .RunAsync(Pages, Schema, TimeSpan.FromMinutes(1), maxRuns: 1, cancellationToken: TestContext.Current.CancellationToken)
+            .SingleAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(ScriptHealthStatus.Healthy, run.Health.Status);
+        Assert.Empty(run.Health.Scripts);
+    }
     /// <summary>A fake clock that tells the test when the scheduler starts waiting, so the clock is advanced only after the delay is registered.</summary>
     private sealed class WaitSignalingTimeProvider(DateTimeOffset start) : FakeTimeProvider(start)
     {

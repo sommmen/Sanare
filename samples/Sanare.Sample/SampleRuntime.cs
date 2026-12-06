@@ -95,6 +95,9 @@ internal sealed class SampleRuntime : IAsyncDisposable
         };
     }
 
+    public static string DescribeHealth(ScriptHealth health) =>
+        health.Reasons.Count == 0 ? $"health {health.Status}" : $"health {health.Status}: {string.Join("; ", health.Reasons)}";
+
     public static void PrintJson(JsonElement data) =>
         Console.WriteLine(JsonSerializer.Serialize(data, new JsonSerializerOptions
         {

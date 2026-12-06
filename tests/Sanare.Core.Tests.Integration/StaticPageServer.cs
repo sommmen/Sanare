@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Sanare.Core.Tests.Integration;
 
-/// <summary>Serves one HTML page on a loopback port. <see cref="Html"/> can be swapped to simulate the site changing.</summary>
+/// <summary>Serves one HTML page on a loopback port, or a page per path through <see cref="PageFor"/>. <see cref="Html"/> and <see cref="PageFor"/> can be swapped to simulate the site changing.</summary>
 internal sealed class StaticPageServer : IAsyncDisposable
 {
     private readonly TcpListener _listener;
@@ -22,6 +22,9 @@ internal sealed class StaticPageServer : IAsyncDisposable
     public Uri Url { get; }
 
     public string Html { get; set; }
+
+    /// <summary>Gets or sets a function from the request path (such as <c>/tablets/3</c>) to the page to serve; <see cref="Html"/> is served when it is not set.</summary>
+    public Func<string, string>? PageFor { get; set; }
 
     /// <summary>Starts a server whose page carries only <paramref name="title"/>.</summary>
     public static StaticPageServer StartWithTitle(string title) =>
@@ -61,15 +64,23 @@ internal sealed class StaticPageServer : IAsyncDisposable
             try
             {
                 var stream = client.GetStream();
-                if (await stream.ReadAsync(new byte[4096], timeout.Token) > 0)
+                var buffer = new byte[4096];
+                var read = await stream.ReadAsync(buffer, timeout.Token);
+                if (read > 0)
                 {
-                    await stream.WriteAsync(Response(Html), timeout.Token);
+                    await stream.WriteAsync(Response(PageFor?.Invoke(RequestPath(buffer.AsSpan(0, read))) ?? Html), timeout.Token);
                 }
             }
             catch (Exception exception) when (exception is OperationCanceledException or IOException or SocketException or ObjectDisposedException)
             {
             }
         }
+    }
+
+    private static string RequestPath(ReadOnlySpan<byte> request)
+    {
+        var line = Encoding.ASCII.GetString(request).Split("\r\n", 2)[0].Split(' ');
+        return line.Length > 1 ? line[1] : "/";
     }
 
     private static byte[] Response(string html) => Encoding.UTF8.GetBytes(

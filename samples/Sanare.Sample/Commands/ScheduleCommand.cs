@@ -18,15 +18,16 @@ internal static class ScheduleCommand
         "schedule",
         "Re-extract a set of pages every interval with ExtractionScheduler; Ctrl+C stops it.",
         $"""
-        schedule [url ...] [--interval <seconds>] [--runs <n>] [--schema <file.schema.json>] [--template <pattern>] [common options]
+        schedule [url ...] [--interval <seconds>] [--runs <n>] [--schema <file.schema.json>] [--template <pattern>] [--fail-on-decay] [common options]
           url         the pages to extract on every pass, default two book pages on books.toscrape.com
           --interval  seconds from the start of one pass to the start of the next, default 30
           --runs      how many passes to run before stopping, default 3
           --schema    a JSON Schema file; default is the BookInfo record
           --template  page template whose script the pages share, default {DefaultTemplate}
+          --fail-on-decay  exit non-zero when any pass finds a script Decayed, see docs/extraction-health.md
         """,
         ["--interval", "--runs", "--schema", "--template", .. CommandLine.CommonValues],
-        CommandLine.CommonFlags,
+        [.. CommandLine.CommonFlags, "--fail-on-decay"],
         RunAsync);
 
     private static async Task<int> RunAsync(CommandLine command, CancellationToken cancellationToken)
@@ -49,6 +50,7 @@ internal static class ScheduleCommand
         var scheduler = new ExtractionScheduler(runtime.Extractor);
         var stopwatch = Stopwatch.StartNew();
         var failed = 0;
+        var decayed = false;
         await foreach (var run in scheduler.RunAsync(urls, schema, interval, runs, template, cancellationToken))
         {
             Console.WriteLine($"\nPass {run.Number} of {runs} at {run.StartedAt.ToLocalTime():HH:mm:ss}: {run.Succeeded} extracted, {run.Failed} failed");
@@ -59,10 +61,27 @@ internal static class ScheduleCommand
                     : $"  {result.Url}: failed, {result.Failure?.GetType().Name}: {result.Failure?.Message}");
             }
 
+            Console.WriteLine($"  Script health: {run.Health.Status}");
+            foreach (var script in run.Health.Scripts)
+            {
+                Console.WriteLine($"    {script.Script}: {SampleRuntime.DescribeHealth(script.Health)}");
+            }
+
+            foreach (var change in run.Health.Worsened)
+            {
+                Console.WriteLine($"    worse since the last pass: {change.Path} {change.From} -> {change.To}");
+            }
+
+            foreach (var change in run.Health.Recovered)
+            {
+                Console.WriteLine($"    better since the last pass: {change.Path} {change.From} -> {change.To}");
+            }
+
             failed += run.Failed;
+            decayed |= run.Health.Status == ScriptHealthStatus.Decayed;
         }
 
         Console.WriteLine($"\n{runs} passes in {stopwatch.Elapsed.TotalSeconds:0.0}s, {failed} page extractions failed.");
-        return failed == 0 ? 0 : 1;
+        return failed == 0 && !(decayed && command.Flag("--fail-on-decay")) ? 0 : 1;
     }
 }
