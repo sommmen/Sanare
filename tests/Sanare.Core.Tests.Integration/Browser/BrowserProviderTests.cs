@@ -205,12 +205,32 @@ internal static class BrowserAvailability
         }
     });
 
+    /// <summary>
+    /// The environment variable CI sets to turn a failed tool install into a test failure instead of a skip, so a Renovate
+    /// bump of Scrapling, Camoufox or agent-browser that no longer installs cannot merge unnoticed.
+    /// </summary>
+    public const string RequireToolingVariable = "SANARE_REQUIRE_BROWSER_TOOLING";
+
     /// <summary>Installs or updates the pinned agent-browser CLI, skipping the test when pnpm cannot.</summary>
     public static async Task<string> AgentBrowserOrSkipAsync(CancellationToken ct)
     {
         var executable = await AgentBrowser.Value.WaitAsync(ct);
-        Assert.SkipWhen(executable is null, "agent-browser could not be installed (needs pnpm on PATH).");
-        return executable;
+        if (executable is null)
+        {
+            SkipOrFail("agent-browser could not be installed (needs pnpm on PATH).");
+        }
+
+        return executable!;
+    }
+
+    private static void SkipOrFail(string message)
+    {
+        if (Environment.GetEnvironmentVariable(RequireToolingVariable) is "1")
+        {
+            Assert.Fail($"{message} {RequireToolingVariable} is set, so this is a failure.");
+        }
+
+        Assert.Skip(message);
     }
 
     public static async Task<bool> IsAvailableAsync(BrowserBackend backend, CancellationToken ct) => backend switch
@@ -246,14 +266,29 @@ internal static class BrowserAvailability
         }
     }
 
-    public static async Task SkipUnlessAvailableAsync(BrowserBackend backend, CancellationToken ct) =>
-        Assert.SkipUnless(await IsAvailableAsync(backend, ct), backend switch
+    public static async Task SkipUnlessAvailableAsync(BrowserBackend backend, CancellationToken ct)
+    {
+        if (await IsAvailableAsync(backend, ct))
         {
-            BrowserBackend.CloakBrowser => $"{BrowserLauncher.CloakBrowserLicenseVariable} is not set.",
-            BrowserBackend.Scrapling => $"Scrapling could not be installed: {await Scrapling.Value.WaitAsync(ct)}",
-            BrowserBackend.Camoufox => $"Camoufox could not be installed: {await Camoufox.Value.WaitAsync(ct)}",
-            _ => string.Create(CultureInfo.InvariantCulture, $"{ExternalBrowserSession.EndpointVariable} is not set."),
-        });
+            return;
+        }
+
+        switch (backend)
+        {
+            case BrowserBackend.Scrapling:
+                SkipOrFail($"Scrapling could not be installed: {await Scrapling.Value.WaitAsync(ct)}");
+                break;
+            case BrowserBackend.Camoufox:
+                SkipOrFail($"Camoufox could not be installed: {await Camoufox.Value.WaitAsync(ct)}");
+                break;
+            case BrowserBackend.CloakBrowser:
+                Assert.Skip($"{BrowserLauncher.CloakBrowserLicenseVariable} is not set.");
+                break;
+            default:
+                Assert.Skip(string.Create(CultureInfo.InvariantCulture, $"{ExternalBrowserSession.EndpointVariable} is not set."));
+                break;
+        }
+    }
 
     // The message of the install failure, which names the failing step and its output; null when the install worked.
     private static async Task<string?> FailureOf(Task task)
