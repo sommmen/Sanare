@@ -1,3 +1,5 @@
+using Sanare.Core.Extraction;
+
 namespace Sanare.Core.Scripting;
 
 /// <summary>How a <see cref="ScriptHealthStore"/> judges a script: how much history it keeps and how large a drop counts as decay.</summary>
@@ -18,6 +20,21 @@ public sealed record ExtractionHealthOptions
     /// <summary>Gets the lowest baseline rate that is watched; a field filled or valid less often than this stays quiet.</summary>
     public double MinBaseline { get; init; } = 0.5;
 
+    /// <summary>Gets the consumer's checks on extracted values; a failing value counts as not valid, like a broken schema keyword. See <see cref="QualityRules"/>.</summary>
+    public QualityRules Rules { get; init; } = new();
+
+    /// <summary>Gets whether a field that varied at its baseline but now returns one identical value on every recent page is <see cref="ScriptHealthStatus.Decayed"/>.</summary>
+    public bool DetectConstantValues { get; init; } = true;
+
+    /// <summary>Gets how many of the latest distinct pages must return one identical value for a field before that counts as constant.</summary>
+    public int MinDistinctPages { get; init; } = 5;
+
+    /// <summary>Gets the share of distinct values among a field's first <see cref="MinSamples"/> pages that it needs to be watched for constant values; a field that was always constant, such as a currency code or a boolean, stays quiet.</summary>
+    public double MinBaselineVariety { get; init; } = 0.5;
+
+    /// <summary>Gets the paths, as in <see cref="FieldObservation.Path"/>, that are never judged for constant values.</summary>
+    public IReadOnlyCollection<string> ConstantValueExcludedPaths { get; init; } = [];
+
     internal void Validate()
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(WindowSize, 1);
@@ -28,5 +45,11 @@ public sealed record ExtractionHealthOptions
         ArgumentOutOfRangeException.ThrowIfGreaterThan(DropThreshold, 1);
         ArgumentOutOfRangeException.ThrowIfNegative(MinBaseline);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(MinBaseline, 1);
+        ArgumentNullException.ThrowIfNull(Rules);
+        ArgumentNullException.ThrowIfNull(ConstantValueExcludedPaths);
+        ArgumentOutOfRangeException.ThrowIfLessThan(MinDistinctPages, 2);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MinDistinctPages, WindowSize);
+        ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(MinBaselineVariety, 0);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(MinBaselineVariety, 1);
     }
 }
