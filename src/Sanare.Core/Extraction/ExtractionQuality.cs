@@ -42,4 +42,13 @@ public enum FillLevel
 /// <param name="Keyword">The violated keyword, such as <c>pattern</c> or <c>maximum</c>.</param>
 /// <param name="Reason">What the keyword expects, without the offending value.</param>
 /// <param name="Count">How many values at the path violate it.</param>
-public sealed record QualityIssue(string Path, string Keyword, string Reason, int Count);
+public sealed record QualityIssue(string Path, string Keyword, string Reason, int Count)
+{
+    /// <summary>Creates an issue raised by a whole-record rule: keyword <c>rule</c>, one value at <paramref name="path"/>.</summary>
+    /// <param name="path">The path the problem concerns.</param>
+    /// <param name="message">What is wrong, without the offending value.</param>
+    public QualityIssue(string path, string message)
+        : this(path, "rule", message, 1)
+    {
+    }
+}

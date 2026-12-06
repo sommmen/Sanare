@@ -26,13 +26,14 @@ public sealed record ScriptHealth(ScriptHealthStatus Status, IReadOnlyList<strin
 
 /// <summary>The health of one leaf path of a script's data.</summary>
 /// <param name="Path">The path, as in <see cref="Sanare.Core.Extraction.FieldObservation.Path"/>.</param>
-/// <param name="Status">The worse of the fill and valid statuses.</param>
+/// <param name="Status">The worst of the fill, valid and constant-value statuses.</param>
 /// <param name="FillRate">The share of values in the rolling window that carry data.</param>
 /// <param name="ValidRate">The share of values in the rolling window that pass their schema keywords.</param>
 /// <param name="BaselineFill">The fill rate frozen once enough values were seen, or <see langword="null"/> before that.</param>
 /// <param name="BaselineValid">The valid rate frozen together with <paramref name="BaselineFill"/>, or <see langword="null"/> before that.</param>
 /// <param name="Reasons">Why the path is not healthy; empty when it is.</param>
 /// <param name="ReferenceUrls">A few pages where the path was last filled and valid, newest last, to compare a decayed page against.</param>
+/// <param name="ConstantPages">How many of the latest distinct pages returned one identical value when that makes the path <see cref="ScriptHealthStatus.Decayed"/>; otherwise 0.</param>
 public sealed record PathHealth(
     string Path,
     ScriptHealthStatus Status,
@@ -41,4 +42,5 @@ public sealed record PathHealth(
     double? BaselineFill,
     double? BaselineValid,
     IReadOnlyList<string> Reasons,
-    IReadOnlyList<string> ReferenceUrls);
+    IReadOnlyList<string> ReferenceUrls,
+    int ConstantPages = 0);

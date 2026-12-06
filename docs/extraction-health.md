@@ -18,7 +18,7 @@ less is still reported.
 |---|---|
 | `Healthy` | No field dropped noticeably, or too little was seen to tell. A field that was always rarely filled stays healthy. |
 | `Degraded` | A field's fill or valid rate is `DegradedThreshold` or more below its baseline. |
-| `Decayed` | A field's fill or valid rate is `DropThreshold` or more below its baseline. |
+| `Decayed` | A field's fill or valid rate is `DropThreshold` or more below its baseline, or its value is [constant across distinct pages](#constant-values). |
 
 A script's status is its worst field's. Every status other than `Healthy`
 carries reasons such as `battery.capacityMah fill 48% (baseline 96%)` or
@@ -36,14 +36,63 @@ unfilled. The existing `ExpectedFields` guard is unchanged.
 | `DropThreshold` | 0.3 | Drop below the baseline that is `Decayed`. |
 | `DegradedThreshold` | 0.15 | Drop below the baseline that is `Degraded`. |
 | `MinBaseline` | 0.5 | Baselines below this are not watched. |
+| `Rules` | none | Your own value checks, see [Quality rules](#quality-rules). |
+| `DetectConstantValues` | `true` | Switches the constant-value signal off. |
+| `MinDistinctPages` | 5 | Distinct latest pages that must return one value for a field to count as constant. |
+| `MinBaselineVariety` | 0.5 | Share of distinct values among a field's first `MinSamples` pages it needs to be watched for constant values. |
+| `ConstantValueExcludedPaths` | none | Paths never judged for constant values. |
+
+## Quality rules
+
+The schema keywords cover what a value looks like; rules cover what only you
+know. A rule is plain C# on `ExtractionHealthOptions.Rules`, kept in the process
+and not stored with a script. A value that fails a rule counts as not valid, so it
+lowers the field's valid rate exactly like a broken schema keyword and can make it
+`Decayed` (`price valid 20% (baseline 99%)`). It is listed in `Quality.Issues`
+(keyword `rule:<name>`, or `rule` for a record rule) but never throws, never
+fails the extraction and never changes `ExtractionSource`; only `required` does that.
+
+```csharp
+var rules = new QualityRules()
+    // Per path: runs on every filled value, for each item of a list path such as $.items[].price.
+    .Add("$.battery.capacityMah", value => value.GetInt32() is >= 1000 and <= 20000, "plausible mAh")
+    // Whole record: cross-field checks. Each issue names the path whose value is invalid.
+    .Add(record => record.GetProperty("discountPrice").GetDouble() >= record.GetProperty("price").GetDouble()
+        ? [new QualityIssue("$.discountPrice", "The discount price should be below the price.")]
+        : []);
+var health = new ScriptHealthStore(".sanare/health", new() { Rules = rules });
+var extractor = new ScriptedExtractor(author, runner, store, health);
+```
+
+Only filled values are judged: an empty optional path is a fill problem. A rule
+that throws (for example `GetInt32()` on a string) counts as failed for that
+value and the exception message is recorded in the issue; it never escapes.
+
+## Constant values
+
+A script whose selector starts matching a page header or banner keeps returning
+filled, valid data, but the same data on every page. Zero-config, on by default:
+per field, health keeps a hash of the page URL next to a hash of the value (and,
+for strings, a length bucket), never the value. A field becomes `Decayed` with a
+reason such as `title constant across 12 pages` when
+
+- its latest `MinDistinctPages` or more distinct pages all returned one value, and
+- among its first `MinSamples` pages at least `MinBaselineVariety` of the values
+  were distinct.
+
+The same page extracted again counts once, so repeating one URL never looks
+constant. A field that was constant from the start, such as a currency code, a
+single-brand shop or a boolean, is never flagged. A different value on a later page
+ends the run and the field recovers. Turn it off with `DetectConstantValues = false`
+or leave single paths out with `ConstantValueExcludedPaths`.
 
 ## Where it is kept
 
 `.sanare/health/<script-file>.health.json`, next to the script store and outside
 its git repository, so a run makes no commit. For a store at another folder the
 health lives in a sibling folder, or pass your own `ScriptHealthStore` to
-`ScriptedExtractor`. Only rates, short value fingerprints and up to three
-reference URLs per field are kept, never extracted text. Writes are atomic and
+`ScriptedExtractor`. Only rates, short value fingerprints, hashes of the latest `WindowSize` pages and values per field, and up to three
+reference URLs per field are kept, never extracted text. A file from before the constant-value signal loads as it is and fills the page window as pages come in. Writes are atomic and
 safe across processes; a corrupt file resets that script's history and the
 extraction still returns its data.
 
