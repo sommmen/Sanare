@@ -1,4 +1,6 @@
 {
+  "name": "Lenovo Yoga Tab Gen 2",
+  "title": "Lenovo Yoga Tab Gen 2",
   "battery": {
     "capacityMah": 11000,
     "rapidChargeSupported": true,

@@ -279,13 +279,19 @@ output. CI passes a read-only token in `SANARE_GITHUB_TOKEN`, which only the `ca
 
 ### Lenovo canary
 
-`.github/workflows/canary.yml` runs daily, on demand and when it or `canary/` changes. It copies the script committed in
+`.github/workflows/canary.yml` runs daily, on demand and when it, `canary/` or the schema and expected JSON it uses change. It copies the script committed in
 `canary/lenovo-yoga-tab-gen-2/` into a fresh script store and runs the sample on the Lenovo Yoga Tab Gen 2 page with
 `--expect`, on Scrapling's Chromium and with no reachable model. It fails when a field differs from
 `lenovo-yoga-tab-gen-2.expected.json`, when the script no longer runs, or when anything would have rewritten the script.
 A red canary means Lenovo changed the page (or blocked the runner): rerun the sample locally, which lets the agent repair
 the script, check the comparison by hand and, if the new result is right, commit the repaired `.csx` and `.json` from
 `.sanare/scripts` into `canary/lenovo-yoga-tab-gen-2/` and update the expected JSON.
+
+The script store looks a script up by a hash of the page URL and the schema, so editing
+`tablet-specs.schema.json` leaves the committed script unfound and the canary would try to author a new one (it has no
+model and no pnpm). `CanaryScriptTests` fails when the committed file name no longer matches the schema. After a schema
+change, rerun the sample against the page with your own script store, copy the new `.csx` and `.json` into
+`canary/lenovo-yoga-tab-gen-2/` and delete the old pair.
 ## Browser tooling
 
 The browsers must stay current to stay stealthy, so their versions are pinned
