@@ -264,7 +264,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     {
         var data = await runner.RunAsync(stored.Script, url, schema, timeout: null, cancellationToken).ConfigureAwait(false);
         RecordVerification(url, schema, template);
-        var quality = JsonSchemaChecker.Observe(data, schema);
+        var quality = JsonSchemaChecker.Observe(data, schema, _health.Rules);
         return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url) };
     }
 
@@ -338,11 +338,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             authored.Script,
             failure is null ? null : $"The previous script {(decayed ? "decayed" : "broke")} on {url}: {failure}",
             template);
+        var quality = JsonSchemaChecker.Observe(authored.SampleData, schema, _health.Rules);
         if (source == ExtractionSource.Repaired)
         {
             ResetRecentHealth(saved);
         }
-        var quality = JsonSchemaChecker.Observe(authored.SampleData, schema);
+
         return new ScriptedExtraction<JsonElement>(authored.SampleData, source, saved, breakage, authored.Usage)
         {
             Quality = quality,

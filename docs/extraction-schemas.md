@@ -90,6 +90,8 @@ never count. A list item missing a key counts as an unfilled value at that path.
 hash of every value at the path, so long text is reduced to a hash plus a length bucket, and a 500-item list costs one
 entry per path.
 
+A value-level rule that keywords cannot express (a plausible range for your catalogue, a discount below the price) is plain C# on `ExtractionHealthOptions.Rules`; it feeds the same `Valid` counts and `Issues`. See [extraction-health.md](extraction-health.md#quality-rules).
+
 ## List pages
 
 A page that lists items, such as every product in a category, is an object with an array of objects:

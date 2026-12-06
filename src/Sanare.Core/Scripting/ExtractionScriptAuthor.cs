@@ -190,7 +190,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         }
 
         prompt += decayedPaths is { Count: > 0 }
-            ? $"\nThe previous script for this page still runs but extracts less and less of its data: {previousFailure}\n" +
+            ? $"\nThe previous script for this page still runs but extracts less, or worse, data than it used to: {previousFailure}\n" +
               "The script must fill these fields again. Each was last filled and valid on the reference page named; compare it with the current page to see what changed:\n" +
               string.Join('\n', decayedPaths.Select(path => path.ReferenceUrl is null ? $"- {path.Path}" : $"- {path.Path}: {path.ReferenceUrl}")) + "\n"
             : $"\nThe previous script for this page stopped working: {previousFailure}\nThe page has probably changed; inspect it again.\n";

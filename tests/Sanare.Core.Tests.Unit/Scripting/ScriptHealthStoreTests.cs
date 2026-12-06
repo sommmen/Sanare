@@ -225,6 +225,153 @@ public sealed class ScriptHealthStoreTests : IDisposable
             Assert.Single(store.Get(Script).Paths).ReferenceUrls);
     }
 
+    [Fact]
+    public void Record_WhenRuleFailuresPileUp_LowersTheValidRateUntilDecayed()
+    {
+        var rules = new QualityRules().Add("$.price", value => value.GetDouble() > 0, "positive");
+        var store = Store(new() { MinSamples = 20, WindowSize = 20, Rules = rules });
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"price":{"type":["number","null"]}}}""");
+
+        for (var i = 0; i < 40; i++)
+        {
+            var price = i < 20 || i % 5 == 0 ? 10 : -1;
+            var quality = JsonSchemaChecker.Observe(JsonDocument.Parse($$"""{"price":{{price}}}""").RootElement, schema, store.Rules);
+            store.Record(Script, quality, new Uri($"https://shop.example/products/{i}"));
+        }
+
+        var health = store.Get(Script);
+
+        Assert.Equal(ScriptHealthStatus.Decayed, health.Status);
+        Assert.Equal(["price valid 20% (baseline 100%)"], health.Reasons);
+    }
+
+    private static ExtractionQuality Page(string path, string value, int? bucket = null) =>
+        new([], [], [new FieldObservation(path, 1, 1, 1, value, bucket)]);
+
+    private void Pages(ScriptHealthStore store, int from, int count, Func<int, string> value, string path = "$.title")
+    {
+        for (var i = from; i < from + count; i++)
+        {
+            store.Record(Script, Page(path, value(i)), new Uri($"https://shop.example/products/{i}"));
+        }
+    }
+
+    [Fact]
+    public void Record_WhenAVariedPathReturnsOneValueOnManyDistinctPages_IsDecayedWithTheConstantReason()
+    {
+        var store = Store(new() { MinSamples = 12, WindowSize = 50 });
+
+        Pages(store, 0, 12, i => $"title-{i}");
+        Pages(store, 12, 6, _ => "Welcome");
+        var health = store.Get(Script);
+
+        Assert.Equal(ScriptHealthStatus.Decayed, health.Status);
+        Assert.Equal(["title constant across 6 pages"], health.Reasons);
+        Assert.Equal(6, Assert.Single(health.Paths).ConstantPages);
+    }
+
+    [Fact]
+    public void Record_WhenTheSamePageIsExtractedRepeatedly_IsNotConstant()
+    {
+        var store = Store(new() { MinSamples = 12 });
+        Pages(store, 0, 12, i => $"title-{i}");
+
+        for (var i = 0; i < 8; i++)
+        {
+            store.Record(Script, Page("$.title", "Welcome"), new Uri("https://shop.example/products/99"));
+        }
+
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_WhenThePathWasConstantAtTheBaseline_IsNeverConstant()
+    {
+        var store = Store(new() { MinSamples = 12 });
+
+        Pages(store, 0, 30, _ => "EUR", "$.currency");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_WhenABooleanLikePathFlipsBetweenTwoValues_IsNeverConstant()
+    {
+        var store = Store(new() { MinSamples = 12 });
+
+        Pages(store, 0, 12, i => i % 2 == 0 ? "a" : "b", "$.inStock");
+        Pages(store, 12, 8, _ => "a", "$.inStock");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_WhenFewerThanMinDistinctPagesAgree_IsHealthy()
+    {
+        var store = Store(new() { MinSamples = 12, MinDistinctPages = 8 });
+
+        Pages(store, 0, 12, i => $"title-{i}");
+        Pages(store, 12, 7, _ => "Welcome");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_WhenConstantValueDetectionIsOffOrThePathExcluded_IsHealthy()
+    {
+        var off = Store(new() { MinSamples = 12, DetectConstantValues = false });
+        Pages(off, 0, 12, i => $"title-{i}");
+        Pages(off, 12, 8, _ => "Welcome");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, off.Get(Script).Status);
+
+        Directory.Delete(_directory, recursive: true);
+        var excluded = Store(new() { MinSamples = 12, ConstantValueExcludedPaths = ["$.title"] });
+        Pages(excluded, 0, 12, i => $"title-{i}");
+        Pages(excluded, 12, 8, _ => "Welcome");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, excluded.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_WhenTheValueVariesAgain_RecoversFromConstant()
+    {
+        var store = Store(new() { MinSamples = 12 });
+        Pages(store, 0, 12, i => $"title-{i}");
+        Pages(store, 12, 6, _ => "Welcome");
+
+        Pages(store, 18, 1, i => $"title-{i}");
+
+        Assert.Equal(ScriptHealthStatus.Healthy, store.Get(Script).Status);
+    }
+
+    [Fact]
+    public void Record_KeepsOnlyHashesOfPagesAndValuesForTheConstantSignal()
+    {
+        var description = string.Concat(Enumerable.Repeat("A sturdy ceramic mug that keeps coffee warm. ", 120));
+        var store = Store();
+        var schema = SchemaJson.Parse("{}");
+
+        var quality = JsonSchemaChecker.Observe(JsonDocument.Parse($$"""{"description":"{{description}}"}""").RootElement, schema);
+        store.Record(Script, quality, new Uri("https://shop.example/products/42"));
+
+        var content = File.ReadAllText(store.PathFor(Script));
+        Assert.DoesNotContain("ceramic", content, StringComparison.Ordinal);
+        Assert.True(content.Length < 1500, $"The health file holds {content.Length} characters.");
+    }
+
+    [Fact]
+    public void Record_WhenAnOldFileLacksThePageWindow_KeepsItsHistoryAndStartsThePageWindowEmpty()
+    {
+        var store = Store();
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(store.PathFor(Script), """{"version":1,"observations":3,"paths":{"$.a":{"seen":3,"fill":[1],"valid":[1],"fingerprints":[],"referenceUrls":[]}}}""");
+
+        var health = store.Record(Script, Quality(Capacity, filled: true), new Uri("https://shop.example/products/1"));
+
+        Assert.Equal(4, health.Observations);
+        Assert.Equal(ScriptHealthStatus.Healthy, health.Status);
+    }
     [Theory]
     [InlineData("not json at all")]
     [InlineData("{\"version\":1,\"observations\":3,\"paths\":{\"$.a\":{\"seen\":3,\"fill\":[1,1")]
