@@ -84,6 +84,37 @@ public sealed class ScriptHealthTests : IDisposable
         Assert.Single(Directory.EnumerateFiles(Path.Combine(_root, "health"), "*.health.json"));
     }
 
+    [Fact]
+    public async Task ExtractBatchAsync_WhenTheHeaderSelectorReturnsTheSameTextOnEveryPage_ReportsTheNameAsConstant()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(string.Empty);
+        site.PageFor = path => Tablet(PageNumber(path), batteryRowRenamed: false);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(Path.Combine(_root, "scripts"));
+        var health = new ScriptHealthStore(Path.Combine(_root, "health"), new() { WindowSize = Pages, MinSamples = 10 });
+        var runner = new PlaywrightScriptRunner(chromium.Session);
+        var model = new ScriptedChatClient(ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, TabletScript), ScriptedChatClient.Says("Submitted."));
+        var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(new ChatClientAgentFactory(model), chromium.Session, runner), runner, store, health)
+        {
+            RepairBrokenScripts = false,
+        };
+        var urls = Enumerable.Range(0, Pages).Select(number => new Uri(site.Url, $"tablets/{number}")).ToList();
+
+        var first = await extractor.ExtractBatchAsync(urls, Schema, Template, ct);
+
+        Assert.All(first, result => Assert.True(result.Succeeded, result.Failure?.Message));
+        Assert.Equal(ScriptHealthStatus.Healthy, first[^1].Extraction!.Health.Status);
+
+        site.PageFor = path => $"<h1>Tablet shop</h1><h2>Tablet {PageNumber(path)}</h2><span class=\"battery\">{4000 + (PageNumber(path) * 100)} mAh</span>";
+        var second = await extractor.ExtractBatchAsync(urls, Schema, Template, ct);
+
+        Assert.All(second, result => Assert.True(result.Succeeded, result.Failure?.Message));
+        var decayed = second[^1].Extraction!.Health;
+        Assert.Equal(ScriptHealthStatus.Decayed, decayed.Status);
+        Assert.Equal([$"name constant across {Pages} pages"], decayed.Reasons);
+        Assert.Equal(ScriptHealthStatus.Healthy, Assert.Single(decayed.Paths, path => path.Path == Capacity).Status);
+    }
     private static int PageNumber(string path) => int.Parse(path[(path.LastIndexOf('/') + 1)..], CultureInfo.InvariantCulture);
 
     public void Dispose()

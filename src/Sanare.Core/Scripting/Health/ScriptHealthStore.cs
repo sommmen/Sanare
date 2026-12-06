@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using Sanare.Core.Extraction;
 
@@ -33,6 +35,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     private readonly Lock _gate = new();
     private readonly ExtractionHealthOptions _options = Validated(options);
+
+    internal QualityRules Rules => _options.Rules;
 
     /// <summary>Gets the folder holding the health files.</summary>
     public string Directory { get; } = Path.GetFullPath(directory);
@@ -104,12 +108,19 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     private void Apply(HealthFile file, ExtractionQuality quality, Uri? url)
     {
         var observed = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var field in quality.Fields.Where(field => field.Count > 0))
+        var counted = quality.Fields.Where(field => field.Count > 0).ToList();
+        var allPaths = counted.Select(field => field.Path).ToList();
+        foreach (var field in counted)
         {
             observed.Add(field.Path);
             var state = StateOf(file, field.Path);
             var reference = field.Filled == field.Count && field.Valid >= field.Count ? url?.AbsoluteUri : null;
             Add(state, (double)field.Filled / field.Count, Math.Min(1d, (double)field.Valid / field.Count), field.Fingerprint, reference);
+            // A list's own fingerprint hashes only its length, so equal sizes would read as one constant value; its items are judged at their own paths.
+            if (field.Filled > 0 && !allPaths.Any(other => other.StartsWith(field.Path + "[]", StringComparison.Ordinal)))
+            {
+                NotePage(state, url, field);
+            }
         }
 
         // A field the script stopped returning at all is empty; one inside a list that came back empty says nothing.
@@ -167,6 +178,26 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
     }
 
+    // Only a hash of the page and one of its value are kept, so long text costs a few bytes and the same page twice counts once.
+    private void NotePage(PathState state, Uri? url, FieldObservation field)
+    {
+        if (url is null)
+        {
+            return;
+        }
+
+        var page = Hash(url.AbsoluteUri);
+        state.Pages.RemoveAll(entry => entry.Page == page);
+        state.Pages.Add(new PageValue { Page = page, Value = $"{field.Fingerprint}.{field.LengthBucket?.ToString(CultureInfo.InvariantCulture) ?? "-"}" });
+        Trim(state.Pages, _options.WindowSize);
+        if (state.BaselineVariety is null && state.Pages.Count >= _options.MinSamples)
+        {
+            state.BaselineVariety = (double)state.Pages.Select(entry => entry.Value).Distinct(StringComparer.Ordinal).Count() / state.Pages.Count;
+        }
+    }
+
+    private static string Hash(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)), 0, 6);
+
     private void Push<T>(List<T> window, T entry)
     {
         window.Add(entry);
@@ -191,6 +222,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             var reasons = new List<string>();
             var fillStatus = Judge(fill, state.BaselineFill);
             var validStatus = Judge(valid, state.BaselineValid);
+            var constantPages = ConstantPages(path, state);
             if (fillStatus != ScriptHealthStatus.Healthy)
             {
                 reasons.Add(Reason(path, "fill", fill, state.BaselineFill!.Value));
@@ -201,19 +233,45 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
                 reasons.Add(Reason(path, "valid", valid, state.BaselineValid!.Value));
             }
 
+            if (constantPages > 0)
+            {
+                reasons.Add($"{NameOf(path)} constant across {constantPages.ToString(CultureInfo.InvariantCulture)} pages");
+            }
+
             paths.Add(new PathHealth(
                 path,
-                (ScriptHealthStatus)Math.Max((int)fillStatus, (int)validStatus),
+                (ScriptHealthStatus)Math.Max(Math.Max((int)fillStatus, (int)validStatus), constantPages > 0 ? (int)ScriptHealthStatus.Decayed : 0),
                 fill,
                 valid,
                 state.BaselineFill,
                 state.BaselineValid,
                 reasons,
-                [.. state.ReferenceUrls]));
+                [.. state.ReferenceUrls],
+                constantPages));
         }
 
         var status = paths.Count == 0 ? ScriptHealthStatus.Healthy : paths.Max(path => path.Status);
         return new ScriptHealth(status, [.. paths.SelectMany(path => path.Reasons)], paths, file.Observations);
+    }
+
+    // The length of the newest run of distinct pages that returned one value, once it is long enough and the path used to vary.
+    private int ConstantPages(string path, PathState state)
+    {
+        if (!_options.DetectConstantValues || state.BaselineVariety is not { } variety || variety < _options.MinBaselineVariety - Tolerance
+            || _options.ConstantValueExcludedPaths.Contains(path, StringComparer.Ordinal) || state.Pages.Count == 0)
+        {
+            return 0;
+        }
+
+        var latest = state.Pages[^1].Value;
+        var run = 0;
+        for (var i = state.Pages.Count - 1; i >= 0 && state.Pages[i].Value == latest; i--)
+        {
+            run++;
+        }
+
+        var needed = Math.Min(_options.MinDistinctPages, _options.WindowSize);
+        return needed >= 2 && run >= needed ? run : 0;
     }
 
     private ScriptHealthStatus Judge(double rate, double? baseline)
@@ -234,9 +292,10 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     private static string Reason(string path, string measure, double rate, double baseline)
     {
-        var name = path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path;
-        return $"{name} {measure} {Percent(rate)} (baseline {Percent(baseline)})";
+        return $"{NameOf(path)} {measure} {Percent(rate)} (baseline {Percent(baseline)})";
     }
+
+    private static string NameOf(string path) => path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path;
 
     private static string Percent(double rate) =>
         string.Create(CultureInfo.InvariantCulture, $"{Math.Round(rate * 100, MidpointRounding.AwayFromZero):0}%");
@@ -260,7 +319,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     }
 
     private static bool IsComplete(PathState? state) =>
-        state is { Fill: not null, Valid: not null, Fingerprints: not null, ReferenceUrls: not null };
+        state is { Fill: not null, Valid: not null, Fingerprints: not null, ReferenceUrls: not null, Pages: not null }
+        && state.Pages.All(page => page is { Page: not null, Value: not null });
 
     private static void Save(string path, HealthFile file)
     {
@@ -318,5 +378,16 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         public List<string> Fingerprints { get; set; } = [];
 
         public List<string> ReferenceUrls { get; set; } = [];
+
+        public double? BaselineVariety { get; set; }
+
+        public List<PageValue> Pages { get; set; } = [];
+    }
+
+    private sealed class PageValue
+    {
+        public string? Page { get; set; }
+
+        public string? Value { get; set; }
     }
 }
