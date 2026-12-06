@@ -291,7 +291,7 @@ public class PlaywrightScriptRunnerTests
         var body = "Widget " + new string('x', 5000) + " we use a captcha on the contact form";
 
         Assert.Null(TextChallengeDetector.Default.Detect(Navigation(200, "Widget", body)));
-        Assert.Null(TextChallengeDetector.Default.Detect(Navigation(200, "Widget", null)));
+        Assert.Null(TextChallengeDetector.Default.Detect(Navigation(200, "Widget")));
     }
 
     private sealed class BiDiOnlySession : IBrowserSession

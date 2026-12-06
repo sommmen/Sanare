@@ -173,9 +173,10 @@ internal static class ScriptSession
         }
 
         using var limit = new CancellationTokenSource(InspectLimit);
-        var headers = await TryAsync(async () => await navigation.AllHeadersAsync().WaitAsync(limit.Token).ConfigureAwait(false)).ConfigureAwait(false);
-        var title = page is null ? null : await TryAsync(async () => await page.TitleAsync().WaitAsync(limit.Token).ConfigureAwait(false)).ConfigureAwait(false);
-        var text = page is null ? null : await TryAsync(async () => await page.Locator("body").InnerTextAsync(new LocatorInnerTextOptions { Timeout = (float)InspectLimit.TotalMilliseconds }).WaitAsync(limit.Token).ConfigureAwait(false)).ConfigureAwait(false);
+        var token = limit.Token;
+        var headers = await TryAsync(async () => await navigation.AllHeadersAsync().WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+        var title = page is null ? null : await TryAsync(async () => await page.TitleAsync().WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+        var text = page is null ? null : await TryAsync(async () => await page.Locator("body").InnerTextAsync(new LocatorInnerTextOptions { Timeout = (float)InspectLimit.TotalMilliseconds }).WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
         return response with
         {
             NavigationHeaders = headers,

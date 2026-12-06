@@ -263,7 +263,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
             return JsonSerializer.Serialize(new Dictionary<string, object?> { ["title"] = title });
             """;
         var schema = SchemaJson.Parse("""{"type":"object","properties":{"title":{"type":["string","null"]}}}""");
-        await using var site = Throttling.ScriptedSite.Start();
+        await using var site = ScriptedSite.Start();
         site.Then(200).Then(404).Then(429);
         await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
         var store = new ScriptStore(_scripts);
