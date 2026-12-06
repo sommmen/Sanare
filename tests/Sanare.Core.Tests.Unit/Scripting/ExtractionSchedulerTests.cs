@@ -181,13 +181,13 @@ public class ExtractionSchedulerTests
     [Fact]
     public async Task RunAsync_ReportsWhichFieldsGotWorseOrRecoveredSinceThePreviousPass()
     {
-        const string Capacity = "$.battery.capacityMah";
-        const string Price = "$.price";
+        const string capacity = "$.battery.capacityMah";
+        const string price = "$.price";
         var passes = new Queue<(string, ScriptHealthStatus)[]>(
         [
-            [(Capacity, ScriptHealthStatus.Healthy), (Price, ScriptHealthStatus.Degraded)],
-            [(Capacity, ScriptHealthStatus.Decayed), (Price, ScriptHealthStatus.Degraded)],
-            [(Capacity, ScriptHealthStatus.Decayed), (Price, ScriptHealthStatus.Healthy)],
+            [(capacity, ScriptHealthStatus.Healthy), (price, ScriptHealthStatus.Degraded)],
+            [(capacity, ScriptHealthStatus.Decayed), (price, ScriptHealthStatus.Degraded)],
+            [(capacity, ScriptHealthStatus.Decayed), (price, ScriptHealthStatus.Healthy)],
         ]);
         var scheduler = Scheduler((urls, _) => Task.FromResult<IReadOnlyList<BatchExtractionResult>>([WithHealth(urls[0], passes.Dequeue())]));
         var ct = TestContext.Current.CancellationToken;
@@ -214,10 +214,10 @@ public class ExtractionSchedulerTests
         Assert.Empty(runs[0].Health.Worsened);
         Assert.Empty(runs[0].Health.Recovered);
         var worsened = Assert.Single(runs[1].Health.Worsened);
-        Assert.Equal((Capacity, ScriptHealthStatus.Healthy, ScriptHealthStatus.Decayed), (worsened.Path, worsened.From, worsened.To));
+        Assert.Equal((capacity, ScriptHealthStatus.Healthy, ScriptHealthStatus.Decayed), (worsened.Path, worsened.From, worsened.To));
         Assert.Empty(runs[1].Health.Recovered);
         var recovered = Assert.Single(runs[2].Health.Recovered);
-        Assert.Equal((Price, ScriptHealthStatus.Degraded, ScriptHealthStatus.Healthy), (recovered.Path, recovered.From, recovered.To));
+        Assert.Equal((price, ScriptHealthStatus.Degraded, ScriptHealthStatus.Healthy), (recovered.Path, recovered.From, recovered.To));
         Assert.Empty(runs[2].Health.Worsened);
     }
 
