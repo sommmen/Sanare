@@ -18,7 +18,13 @@ public enum ScriptHealthStatus
 /// <param name="Reasons">Why the script is not healthy, one line per field and measure, such as <c>battery.capacityMah fill 48% (baseline 96%)</c>; empty when it is healthy.</param>
 /// <param name="Paths">The health of every field that has been seen.</param>
 /// <param name="Observations">How many extractions have been recorded for the script.</param>
-public sealed record ScriptHealth(ScriptHealthStatus Status, IReadOnlyList<string> Reasons, IReadOnlyList<PathHealth> Paths, int Observations)
+/// <param name="DecayedSince">When the script was first seen <see cref="ScriptHealthStatus.Decayed"/> in its current spell of decay, or <see langword="null"/> while it is not; see <see cref="ScriptRepairPolicy.RepairDelay"/>.</param>
+public sealed record ScriptHealth(
+    ScriptHealthStatus Status,
+    IReadOnlyList<string> Reasons,
+    IReadOnlyList<PathHealth> Paths,
+    int Observations,
+    DateTimeOffset? DecayedSince = null)
 {
     /// <summary>Gets the health of a script nothing has been recorded for, which is also what a result carries when its health could not be read or written.</summary>
     public static ScriptHealth Healthy { get; } = new(ScriptHealthStatus.Healthy, [], [], 0);

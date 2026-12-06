@@ -31,14 +31,11 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
     /// ready to run.
     /// </summary>
     public static IReadOnlyList<string> Compile(string script) => ScriptCompiler.Compile(script);
+
     /// <summary>Runs <paramref name="script"/> against <paramref name="url"/> and returns its output checked against <paramref name="schema"/>.</summary>
     /// <param name="script">The script source.</param>
     /// <param name="url">The page to extract from.</param>
     /// <param name="schema">The JSON Schema the output must match.</param>
-    /// <param name="expectedFields">
-    /// Paths the script filled when it was verified. A run that leaves any of them empty counts as broken, because a
-    /// partly changed page otherwise yields quietly incomplete data.
-    /// </param>
     /// <param name="timeout">How long the script may run; <see cref="DefaultTimeout"/> when omitted.</param>
     /// <param name="cancellationToken">Cancels the run.</param>
     /// <remarks>
@@ -47,36 +44,21 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
     /// <see cref="ScriptFailure.RequiredFieldEmpty"/>.
     /// </remarks>
     /// <exception cref="ScriptBrokenException">The script no longer produces data for the schema.</exception>
-    public Task<JsonElement> RunAsync(
+    public async Task<JsonElement> RunAsync(
         string script,
         Uri url,
         JsonElement schema,
-        IReadOnlyCollection<string>? expectedFields = null,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default) =>
-        RunAsync(script, url, schema, expectedFields, optionalPaths: null, timeout, cancellationToken);
-
-    internal async Task<JsonElement> RunAsync(
-        string script,
-        Uri url,
-        JsonElement schema,
-        IReadOnlyCollection<string>? expectedFields,
-        IReadOnlyCollection<string>? optionalPaths,
-        TimeSpan? timeout,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
         ArgumentNullException.ThrowIfNull(url);
 
         var output = await ExecuteAsync(script, url, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
-        return Validate(output, schema, expectedFields, optionalPaths);
+        return Validate(output, schema);
     }
 
-    internal static JsonElement Validate(
-        string? output,
-        JsonElement schema,
-        IReadOnlyCollection<string>? expectedFields = null,
-        IReadOnlyCollection<string>? optionalPaths = null)
+    internal static JsonElement Validate(string? output, JsonElement schema)
     {
         JsonElement result;
         try
@@ -97,7 +79,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
                 $"The script's output does not match the schema:\n{string.Join('\n', problems)}");
         }
 
-        var emptyRequired = JsonSchemaChecker.EmptyRequired(result, schema, optionalPaths);
+        var emptyRequired = JsonSchemaChecker.EmptyRequired(result, schema);
         if (emptyRequired.Count > 0)
         {
             throw new ScriptBrokenException(
@@ -110,16 +92,6 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             throw new ScriptBrokenException(ScriptFailure.NoData, "The script ran but extracted no data; its selectors probably no longer match the page.");
         }
 
-        if (expectedFields is { Count: > 0 })
-        {
-            var missing = expectedFields.Except(JsonSchemaChecker.FilledPaths(result), StringComparer.Ordinal).ToList();
-            if (missing.Count > 0)
-            {
-                throw new ScriptBrokenException(
-                    ScriptFailure.MissingFields,
-                    $"Fields the script filled when it was written are now empty: {string.Join(", ", missing)}. Part of the page probably changed.");
-            }
-        }
 
         return result;
     }

@@ -35,4 +35,21 @@ public class ExtractionScriptAuthorTests
         Assert.DoesNotContain("Patch it", prompt, StringComparison.Ordinal);
         Assert.DoesNotContain("previous script", prompt, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void BuildPrompt_ForADecayNamesTheHealthReasonAndEachDecayedPathWithItsReferencePage()
+    {
+        var prompt = ExtractionScriptAuthor.BuildPrompt(
+            Url,
+            SchemaJson.Create<Product>(),
+            "battery.capacityMah fill 48% (baseline 96%)",
+            "return \"old-script\";",
+            [new DecayedPath("$.battery.capacityMah", "https://shop.example/products/3"), new DecayedPath("$.weight", null)]);
+
+        Assert.Contains("battery.capacityMah fill 48% (baseline 96%)", prompt, StringComparison.Ordinal);
+        Assert.Contains("- $.battery.capacityMah: https://shop.example/products/3", prompt, StringComparison.Ordinal);
+        Assert.Contains("- $.weight\n", prompt, StringComparison.Ordinal);
+        Assert.Contains("old-script", prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("stopped working", prompt, StringComparison.Ordinal);
+    }
 }

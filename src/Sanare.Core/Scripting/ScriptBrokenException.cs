@@ -18,8 +18,8 @@ public enum ScriptFailure
     /// <summary>The script ran but every extracted value was empty, which usually means its selectors no longer match.</summary>
     NoData,
 
-    /// <summary>Fields the script filled when it was written now come back empty, so part of it no longer matches.</summary>
-    MissingFields,
+    /// <summary>The script still returns data but fills a field far less often than it used to; only ever the <see cref="ScriptedExtraction{T}.Breakage"/> of a repaired decay, never thrown.</summary>
+    Decayed,
 
     /// <summary>
     /// The page answered 429, 403 or a 5xx error, so the site is rate limiting or failing; the script may well still work.

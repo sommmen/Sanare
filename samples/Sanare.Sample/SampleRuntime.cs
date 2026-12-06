@@ -33,12 +33,12 @@ internal sealed class SampleRuntime : IAsyncDisposable
         var extractor = new ScriptedExtractor(_author, _runner, Store) { RepairBrokenScripts = repair };
         if (_command.Int("--max-rewrites") is { } maxRewrites)
         {
-            extractor.MaxRewrites = maxRewrites;
+            extractor.RepairPolicy.MaxRewrites = maxRewrites;
         }
 
         if (RewriteWindow(_command) is { } window)
         {
-            extractor.RewriteWindow = window;
+            extractor.RepairPolicy.RewriteWindow = window;
         }
 
         return extractor;

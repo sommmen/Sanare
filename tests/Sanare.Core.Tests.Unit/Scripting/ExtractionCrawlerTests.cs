@@ -5,7 +5,7 @@ namespace Sanare.Core.Tests.Unit.Scripting;
 
 public class ExtractionCrawlerTests
 {
-    private static readonly StoredScript Script = new("script.csx", "return \"{}\";", DateTimeOffset.UnixEpoch, [], "abc", [], null);
+    private static readonly StoredScript Script = new("script.csx", "return \"{}\";", DateTimeOffset.UnixEpoch, "abc", [], null);
 
     private static ScriptedExtraction<JsonElement> Page(string json) =>
         new(JsonDocument.Parse(json).RootElement.Clone(), ExtractionSource.StoredScript, Script);

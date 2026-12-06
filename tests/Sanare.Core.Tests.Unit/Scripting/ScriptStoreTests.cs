@@ -33,7 +33,7 @@ public sealed class ScriptStoreTests : IDisposable
     {
         var schema = SchemaJson.Create<Product>();
 
-        var saved = _store.Save(_url, schema, "return \"{}\";", ["$.name"]);
+        var saved = _store.Save(_url, schema, "return \"{}\";");
 
         Assert.True(Repository.IsValid(_directory));
         using var repository = new Repository(_directory);
@@ -51,7 +51,7 @@ public sealed class ScriptStoreTests : IDisposable
     public void Find_ReturnsTheCommittedScriptAsAReadableCsxFile()
     {
         var schema = SchemaJson.Create<Product>();
-        var saved = _store.Save(_url, schema, "return \"{}\";", ["$.name"]);
+        var saved = _store.Save(_url, schema, "return \"{}\";");
 
         var found = _store.Find(_url, schema);
 
@@ -61,9 +61,28 @@ public sealed class ScriptStoreTests : IDisposable
         Assert.Equal(saved.Commit, found.Commit);
         Assert.EndsWith(".csx", found.Path, StringComparison.Ordinal);
         Assert.StartsWith("shop-example-products-widget-", Path.GetFileName(found.Path), StringComparison.Ordinal);
-        Assert.Equal(["$.name"], found.ExpectedFields);
     }
 
+    [Fact]
+    public void Find_StillLoadsMetadataThatRecordedExpectedFields()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var saved = _store.Save(_url, schema, "return \"{}\";");
+        var metadataPath = Path.ChangeExtension(saved.Path, ".json");
+        var legacy = File.ReadAllText(metadataPath).Replace("\"authoredAt\"", "\"expectedFields\": [\"$.name\"],\n  \"authoredAt\"", StringComparison.Ordinal);
+        File.WriteAllText(metadataPath, legacy);
+        using (var repository = new Repository(_directory))
+        {
+            Commands.Stage(repository, metadataPath);
+            var signature = new Signature("Sanare", "sanare@localhost", _time.GetUtcNow());
+            repository.Commit("Legacy metadata", signature, signature);
+        }
+
+        var found = _store.Find(_url, schema);
+
+        Assert.NotNull(found);
+        Assert.Equal("return \"{}\";", found.Script);
+    }
     [Fact]
     public void Find_ReadsTheLatestCommitNotUncommittedEditsInTheWorkingTree()
     {
