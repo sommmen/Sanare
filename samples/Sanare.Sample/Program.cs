@@ -12,6 +12,7 @@ SampleCommand[] commands =
     BrowserCommand.Command,
     AgentCommand.Command,
     StoreCommand.Command,
+    ToolsCommand.Command,
 ];
 
 if (args.Length == 0 || args[0] is "--help" or "-h" or "help")

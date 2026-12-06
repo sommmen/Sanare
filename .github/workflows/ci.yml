@@ -76,4 +76,6 @@ jobs:
         env:
           # Only the camoufox fetch step gets it (as GITHUB_TOKEN), to avoid GitHub release rate limits; see BrowserTooling.
           SANARE_GITHUB_TOKEN: ${{ github.token }}
+          # A tool that fails to install fails its tests instead of skipping them, so a bad Renovate bump cannot merge.
+          SANARE_REQUIRE_BROWSER_TOOLING: "1"
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh
