@@ -12,7 +12,7 @@ repository's GitHub issues, not in this file.
   and Python 3.10+ on `PATH` (for Scrapling and Camoufox). Sanare installs and
   updates the browser tooling itself (see [Browser tooling](#browser-tooling));
   nothing needs installing by hand. Known to work: Python 3.12 (the lock files
-  resolve for 3.10 and up) and pnpm 12, which CI also uses. Optional extras:
+  resolve for 3.10 and up), Node.js 24 and pnpm 12, which CI also uses. Optional extras:
   - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
     <https://cloakbrowser.dev/free>, one browser at a time).
   - Any browser already serving CDP or WebDriver BiDi, such as
@@ -316,13 +316,18 @@ removed on the next launch. Installs are serialized across processes with a lock
 file; a failed install is retried after ten minutes. The first launch of a fresh or
 updated tool therefore takes a few minutes while it downloads. Call
 `BrowserTooling.EnsureAllAsync()` ahead of time (for example at application start) to
-install or update every tool in parallel instead of on the first launch that needs it.
+install or update every tool in parallel instead of on the first launch that needs it, or run
+`dotnet run --project samples/Sanare.Sample -- tools` to warm a machine up from the command line.
 
 The browser build of a pin moves only with its package (a Camoufox release is stamped with the one browser build it was released with, in its rowser-pin.json): `camoufox fetch` installs
 the one build the pinned Camoufox release pairs with (even when a newer build exists in
 its channel), and Patchright pins its Chromium revision. A Renovate bump of the package
-is therefore the only way a new Camoufox or Patchright browser build ships. CloakBrowser
-is the exception: it downloads its latest build on launch.
+is therefore the only way a new Camoufox or Patchright browser build ships. Upstream keeps
+that sound: every Camoufox browser build gets its own `camoufox` release on PyPI (`0.5.9` is
+`v158.0.1-beta.41`, `0.5.10b3` is `v159.0-beta.44`) and every Patchright release pins one Chromium
+revision, so no separate check for a newer browser build is needed. CloakBrowser is the
+exception: it downloads its latest build on launch, and `CloakBrowserSession.LaunchAsync`
+traces the Chromium build it launched (`Sanare launched CloakBrowser Chromium <version>`).
 
 The two Python manifests are lock files: `requirements.in` names the top-level packages
 and `requirements.txt` is its `uv pip compile` output, so the transitive dependencies are
@@ -340,6 +345,9 @@ lock file, and a weekly lock file maintenance run refreshes the transitive versi
 automerge only after the required CI check passes. That check installs Scrapling and Camoufox
 through `BrowserTooling` and launches each browser (the agent runs skip without a gateway),
 and runs agent-browser against it, so a bad release of any of the three turns CI red instead of merging.
+The CI job sets `SANARE_REQUIRE_BROWSER_TOOLING=1`, which turns a failed Scrapling, Camoufox or
+agent-browser install in the integration tests into a failure instead of a skip; leave it unset locally,
+where a machine without Python or pnpm skips those tests.
 
 ### Mirrors and offline installs
 
