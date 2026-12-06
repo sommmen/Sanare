@@ -31,11 +31,11 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
     /// ready to run.
     /// </summary>
     public static IReadOnlyList<string> Compile(string script) => ScriptCompiler.Compile(script);
+
     /// <summary>Runs <paramref name="script"/> against <paramref name="url"/> and returns its output checked against <paramref name="schema"/>.</summary>
     /// <param name="script">The script source.</param>
     /// <param name="url">The page to extract from.</param>
     /// <param name="schema">The JSON Schema the output must match.</param>
-
     /// <param name="timeout">How long the script may run; <see cref="DefaultTimeout"/> when omitted.</param>
     /// <param name="cancellationToken">Cancels the run.</param>
     /// <remarks>

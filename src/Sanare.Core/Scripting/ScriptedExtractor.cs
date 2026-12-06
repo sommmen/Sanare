@@ -173,7 +173,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             _failedDecayRepairs.TryRemove(key, out _);
             return repaired;
         }
-        catch (Exception exception) when (exception is ScriptAuthoringException or ScriptBrokenException or IOException)
+        catch (Exception exception) when (exception is ScriptAuthoringException or ScriptBrokenException or IOException or UnauthorizedAccessException or LibGit2Sharp.LibGit2SharpException)
         {
             // A failed attempt spends no rewrite, so without this pause every page of the template would call the agent again.
             _failedDecayRepairs[key] = _health.Clock.GetUtcNow();
@@ -252,7 +252,6 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
     /// <param name="nextPage">Reads the next page's link, absolute or relative to the current page, from a page's data; returns <see langword="null"/> on the last page.</param>
     /// <param name="template">The page template whose script every page shares; without one each page gets its own script.</param>
     /// <param name="maxPages">The most pages to extract.</param>
-
     /// <param name="cancellationToken">Cancels the crawl.</param>
     /// <remarks>
     /// The link field is empty on the last page, so leave it out of the schema's <c>required</c>.
