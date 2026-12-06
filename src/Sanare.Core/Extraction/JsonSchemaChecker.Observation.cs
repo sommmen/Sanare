@@ -178,15 +178,22 @@ internal static partial class JsonSchemaChecker
 
                 foreach (var issue in found.OfType<QualityIssue>())
                 {
+                    if (string.IsNullOrEmpty(issue.Path))
+                    {
+                        continue;
+                    }
+
+                    var keyword = issue.Keyword ?? "rule";
+                    var reason = issue.Reason ?? string.Empty;
                     var count = Math.Max(1, issue.Count);
-                    var existing = _issueOrder.Find(known => known.Path == issue.Path && known.Keyword == issue.Keyword && known.Reason == issue.Reason);
+                    var existing = _issueOrder.Find(known => known.Path == issue.Path && known.Keyword == keyword && known.Reason == reason);
                     if (existing is null)
                     {
-                        existing = new Issue(issue.Path, issue.Keyword, issue.Reason);
+                        existing = new Issue(issue.Path, keyword, reason);
                         _issueOrder.Add(existing);
                     }
 
-                    existing.Count += count;
+                    existing.Count = (int)Math.Min((long)existing.Count + count, int.MaxValue);
                     if (_fields.TryGetValue(issue.Path, out var field))
                     {
                         field.Invalidated += Math.Clamp(count, 0, Math.Max(0, field.Valid - field.Invalidated));
