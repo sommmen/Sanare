@@ -279,6 +279,17 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     public int CountRewrites(Uri url, JsonElement schema, TimeSpan window, string? template = null) =>
         CountRewrites(url, schema, _time.GetUtcNow() - window, template);
 
+    // Next to the script repository and outside it, so recording health never dirties or commits to the scripts.
+    internal string DefaultHealthDirectory
+    {
+        get
+        {
+            var store = Path.TrimEndingDirectorySeparator(Directory);
+            var name = Path.GetFileName(store);
+            return Path.Combine(Path.GetDirectoryName(store) ?? store, name is "scripts" ? "health" : $"{name}.health");
+        }
+    }
+
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
         Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
 

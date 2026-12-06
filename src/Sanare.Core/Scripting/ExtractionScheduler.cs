@@ -14,6 +14,9 @@ public sealed record ExtractionRun(int Number, DateTimeOffset StartedAt, IReadOn
 
     /// <summary>Gets how many pages could not be extracted.</summary>
     public int Failed => Results.Count - Succeeded;
+
+    /// <summary>Gets the health of the scripts this pass used and how it changed since the previous pass; <see cref="ExtractionRunHealth.Empty"/> when built elsewhere.</summary>
+    public ExtractionRunHealth Health { get; init; } = ExtractionRunHealth.Empty;
 }
 
 /// <summary>
@@ -83,13 +86,19 @@ public sealed class ExtractionScheduler
         string? template,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        ExtractionRunHealth? previous = null;
         for (var number = 1; number <= maxRuns; number++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var startedAt = _time.GetUtcNow();
             var startTimestamp = _time.GetTimestamp();
             var results = await _extractBatch(pages, schema, template, cancellationToken).ConfigureAwait(false);
-            yield return new ExtractionRun(number, startedAt, results);
+            var health = ExtractionRunHealth.From(results, previous);
+            previous = health with
+            {
+                Scripts = [.. health.Scripts, .. (previous?.Scripts ?? []).Where(old => health.Scripts.All(script => script.Script != old.Script))],
+            };
+            yield return new ExtractionRun(number, startedAt, results) { Health = health };
 
             if (number < maxRuns)
             {
