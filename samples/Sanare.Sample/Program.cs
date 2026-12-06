@@ -100,5 +100,8 @@ void PrintCommonOptions(SampleCommand sample)
           --rewrite-window <span>  period the rewrite budget counts over, such as 12:00:00 or 2.00:00:00, default 1 day
           --min-delay <s>          minimum seconds between two requests to one host, default 2
           --jitter <s>             upper bound of the random delay added to every pause, default 1
+          --backoff <s>            seconds the first block (429, 403, 5xx or a challenge page) pauses the host; doubles per block, default 5
+          --max-backoff <s>        longest pause in seconds, which also caps a Retry-After, default 300
+          --max-retries <n>        retries of one page after a block, default 4 (the catalog command retries per page; the browser throttle retries BrowserThrottle.GotoAsync)
         """);
 }

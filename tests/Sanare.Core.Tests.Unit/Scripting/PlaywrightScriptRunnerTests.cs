@@ -1,7 +1,9 @@
 using System.Text.Json;
+using Microsoft.Extensions.Time.Testing;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
+using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Unit.Scripting;
 
@@ -176,6 +178,120 @@ public class PlaywrightScriptRunnerTests
             cancellationToken: TestContext.Current.CancellationToken));
 
         Assert.Contains("Use CloakBrowser, Scrapling, Camoufox or an external Chromium", exception.Message, StringComparison.Ordinal);
+    }
+
+    private static readonly Uri Shop = new("https://shop.example/products/1");
+
+    private static NavigationSnapshot Navigation(int status, string? title = null, string? text = null, params (string Name, string Value)[] headers) =>
+        new(Shop, status, headers.ToDictionary(header => header.Name, header => header.Value, StringComparer.OrdinalIgnoreCase), title, text);
+
+    private sealed class FixedDetector(string? reason) : IChallengeDetector
+    {
+        public string? Detect(NavigationSnapshot navigation) => reason;
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_ReportsAChallengePageServedWithA200AsThrottledAndPausesTheHost()
+    {
+        var limiter = new HostRateLimiter(new RateLimitOptions { Jitter = TimeSpan.Zero }, new FakeTimeProvider());
+
+        var exception = Assert.Throws<ScriptBrokenException>(() =>
+            PlaywrightScriptRunner.ThrowIfBlocked(Navigation(200, "Just a moment..."), new FixedDetector("a verification page"), limiter));
+
+        Assert.Equal(ScriptFailure.Throttled, exception.Failure);
+        Assert.Contains("a verification page", exception.Message, StringComparison.Ordinal);
+        Assert.Contains(Shop.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Shop));
+        Assert.Equal(1, limiter.GetStatistics(Shop).Challenges);
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_LeavesAPageTheDetectorAcceptsAlone()
+    {
+        var limiter = new HostRateLimiter();
+
+        PlaywrightScriptRunner.ThrowIfBlocked(Navigation(200, "Widget"), new FixedDetector(null), limiter);
+
+        Assert.Equal(TimeSpan.Zero, limiter.Cooldown(Shop));
+        Assert.Equal(0, limiter.GetStatistics(Shop).Challenges);
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_DoesNothingWithoutADetectorOrANavigation()
+    {
+        PlaywrightScriptRunner.ThrowIfBlocked(Navigation(200, "Just a moment..."), detector: null, new HostRateLimiter());
+        PlaywrightScriptRunner.ThrowIfBlocked(navigation: null, new FixedDetector("never asked"), new HostRateLimiter());
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_ReportsAThrottleStatusWithoutCountingAChallengeOrAskingTheDetector()
+    {
+        var limiter = new HostRateLimiter();
+
+        var exception = Assert.Throws<ScriptBrokenException>(() =>
+            PlaywrightScriptRunner.ThrowIfBlocked(Navigation(429), new FixedDetector("never asked"), limiter));
+
+        Assert.Equal(ScriptFailure.Throttled, exception.Failure);
+        Assert.Contains("429", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(0, limiter.GetStatistics(Shop).Challenges);
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_PausesTheHostForAThrottleStatusWhenTheBrowserDoesNotReportItsResponses()
+    {
+        var limiter = new HostRateLimiter(new RateLimitOptions { Jitter = TimeSpan.Zero }, new FakeTimeProvider());
+
+        Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ThrowIfBlocked(
+            Navigation(429, null, null, ("retry-after", "30")), detector: null, limiter, recordThrottleStatus: true));
+
+        Assert.Equal(TimeSpan.FromSeconds(30), limiter.Cooldown(Shop));
+        Assert.Equal(1, limiter.GetStatistics(Shop).ThrottleResponses[429]);
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_DoesNotReportAThrottleStatusTheBrowserAlreadyReported()
+    {
+        var limiter = new HostRateLimiter(new RateLimitOptions { Jitter = TimeSpan.Zero }, new FakeTimeProvider());
+        limiter.RecordResponse(Shop, 429);
+
+        Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ThrowIfBlocked(Navigation(429), detector: null, limiter));
+
+        Assert.Equal(1, limiter.GetStatistics(Shop).ThrottleResponses[429]);
+    }
+
+    [Fact]
+    public void ThrowIfBlocked_StillReportsAChallengeWhenNoLimiterIsKnown()
+    {
+        var exception = Assert.Throws<ScriptBrokenException>(() =>
+            PlaywrightScriptRunner.ThrowIfBlocked(Navigation(200), new FixedDetector("a block page"), limiter: null));
+
+        Assert.Equal(ScriptFailure.Throttled, exception.Failure);
+    }
+
+    [Theory]
+    [InlineData("Just a moment...", null)]
+    [InlineData("Access Denied", null)]
+    [InlineData("Pardon Our Interruption", null)]
+    [InlineData(null, "Please verify you are a human to continue.")]
+    [InlineData("Lenovo", "Toegang geweigerd")]
+    public void TextChallengeDetector_RecognisesAChallengeInTheTitleOrAShortBody(string? title, string? text)
+    {
+        Assert.NotNull(TextChallengeDetector.Default.Detect(Navigation(200, title, text)));
+    }
+
+    [Fact]
+    public void TextChallengeDetector_RecognisesAChallengeMitigationHeader()
+    {
+        Assert.NotNull(TextChallengeDetector.Default.Detect(Navigation(200, "Widget", "Welcome", ("CF-Mitigated", "challenge"))));
+    }
+
+    [Fact]
+    public void TextChallengeDetector_IgnoresARealPageThatMerelyMentionsACaptchaInALongBody()
+    {
+        var body = "Widget " + new string('x', 5000) + " we use a captcha on the contact form";
+
+        Assert.Null(TextChallengeDetector.Default.Detect(Navigation(200, "Widget", body)));
+        Assert.Null(TextChallengeDetector.Default.Detect(Navigation(200, "Widget", null)));
     }
 
     private sealed class BiDiOnlySession : IBrowserSession

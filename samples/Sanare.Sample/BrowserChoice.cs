@@ -38,22 +38,34 @@ internal static class BrowserChoice
         return order.Count > 0 ? order : throw new UsageException("--browser names no backend.");
     }
 
-    /// <summary>Returns custom pacing when any rate limit flag is set, or <see langword="null"/> for the library defaults.</summary>
-    public static RateLimitOptions? RateLimits(CommandLine command)
+    /// <summary>
+    /// Returns custom pacing and backoff when any rate limit flag is set, or <paramref name="defaults"/> (the library
+    /// defaults when <see langword="null"/>) otherwise; <see langword="null"/> when no flag is set and no defaults are given.
+    /// </summary>
+    public static RateLimitOptions? RateLimits(CommandLine command, RateLimitOptions? defaults = null)
     {
         var minDelay = command.Seconds("--min-delay");
         var jitter = command.Seconds("--jitter");
-        if (minDelay is null && jitter is null)
+        var backoff = command.Seconds("--backoff");
+        var maxBackoff = command.Seconds("--max-backoff");
+        var maxRetries = command.Int("--max-retries");
+        if (defaults is null && minDelay is null && jitter is null && backoff is null && maxBackoff is null && maxRetries is null)
         {
             return null;
         }
 
-        var defaults = RateLimitOptions.Default;
-        return defaults with
+        defaults ??= RateLimitOptions.Default;
+        var limits = defaults with
         {
             MinDelay = minDelay ?? defaults.MinDelay,
             Jitter = jitter ?? defaults.Jitter,
+            BackoffBase = backoff ?? defaults.BackoffBase,
+            MaxBackoff = maxBackoff ?? defaults.MaxBackoff,
+            MaxRetries = maxRetries ?? defaults.MaxRetries,
         };
+        return limits.MaxBackoff >= limits.BackoffBase
+            ? limits
+            : throw new UsageException("--max-backoff must be at least --backoff.");
     }
 
     /// <summary>Launches the first backend that starts, keeping the library's retry of a taken CloakBrowser seat.</summary>

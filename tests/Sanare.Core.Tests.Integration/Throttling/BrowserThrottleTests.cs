@@ -187,6 +187,50 @@ public class BrowserThrottleTests
     }
 
     [Fact]
+    public async Task ScriptRunner_ReportsAChallengePageServedWith200AsThrottledAndKeepsDoublingTheBackoff()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start("<!doctype html><html><head><title>Just a moment...</title></head><body>Please verify you are a human.</body></html>");
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast with { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero, BackoffBase = TimeSpan.FromSeconds(2), MaxBackoff = TimeSpan.FromSeconds(30) });
+        var limiter = chromium.Throttle.Limiter;
+        await using var runner = new PlaywrightScriptRunner(chromium.Session, TextChallengeDetector.Default, chromium.Throttle.Limiter);
+
+        var first = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(TitleScript, site.Url, TitleSchema, cancellationToken: ct));
+        var firstCooldown = limiter.Cooldown(site.Url);
+        var second = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(TitleScript, site.Url, TitleSchema, cancellationToken: ct));
+        var secondCooldown = limiter.Cooldown(site.Url);
+
+        Assert.Equal(ScriptFailure.Throttled, first.Failure);
+        Assert.Equal(ScriptFailure.Throttled, second.Failure);
+        Assert.InRange(firstCooldown, TimeSpan.FromSeconds(1.5), TimeSpan.FromSeconds(2));
+        Assert.InRange(secondCooldown, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(4));
+        var statistics = limiter.GetStatistics(site.Url);
+        Assert.Equal(2, statistics.Challenges);
+        Assert.Equal(2, statistics.Pauses);
+        Assert.Equal(2, statistics.Requests);
+        Assert.Empty(statistics.ThrottleResponses);
+    }
+
+    [Fact]
+    public async Task ScriptRunner_CountsEveryPageLoadAndThrottleResponseOfAHost()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = ScriptedSite.Start();
+        site.Then(503);
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast with { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero, BackoffBase = TimeSpan.FromMilliseconds(100) });
+        await using var runner = new PlaywrightScriptRunner(chromium.Session, TextChallengeDetector.Default, chromium.Throttle.Limiter);
+
+        await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(TitleScript, site.Page("a"), TitleSchema, cancellationToken: ct));
+        await runner.RunAsync(TitleScript, site.Page("a"), TitleSchema, cancellationToken: ct);
+
+        var statistics = chromium.Throttle.Limiter.GetStatistics(site.Url);
+        Assert.Equal(2, statistics.Requests);
+        Assert.Equal(1, statistics.ThrottleResponses[503]);
+        Assert.Equal(0, statistics.Challenges);
+        Assert.Equal(1, statistics.Pauses);
+    }
+
+    [Fact]
     public async Task AgentBrowser_ConsecutivePagesOnOneHostArePaced()
     {
         ThrottledChromium.SkipUnlessAgentBrowserInstalled();

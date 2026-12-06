@@ -123,6 +123,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             breakage = exception;
         }
 
+        // A blocked page says nothing about the script; rewriting it would cost a model call and replace a working script.
+        if (breakage.Failure == ScriptFailure.Throttled)
+        {
+            throw breakage;
+        }
+
         // A throw or timeout can be a passing network or site hiccup, so the script gets one more run before it is
         // rewritten. Removed elements also surface this way, which is why a second failure does count as a change.
         if (!PageProbablyChanged(breakage))
@@ -134,6 +140,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
             catch (ScriptBrokenException retryBreakage)
             {
                 breakage = retryBreakage;
+            }
+
+            if (breakage.Failure == ScriptFailure.Throttled)
+            {
+                throw breakage;
             }
         }
 

@@ -11,6 +11,7 @@ namespace Sanare.Core.Scripting;
 /// that uses <see cref="ScriptGlobals"/> and returns the extracted data as a JSON string.
 /// </summary>
 /// <remarks>
+/// <para>
 /// Each run happens in its own <c>Sanare.ScriptHost</c> process, which compiles the script and attaches to the browser
 /// over CDP. Playwright cannot attach to Camoufox, so for a <see cref="CamoufoxBrowserSession"/> the host launches a
 /// second Camoufox through Playwright's Firefox launcher instead, with the same build, fingerprint settings and
@@ -20,9 +21,25 @@ namespace Sanare.Core.Scripting;
 /// an allow-list of page, text, JSON and collection APIs. The process still runs as the current user, so this limits what
 /// a script can reach and for how long but is not an operating-system sandbox; still only run scripts this application
 /// wrote or a person reviewed.
+/// </para>
+/// <para>
+/// A page that answers 429, 403 or a 5xx ends the run as <see cref="ScriptFailure.Throttled"/>. A challenge page served with
+/// a 200 is only found when an <see cref="IChallengeDetector"/> is given: it judges the page the script ended on, and a
+/// detected challenge pauses the host in the browser's <see cref="HostRateLimiter"/> like a 429 and ends the run as
+/// <see cref="ScriptFailure.Throttled"/> too, so it is never mistaken for a changed page that the agent should repair.
+/// </para>
 /// </remarks>
-public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisposable
+public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDetector? challengeDetector = null, HostRateLimiter? rateLimiter = null) : IAsyncDisposable
 {
+    /// <summary>Gets the detector that recognises a challenge page served with a 200, or <see langword="null"/> when none is applied.</summary>
+    public IChallengeDetector? ChallengeDetector { get; } = challengeDetector;
+
+    /// <summary>
+    /// Gets the limiter that a detected challenge pauses: the one given to the constructor, otherwise the one the
+    /// browser session paces its navigations with, or <see langword="null"/> for a browser that is not throttled.
+    /// </summary>
+    public HostRateLimiter? RateLimiter { get; } = rateLimiter ?? LimiterOf(browser);
+
     /// <summary>The time a script may take before it counts as broken.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(60);
 
@@ -127,11 +144,13 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
     private async Task<string?> ExecuteAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
+        var throttleResponsesBefore = ThrottleResponses();
         var response = await ScriptProcess.RunAsync(request, timeout, cancellationToken).ConfigureAwait(false);
+        var reportThrottleStatus = RateLimiter is not null && ThrottleResponses() == throttleResponsesBefore;
 
         if (response.Failure is { } failure)
         {
-            ThrowIfThrottled(response);
+            ThrowIfBlocked(Snapshot(response), ChallengeDetector, RateLimiter, reportThrottleStatus);
             throw new ScriptBrokenException(failure switch
             {
                 HostFailure.Compilation => ScriptFailure.Compilation,
@@ -140,7 +159,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
             }, response.Message ?? "The script failed.");
         }
 
-        ThrowIfThrottled(response);
+        ThrowIfBlocked(Snapshot(response), ChallengeDetector, RateLimiter, reportThrottleStatus);
         return response.Output;
     }
 
@@ -156,23 +175,59 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser) : IAsyncDisp
                     url.ToString(),
                     script,
                     milliseconds,
-                    new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()));
+                    new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()),
+                    ChallengeDetector is not null);
             case { Protocol: BrowserProtocol.Cdp }:
-                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds);
+                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: ChallengeDetector is not null);
             default:
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");
         }
     }
 
-    // A 429, 403 or 5xx page holds none of the data, so judging the output would misreport a working script as broken.
-    private static void ThrowIfThrottled(ScriptResponse response)
+    // A limiter given for a browser that does not pace its own navigations never hears of a 429, which shows as no new throttle response during the run.
+    private int ThrottleResponses() => RateLimiter?.GetTotalStatistics().ThrottleResponses.Values.Sum() ?? 0;
+
+    private static HostRateLimiter? LimiterOf(IBrowserSession browser) => browser switch
     {
-        if (response.NavigationStatus is { } status && HostRateLimiter.IsThrottleStatus(status))
+        CamoufoxBrowserSession camoufox => camoufox.RateLimiter,
+        CloakBrowserSession { Throttle: { } throttle } => throttle.Limiter,
+        ScraplingBrowserSession { Throttle: { } throttle } => throttle.Limiter,
+        _ => null,
+    };
+
+    private static NavigationSnapshot? Snapshot(ScriptResponse response) =>
+        response.NavigationStatus is { } status && Uri.TryCreate(response.NavigationUrl, UriKind.Absolute, out var url)
+            ? new NavigationSnapshot(url, status, new Dictionary<string, string>(response.NavigationHeaders ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase), response.PageTitle, response.PageText)
+            : null;
+
+    // A 429, 403 or 5xx page, or a challenge page behind a 200, holds none of the data, so judging the output would misreport a working script as broken.
+    internal static void ThrowIfBlocked(NavigationSnapshot? navigation, IChallengeDetector? detector, HostRateLimiter? limiter, bool recordThrottleStatus = false)
+    {
+        if (navigation is null)
         {
+            return;
+        }
+
+        if (HostRateLimiter.IsThrottleStatus(navigation.Status))
+        {
+            if (recordThrottleStatus)
+            {
+                navigation.Headers.TryGetValue("retry-after", out var retryAfter);
+                limiter?.RecordResponse(navigation.Url, navigation.Status, retryAfter);
+            }
+
             throw new ScriptBrokenException(
                 ScriptFailure.Throttled,
-                $"The site answered {status} for {response.NavigationUrl}; it is rate limiting or failing, so try again later.");
+                $"The site answered {navigation.Status} for {navigation.Url}; it is rate limiting or failing, so try again later.");
+        }
+
+        if (detector?.Detect(navigation) is { } reason)
+        {
+            limiter?.RecordChallenge(navigation.Url);
+            throw new ScriptBrokenException(
+                ScriptFailure.Throttled,
+                $"The site answered {navigation.Status} for {navigation.Url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.");
         }
     }
 

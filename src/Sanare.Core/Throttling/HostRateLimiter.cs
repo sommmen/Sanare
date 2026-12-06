@@ -6,6 +6,8 @@ namespace Sanare.Core.Throttling;
 /// Paces requests per host: consecutive requests to one host are spaced by <see cref="RateLimitOptions.MinDelay"/> plus
 /// random jitter, and a 429, 403 or 5xx response pauses the host with exponential backoff, honouring <c>Retry-After</c>.
 /// Pacing (a queue of ordinary requests) and the pause (a server-requested backoff) are tracked separately.
+/// A challenge page served with a 200 pauses the host the same way once it is reported through <see cref="RecordChallenge"/>,
+/// and <see cref="GetStatistics(Uri)"/> reports what the limiter has admitted and blocked per host.
 /// </summary>
 /// <remarks>
 /// Hosts are keyed by scheme-less authority (host and non-default port), so different hosts never wait on each other.
@@ -99,7 +101,7 @@ public sealed class HostRateLimiter
     /// <summary>
     /// Records the status of a response from <paramref name="url"/>'s host. A 429, 403 or 5xx pauses the host for an
     /// exponentially growing backoff, or for <paramref name="retryAfter"/> when the server asks for longer; any other
-    /// status resets the backoff.
+    /// status resets the backoff, which a following <see cref="RecordChallenge"/> takes back when the response was a challenge page.
     /// </summary>
     /// <param name="url">The URL that was requested.</param>
     /// <param name="statusCode">The HTTP status code.</param>
@@ -113,25 +115,88 @@ public sealed class HostRateLimiter
             var host = State(key);
             if (!IsThrottleStatus(statusCode))
             {
+                host.FailuresBeforeReset = Math.Max(host.FailuresBeforeReset, host.Failures);
                 host.Failures = 0;
                 return null;
             }
 
+            host.FailuresBeforeReset = 0;
+            host.ThrottleResponses[statusCode] = host.ThrottleResponses.GetValueOrDefault(statusCode) + 1;
             host.Failures++;
-            var now = _time.GetUtcNow();
-            var backoff = Backoff(host.Failures) + Jitter();
-            if (ParseRetryAfter(retryAfter, now) is { } requested && requested > backoff)
+            return Pause(host, retryAfter);
+        }
+    }
+
+    /// <summary>
+    /// Records that the last response from <paramref name="url"/>'s host, whatever its status, was a challenge or
+    /// interstitial page rather than content, for example a bot check served with a 200. The host is paused like after a
+    /// 429, and the backoff keeps doubling: it is not reset by the 200 that <see cref="RecordResponse"/> saw for the same page.
+    /// </summary>
+    /// <param name="url">The URL that was requested.</param>
+    /// <param name="retryAfter">The raw <c>Retry-After</c> header value of the response, if it had one.</param>
+    /// <returns>The pause applied to the host.</returns>
+    public TimeSpan RecordChallenge(Uri url, string? retryAfter = null)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            host.Challenges++;
+            host.Failures = Math.Max(host.Failures, host.FailuresBeforeReset) + 1;
+            host.FailuresBeforeReset = 0;
+            return Pause(host, retryAfter);
+        }
+    }
+
+    /// <summary>Records that a request to <paramref name="url"/>'s host is a retry of one that was blocked, for <see cref="HostStatistics.Retries"/>.</summary>
+    public void RecordRetry(Uri url)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            State(key).Retries++;
+        }
+    }
+
+    /// <summary>Returns what the limiter has admitted and blocked for <paramref name="url"/>'s host.</summary>
+    public HostStatistics GetStatistics(Uri url)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            return _hosts.TryGetValue(key, out var host) ? Snapshot(host) : HostStatistics.Empty;
+        }
+    }
+
+    /// <summary>Returns the statistics of every host the limiter has seen, keyed like the hosts are (host and non-default port).</summary>
+    public IReadOnlyDictionary<string, HostStatistics> GetAllStatistics()
+    {
+        lock (_gate)
+        {
+            return _hosts.ToDictionary(pair => pair.Key, pair => Snapshot(pair.Value), StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>Returns the statistics of all hosts added together.</summary>
+    public HostStatistics GetTotalStatistics()
+    {
+        lock (_gate)
+        {
+            var throttled = new Dictionary<int, int>();
+            foreach (var host in _hosts.Values)
             {
-                backoff = requested < Options.MaxBackoff ? requested : Options.MaxBackoff;
+                foreach (var (status, count) in host.ThrottleResponses)
+                {
+                    throttled[status] = throttled.GetValueOrDefault(status) + count;
+                }
             }
 
-            var until = now + backoff;
-            if (until > host.PausedUntil)
-            {
-                host.PausedUntil = until;
-            }
-
-            return backoff;
+            return new HostStatistics(
+                _hosts.Values.Sum(host => host.Requests),
+                throttled,
+                _hosts.Values.Sum(host => host.Challenges),
+                _hosts.Values.Sum(host => host.Pauses),
+                _hosts.Values.Sum(host => host.Retries));
         }
     }
 
@@ -166,6 +231,28 @@ public sealed class HostRateLimiter
 
         return null;
     }
+
+    private TimeSpan Pause(HostState host, string? retryAfter)
+    {
+        var now = _time.GetUtcNow();
+        var backoff = Backoff(host.Failures) + Jitter();
+        if (ParseRetryAfter(retryAfter, now) is { } requested && requested > backoff)
+        {
+            backoff = requested < Options.MaxBackoff ? requested : Options.MaxBackoff;
+        }
+
+        var until = now + backoff;
+        if (until > host.PausedUntil)
+        {
+            host.PausedUntil = until;
+            host.Pauses++;
+        }
+
+        return backoff;
+    }
+
+    private static HostStatistics Snapshot(HostState host) =>
+        new(host.Requests, new Dictionary<int, int>(host.ThrottleResponses), host.Challenges, host.Pauses, host.Retries);
 
     private TimeSpan Backoff(int failures)
     {
@@ -212,6 +299,7 @@ public sealed class HostRateLimiter
 
             var previous = host.NextAllowed;
             host.NextAllowed = start + Options.MinDelay + Jitter();
+            host.Requests++;
             return new Reservation(host, previous, host.NextAllowed);
         }
     }
@@ -226,6 +314,7 @@ public sealed class HostRateLimiter
 
         lock (_gate)
         {
+            reservation.Host.Requests--;
             if (reservation.Host.NextAllowed == reservation.Next)
             {
                 reservation.Host.NextAllowed = reservation.Previous;
@@ -242,5 +331,17 @@ public sealed class HostRateLimiter
         public DateTimeOffset PausedUntil { get; set; } = DateTimeOffset.MinValue;
 
         public int Failures { get; set; }
+
+        public int FailuresBeforeReset { get; set; }
+
+        public int Requests { get; set; }
+
+        public Dictionary<int, int> ThrottleResponses { get; } = [];
+
+        public int Challenges { get; set; }
+
+        public int Pauses { get; set; }
+
+        public int Retries { get; set; }
     }
 }

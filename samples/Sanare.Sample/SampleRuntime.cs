@@ -15,12 +15,12 @@ internal sealed class SampleRuntime : IAsyncDisposable
     private readonly ExtractionScriptAuthor _author;
     private readonly CommandLine _command;
 
-    private SampleRuntime(IBrowserSession browser, CommandLine command)
+    private SampleRuntime(IBrowserSession browser, CommandLine command, HostRateLimiter? limiter)
     {
         _browser = browser;
         Options = OmniRouteOptions.FromEnvironment();
         _agents = new CopilotAgentFactory(Options);
-        _runner = new PlaywrightScriptRunner(browser);
+        _runner = new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter);
         _command = command;
         _author = new ExtractionScriptAuthor(_agents, browser, _runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
@@ -62,7 +62,7 @@ internal sealed class SampleRuntime : IAsyncDisposable
         Validate(command);
         var browser = await BrowserChoice.LaunchAsync(command, limiter, cancellationToken).ConfigureAwait(false);
         Console.WriteLine($"Browser: {browser.GetType().Name} ({browser.Protocol}) at {browser.Endpoint}");
-        return new SampleRuntime(browser, command);
+        return new SampleRuntime(browser, command, limiter);
     }
 
     private static void Validate(CommandLine command)
