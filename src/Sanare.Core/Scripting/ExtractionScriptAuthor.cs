@@ -51,7 +51,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         string? previousFailure,
         string? previousScript,
         IReadOnlyList<DecayedPath>? decayedPaths,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        QualityRules? qualityRules = null)
     {
         ArgumentNullException.ThrowIfNull(url);
 
@@ -68,7 +69,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
-                return await CheckDecayedAsync(script, url, schema, data, decayedPaths, ct).ConfigureAwait(false) is { } stillEmpty
+                return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
                     : $"ok: the script returned {data.GetRawText()}";
             }
@@ -93,7 +94,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
-                if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, ct).ConfigureAwait(false) is { } stillEmpty)
+                if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
                 }
@@ -144,6 +145,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         JsonElement schema,
         JsonElement currentData,
         IReadOnlyList<DecayedPath>? decayedPaths,
+        QualityRules? qualityRules,
         CancellationToken cancellationToken)
     {
         var references = (decayedPaths ?? []).Where(path => path.ReferenceUrl is not null).GroupBy(path => path.ReferenceUrl!, StringComparer.Ordinal);
@@ -173,11 +175,30 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
                 }
             }
 
-            var filled = JsonSchemaChecker.FilledPaths(data).ToHashSet(StringComparer.Ordinal);
-            var empty = reference.Select(path => path.Path).Where(path => !filled.Contains(path)).ToList();
+            var quality = JsonSchemaChecker.Observe(data, schema, qualityRules);
+            var fields = quality.Fields.ToDictionary(field => field.Path, StringComparer.Ordinal);
+            var empty = new List<string>();
+            var invalid = new List<string>();
+            foreach (var path in reference.Select(path => path.Path))
+            {
+                if (!fields.TryGetValue(path, out var field) || field.Filled == 0)
+                {
+                    empty.Add(path);
+                }
+                else if (field.Valid - (field.Count - field.Filled) <= 0)
+                {
+                    invalid.Add(path);
+                }
+            }
+
             if (empty.Count > 0)
             {
                 return $"{string.Join(", ", empty)} {(empty.Count == 1 ? "is" : "are")} still empty on {reference.Key}, where {(empty.Count == 1 ? "it was" : "they were")} last filled and valid.";
+            }
+
+            if (invalid.Count > 0)
+            {
+                return $"{string.Join(", ", invalid)} {(invalid.Count == 1 ? "is" : "are")} still filled only with invalid values on {reference.Key}, where {(invalid.Count == 1 ? "it was" : "they were")} last filled and valid.";
             }
         }
 
