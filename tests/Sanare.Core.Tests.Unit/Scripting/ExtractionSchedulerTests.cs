@@ -10,7 +10,7 @@ public class ExtractionSchedulerTests
 
     private static readonly JsonElement Schema = JsonDocument.Parse("""{"type":"object"}""").RootElement.Clone();
 
-    private static readonly StoredScript Script = new("script.csx", "return \"{}\";", DateTimeOffset.UnixEpoch, [], "abc", [], null);
+    private static readonly StoredScript Script = new("script.csx", "return \"{}\";", DateTimeOffset.UnixEpoch, "abc", [], null);
 
     private readonly WaitSignalingTimeProvider _time = new(DateTimeOffset.Parse("2026-01-01T00:00:00Z", System.Globalization.CultureInfo.InvariantCulture));
 

@@ -46,7 +46,7 @@ public class PlaywrightScriptRunnerTests
 
         site.Html = second.RedesignedHtml;
         var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
-            () => runner.RunAsync(Script, site.Url, schema, ["$.name", "$.sku", "$.price", "$.stock"], cancellationToken: ct));
+            () => runner.RunAsync(Script, site.Url, schema, cancellationToken: ct));
         Assert.Equal(ScriptFailure.NoData, broken.Failure);
     }
 
