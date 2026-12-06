@@ -38,6 +38,31 @@ List<string>? ListOf(string pattern)
 
 var result = new Dictionary<string, object?>();
 
+var meta = await Page.EvaluateAsync<string>(@"() => {
+  const n = x => (x || '').replace(/\s+/g, ' ').trim();
+  let product = null;
+  for (const s of document.querySelectorAll('script[type=""application/ld+json""]')) {
+    try {
+      const j = JSON.parse(s.textContent);
+      if (j && j['@type'] === 'Product') { product = j; break; }
+    } catch (e) { }
+  }
+  const h1 = document.querySelector('h1');
+  const offers = product && product.offers ? [].concat(product.offers)[0] : null;
+  const price = offers && offers.price != null ? Number(offers.price) : null;
+  return JSON.stringify({
+    name: product && product.name ? n(product.name) : (h1 ? n(h1.textContent) : null),
+    title: h1 ? n(h1.textContent) : null,
+    price: Number.isFinite(price) ? price : null
+  });
+}");
+using (var metaDoc = JsonDocument.Parse(meta))
+{
+    var m = metaDoc.RootElement;
+    result["name"] = m.GetProperty("name").ValueKind == JsonValueKind.String ? m.GetProperty("name").GetString() : null;
+    result["title"] = m.GetProperty("title").ValueKind == JsonValueKind.String ? m.GetProperty("title").GetString() : null;
+    result["price"] = m.GetProperty("price").ValueKind == JsonValueKind.Number ? m.GetProperty("price").GetDouble() : null;
+}
 var bat = Spec("^batterij|battery");
 if (bat != null)
 {

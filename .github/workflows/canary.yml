@@ -15,6 +15,8 @@ on:
     paths:
       - .github/workflows/canary.yml
       - canary/**
+      - samples/Sanare.Sample/Schemas/tablet-specs.schema.json
+      - samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
