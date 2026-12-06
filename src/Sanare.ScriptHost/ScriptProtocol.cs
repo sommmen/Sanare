@@ -9,7 +9,8 @@ namespace Sanare.ScriptHost;
 /// <param name="Script">The script source.</param>
 /// <param name="TimeoutMilliseconds">How long the whole run, including attaching to or launching the browser, may take.</param>
 /// <param name="Firefox">A Firefox to launch for this run, for browsers Playwright cannot attach to.</param>
-internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null);
+/// <param name="InspectNavigation">Whether to read the last navigation's response headers and the page's title and text once the run ends.</param>
+internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null, bool InspectNavigation = false);
 
 /// <summary>How to start a Firefox-based browser through Playwright's Firefox launcher.</summary>
 /// <param name="ExecutablePath">The browser executable.</param>
@@ -44,14 +45,22 @@ internal enum HostFailure
 /// <param name="Message">A description of the failure.</param>
 /// <param name="NavigationStatus">The status of the last main-frame navigation response the page saw, if any.</param>
 /// <param name="NavigationUrl">The URL that status belongs to.</param>
+/// <param name="NavigationHeaders">The response headers of that navigation, when the request asked to inspect it.</param>
+/// <param name="PageTitle">The page's title when the run ended, when the request asked to inspect the navigation.</param>
+/// <param name="PageText">The first <see cref="ScriptProtocol.PageTextLimit"/> characters of the page's visible text when the run ended, when the request asked to inspect the navigation.</param>
 internal sealed record ScriptResponse(
     string? Output,
     HostFailure? Failure,
     string? Message,
     int? NavigationStatus,
-    string? NavigationUrl);
+    string? NavigationUrl,
+    IReadOnlyDictionary<string, string>? NavigationHeaders = null,
+    string? PageTitle = null,
+    string? PageText = null);
 
 internal static class ScriptProtocol
 {
     public const string ResultMarker = "SANARE-SCRIPT-RESULT:";
+
+    public const int PageTextLimit = 4000;
 }

@@ -58,6 +58,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
         AuthoredScript? accepted = null;
         string? lastRejection = null;
+        ScriptBrokenException? blocked = null;
 
         async Task<string> RunDraftAsync(JsonElement arguments, CancellationToken ct)
         {
@@ -69,12 +70,19 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                blocked = null;
                 return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
                     : $"ok: the script returned {data.GetRawText()}";
             }
+            catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
+            {
+                blocked = exception;
+                return BlockedMessage(exception);
+            }
             catch (ScriptBrokenException exception)
             {
+                blocked = null;
                 return $"failed ({exception.Failure}): {exception.Message}";
             }
         }
@@ -94,6 +102,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             try
             {
                 var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                blocked = null;
                 if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
@@ -102,8 +111,14 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
                 accepted = new AuthoredScript(script, data);
                 return "accepted";
             }
+            catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
+            {
+                blocked = exception;
+                return lastRejection = BlockedMessage(exception);
+            }
             catch (ScriptBrokenException exception)
             {
+                blocked = null;
                 return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.";
             }
         }
@@ -128,12 +143,20 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
+        if (accepted is null && blocked is not null)
+        {
+            throw blocked;
+        }
+
         return accepted is null
             ? throw new ScriptAuthoringException(
                 $"The agent did not submit a working script for {url}. Last response: {response.Text}",
                 lastRejection)
             : accepted with { Usage = response.Usage };
     }
+
+    private static string BlockedMessage(ScriptBrokenException exception) =>
+        $"blocked ({exception.Failure}): {exception.Message} This is the site rate limiting or blocking requests, not a problem with the script; stop and do not rewrite it.";
 
     // Each reference page costs a full script-host run, so a decay spread over many pages checks only the current page and the first few others.
     private const int MaxReferencePagesChecked = 3;

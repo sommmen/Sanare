@@ -22,7 +22,8 @@ public enum ScriptFailure
     Decayed,
 
     /// <summary>
-    /// The page answered 429, 403 or a 5xx error, so the site is rate limiting or failing; the script may well still work.
+    /// The page answered 429, 403 or a 5xx error, or served a challenge page that an <see cref="Throttling.IChallengeDetector"/>
+    /// recognised even with a 200, so the site is rate limiting or blocking; the script may well still work.
     /// </summary>
     Throttled,
 

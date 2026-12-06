@@ -11,32 +11,33 @@ internal static partial class CatalogCommand
 {
     private const string DefaultUrl = "https://www.lenovo.com/nl/nl/tablets/results/";
     private const string DefaultDetailTemplate = "www.lenovo.com/nl/nl/p/**";
-    private static readonly TimeSpan DefaultMinDelay = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan DefaultJitter = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan DefaultBackoff = TimeSpan.FromSeconds(10);
-    private const int DefaultMaxRetries = 3;
+    private static readonly RateLimitOptions DefaultLimits = RateLimitOptions.Default with
+    {
+        MinDelay = TimeSpan.FromSeconds(3),
+        Jitter = TimeSpan.FromSeconds(2),
+        BackoffBase = TimeSpan.FromSeconds(10),
+        MaxRetries = 3,
+    };
 
     public static readonly SampleCommand Command = new(
         "catalog",
         "Collect every entry of a load-more, lazily loaded lister, visit each product page and cross-check the prices.",
         $"""
-        catalog [url] [--max-items <n>] [--expect-count <n>] [--tolerance <n>] [--concurrency <n>] [--backoff <s>] [--max-backoff <s>] [--max-retries <n>] [--detail-template <pattern>] [--out <file.json>] [common options]
+        catalog [url] [--max-items <n>] [--expect-count <n>] [--tolerance <n>] [--concurrency <n>] [--detail-template <pattern>] [--out <file.json>] [common options]
           url                the lister, default {DefaultUrl} (the Lenovo NL tablet catalogue)
           --max-items        visit at most this many product pages; the lister is always collected in full
           --expect-count     fail when the lister yields a different number of entries (outside --tolerance); without it the count is only reported
           --tolerance        entries the count may differ from --expect-count, default 5
           --concurrency      product pages extracted at once, default 1; per-host pacing still spaces their page loads
-          --backoff          seconds the first block (429, 403, 5xx or a challenge page) pauses the host; doubles per block, default {DefaultBackoff.TotalSeconds}
-          --max-backoff      longest pause in seconds, which also caps a Retry-After, default 300
-          --max-retries      retries of one page after a block before the run stops, default {DefaultMaxRetries}
           --detail-template  template the product pages share one script under, default {DefaultDetailTemplate}
           --out              also write every entry with its product page data and mismatches to a JSON file
-        Defaults for this command: --min-delay {DefaultMinDelay.TotalSeconds} and --jitter {DefaultJitter.TotalSeconds}, slower than the library's, so a full run stays unblocked.
+        Defaults for this command: --min-delay {DefaultLimits.MinDelay.TotalSeconds}, --jitter {DefaultLimits.Jitter.TotalSeconds}, --backoff {DefaultLimits.BackoffBase.TotalSeconds} and --max-retries {DefaultLimits.MaxRetries}, slower and more patient than the library's, so a full run stays unblocked.
+        --backoff, --max-backoff and --max-retries are common options: a block (429, 403, 5xx or a challenge page) pauses the host for --backoff seconds, doubling per block, and a page is retried --max-retries times before the run stops.
         Browser identity: the stealth backend supplies a real user agent and fingerprint, which the sample leaves alone; the
         scripts set Accept-Language nl-NL and a 1366x768 viewport and scroll in steps with pauses (see TabletCatalog.cs).
         The live site changes, so this command is not part of CI.
         """,
-        ["--max-items", "--expect-count", "--tolerance", "--concurrency", "--backoff", "--max-backoff", "--max-retries", "--detail-template", "--out", .. CommandLine.CommonValues],
+        ["--max-items", "--expect-count", "--tolerance", "--concurrency", "--detail-template", "--out", .. CommandLine.CommonValues],
         CommandLine.CommonFlags,
         RunAsync);
 
@@ -54,7 +55,7 @@ internal static partial class CatalogCommand
             throw new UsageException("--concurrency must be at least 1.");
         }
 
-        var limits = Limits(command);
+        var limits = BrowserChoice.RateLimits(command, DefaultLimits)!;
         var limiter = new HostRateLimiter(limits);
         await using var runtime = await SampleRuntime.CreateAsync(command, limiter, cancellationToken);
         var allowRepair = !command.Flag("--no-repair");
@@ -65,7 +66,7 @@ internal static partial class CatalogCommand
 
         var stopwatch = Stopwatch.StartNew();
         Console.WriteLine($"\nLister {listerUrl}");
-        var listing = await run.ExtractAsync<TabletListing>(listerUrl, template: null, IsChallenge, cancellationToken);
+        var listing = await run.ExtractAsync<TabletListing>(listerUrl, template: null, cancellationToken);
         if (listing is null)
         {
             return run.Stop(stopwatch.Elapsed, "the lister could not be extracted");
@@ -132,7 +133,7 @@ internal static partial class CatalogCommand
 
     private static async Task<CatalogItem?> VisitAsync(CatalogRun run, CatalogEntry entry, int number, int total, string template, CancellationTokenSource stop)
     {
-        var detail = await run.ExtractAsync<TabletDetail>(entry.Url, template, IsChallenge, stop.Token);
+        var detail = await run.ExtractAsync<TabletDetail>(entry.Url, template, stop.Token);
         if (detail is null)
         {
             Console.WriteLine($"[{number}/{total}] {entry.Url}: failed");
@@ -239,44 +240,15 @@ internal static partial class CatalogCommand
         return decimal.TryParse($"{whole}.{fraction}", NumberStyles.Number, CultureInfo.InvariantCulture, out var amount) ? amount : null;
     }
 
-    /// <summary>Returns whether extracted product data is really a bot challenge or block page served with a 200 status.</summary>
-    internal static bool IsChallenge(object data) => data switch
-    {
-        TabletDetail detail => ChallengeText().IsMatch($"{detail.PageTitle} {detail.Name}"),
-        _ => false,
-    };
-
-    /// <summary>Describes why extracted data cannot be right, which is treated as a possible block page served with a 200 status; <see langword="null"/> when it is usable.</summary>
+    /// <summary>Describes why extracted data cannot be right, which is treated as a possible block page the library's challenge detector did not recognise; <see langword="null"/> when it is usable.</summary>
     internal static string? Problem(object data) => data switch
     {
         TabletListing { Entries: not { Count: > 0 }, TotalResults: not 0 } => "the lister yielded no entries although the page does not state zero results",
         _ => null,
     };
 
-    private static RateLimitOptions Limits(CommandLine command)
-    {
-        var backoff = command.Seconds("--backoff") ?? DefaultBackoff;
-        var maxBackoff = command.Seconds("--max-backoff") ?? RateLimitOptions.Default.MaxBackoff;
-        if (maxBackoff < backoff)
-        {
-            throw new UsageException("--max-backoff must be at least --backoff.");
-        }
-
-        return RateLimitOptions.Default with
-        {
-            MinDelay = command.Seconds("--min-delay") ?? DefaultMinDelay,
-            Jitter = command.Seconds("--jitter") ?? DefaultJitter,
-            BackoffBase = backoff,
-            MaxBackoff = maxBackoff,
-            MaxRetries = command.Int("--max-retries") ?? DefaultMaxRetries,
-        };
-    }
-
     [GeneratedRegex(@"\d[\d.,]*")]
     private static partial Regex PriceNumber();
-
-    [GeneratedRegex(@"access denied|just a moment|attention required|captcha|are you a (robot|human)|pardon our interruption|request (unsuccessful|blocked)|verify you are|rate limited|toegang geweigerd", RegexOptions.IgnoreCase)]
-    private static partial Regex ChallengeText();
 }
 
 /// <summary>One lister entry with its absolute product page URL.</summary>
@@ -289,18 +261,14 @@ internal sealed record Mismatch(string Field, string? Lister, string? Detail);
 internal sealed record CatalogItem(CatalogEntry Entry, TabletDetail Detail, IReadOnlyList<Mismatch> Mismatches);
 
 /// <summary>
-/// Extracts pages with block detection and retries, and counts what happened for the run summary. Every attempt is one
-/// script run, which loads its page once; page loads made while an agent writes or repairs a script are not counted.
+/// Extracts pages with retries after a block. The library's <see cref="HostRateLimiter"/> counts the page loads, blocks and
+/// retries, including the loads an agent makes while it writes or repairs a script; the run only adds what the library cannot know.
 /// </summary>
 internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter, int maxRetries, bool allowRepair)
 {
     // A block page would otherwise look like a changed page and cost a model call to "repair", so repair runs only after a non-block failure.
     private readonly ScriptedExtractor _noRepair = runtime.CreateExtractor(repair: false);
     private readonly ScriptedExtractor _repairing = runtime.CreateExtractor(repair: true);
-    private int _pageLoads;
-    private int _throttled;
-    private int _challenges;
-    private int _retries;
     private int _failed;
     private int _authored;
     private int _repaired;
@@ -311,12 +279,12 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
     public bool Blocked => _blockedReason is not null;
 
     /// <summary>
-    /// Extracts <typeparamref name="T"/> from <paramref name="url"/>. A 429, 403 or 5xx answer, or data that
-    /// <paramref name="isChallenge"/> recognises as a challenge page or <see cref="CatalogCommand.Problem"/> finds unusable, pauses the host and is retried after the backoff up to
-    /// the retry limit; any other failure gets one more attempt on which the agent may repair the script.
+    /// Extracts <typeparamref name="T"/> from <paramref name="url"/>. A 429, 403 or 5xx answer, a challenge page the
+    /// library's detector recognises, or data that <see cref="CatalogCommand.Problem"/> finds unusable, pauses the host
+    /// and is retried after the backoff up to the retry limit; any other failure gets one more attempt on which the agent may repair the script.
     /// </summary>
     /// <returns>The extraction, or <see langword="null"/> when every attempt failed; <see cref="Blocked"/> says whether a block caused it.</returns>
-    public async Task<ScriptedExtraction<T>?> ExtractAsync<T>(Uri url, string? template, Func<object, bool> isChallenge, CancellationToken cancellationToken)
+    public async Task<ScriptedExtraction<T>?> ExtractAsync<T>(Uri url, string? template, CancellationToken cancellationToken)
         where T : class
     {
         var blocks = 0;
@@ -326,32 +294,21 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
         {
             if (attempt > 0)
             {
-                Interlocked.Increment(ref _retries);
-                var pause = blocks > 0 ? Backoff(blocks) : TimeSpan.Zero;
-                var cooldown = limiter.Cooldown(url);
-                await Task.Delay(cooldown > pause ? cooldown : pause, cancellationToken).ConfigureAwait(false);
+                limiter.RecordRetry(url);
+                await limiter.WaitForCooldownAsync(url, cancellationToken).ConfigureAwait(false);
             }
 
             string failure;
             var blocked = false;
-            Interlocked.Increment(ref _pageLoads);
             var extractor = repair ? _repairing : _noRepair;
             repair = false;
             try
             {
                 var extraction = await extractor.ExtractAsync<T>(url, template, cancellationToken).ConfigureAwait(false);
                 Count(extraction.Source);
-                if (isChallenge(extraction.Data))
+                if (CatalogCommand.Problem(extraction.Data) is { } problem)
                 {
-                    Interlocked.Increment(ref _challenges);
-                    limiter.RecordResponse(url, 403);
-                    blocked = true;
-                    failure = "a challenge page instead of the product data";
-                }
-                else if (CatalogCommand.Problem(extraction.Data) is { } problem)
-                {
-                    Interlocked.Increment(ref _challenges);
-                    limiter.RecordResponse(url, 403);
+                    limiter.RecordChallenge(url);
                     blocked = true;
                     failure = problem;
                 }
@@ -362,7 +319,6 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
             {
-                Interlocked.Increment(ref _throttled);
                 blocked = true;
                 failure = exception.Message;
             }
@@ -391,15 +347,6 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
 
             return null;
         }
-    }
-
-    // The limiter resets its own backoff on every 200, which a challenge page is, so the doubling per block is counted here.
-    private TimeSpan Backoff(int blocks)
-    {
-        var options = limiter.Options;
-        var doubled = options.BackoffBase.TotalSeconds * Math.Pow(2, Math.Min(blocks - 1, 20));
-        var capped = TimeSpan.FromSeconds(Math.Min(doubled, options.MaxBackoff.TotalSeconds));
-        return capped + options.Jitter * Random.Shared.NextDouble();
     }
 
     private void Count(ExtractionSource source)
@@ -438,9 +385,13 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
 
     private void PrintCounters(TimeSpan elapsed)
     {
-        Console.WriteLine($"  page loads:       {_pageLoads} script runs ({_authored} scripts authored, {_repaired} repaired)");
-        Console.WriteLine($"  blocks:           {_throttled + _challenges} ({_throttled} answered 429, 403 or 5xx, {_challenges} challenge pages)");
-        Console.WriteLine($"  retries:          {_retries}");
+        var statistics = limiter.GetTotalStatistics();
+        var throttled = statistics.ThrottleResponses.Values.Sum();
+        var statuses = string.Join(", ", statistics.ThrottleResponses.OrderBy(pair => pair.Key).Select(pair => $"{pair.Value}x {pair.Key}"));
+        Console.WriteLine($"  page loads:       {statistics.Requests} ({_authored} scripts authored, {_repaired} repaired)");
+        Console.WriteLine($"  blocks:           {statistics.Blocks} ({throttled} answered 429, 403 or 5xx{(statuses.Length > 0 ? $": {statuses}" : string.Empty)}; {statistics.Challenges} challenge pages)");
+        Console.WriteLine($"  pauses:           {statistics.Pauses}");
+        Console.WriteLine($"  retries:          {statistics.Retries}");
         Console.WriteLine($"  duration:         {elapsed:hh\\:mm\\:ss}");
     }
 }

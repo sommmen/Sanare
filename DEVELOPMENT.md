@@ -218,6 +218,26 @@ response pauses the host with exponential backoff (5 s, 10 s, 20 s, ... up to
 for it. Any other response resets the backoff. Tune it with
 `RateLimitOptions`.
 
+The limiter also counts what it did, per host: `GetStatistics(url)`,
+`GetAllStatistics()` and `GetTotalStatistics()` return `HostStatistics` with the page
+loads admitted (`Requests`, which include the loads an agent makes while it writes or
+repairs a script, because every document request claims a turn), the throttle
+responses by status, the challenge pages, the pauses applied and the retries
+(`BrowserThrottle.GotoAsync` counts its own; other callers report theirs with
+`RecordRetry`). A navigation answered locally with a 429 because the host is paused
+was not admitted and is not counted as a request.
+
+A challenge or interstitial page is often served with a 200, so the status alone
+does not show it. `PlaywrightScriptRunner` takes an optional `IChallengeDetector`
+(`TextChallengeDetector.Default` recognises the usual wording and the `cf-mitigated`
+header; write your own for other sites). When given one, the script host reads the
+last main-frame navigation's headers, title and the first characters of its text, and
+the runner asks the detector once the script has ended. A detected challenge is
+reported to the browser's limiter with `RecordChallenge` (the same pause as a 429, and
+the backoff keeps doubling instead of being reset by the 200) and the run ends as
+`ScriptFailure.Throttled`, so it is never mistaken for a changed page. The runner
+uses the limiter of its browser session unless one is passed in.
+
 The browser has two drivers that work differently: Playwright scripts
 (`PlaywrightScriptRunner`, attached over CDP from this process), and the
 agent's agent-browser MCP server, a separate process whose requests Sanare
@@ -247,9 +267,10 @@ the gate is unreachable, and a Firefox `ExternalBrowserSession` is not throttled
 Retrying is surface-specific. Hand-written Playwright code can call
 `BrowserThrottle.GotoAsync(page, url)`, which waits out the backoff and retries
 429/403/5xx up to `MaxRetries` (4) times. `PlaywrightScriptRunner` reports a
-script whose page answered 429/403/5xx as `ScriptFailure.Throttled`, which
-`ScriptedExtractor` throws rather than treating as a changed page, so a rate
-limit never makes the agent rewrite a working script. The agent is instructed to wait the
+script whose page answered 429/403/5xx, or a challenge page the detector
+recognised, as `ScriptFailure.Throttled`, which `ScriptedExtractor` throws without
+a second run or a repair, so a rate limit never makes the agent rewrite a working
+script. The agent is instructed to wait the
 advised time with agent-browser's `wait` tool before reopening a failed page,
 at most three times; the throttle enforces the pause whether or not it
 complies. Subresources (scripts, images, XHR) are not paced, and Playwright's

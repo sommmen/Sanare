@@ -8,6 +8,8 @@ internal static class ScriptSession
 {
     private static readonly TimeSpan CleanupLimit = TimeSpan.FromSeconds(2);
 
+    private static readonly TimeSpan InspectLimit = TimeSpan.FromSeconds(2);
+
     private static readonly HttpClient Http = new();
 
     private static readonly TimeSpan ExtensionStartLimit = TimeSpan.FromSeconds(30);
@@ -121,9 +123,10 @@ internal static class ScriptSession
     private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
     {
         IResponse? navigation = null;
+        IPage? page = null;
         try
         {
-            var page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
+            page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
             if (request.Firefox is { } firefox)
             {
                 await WaitForThrottleExtensionAsync(page, firefox.GateUrl, deadline).ConfigureAwait(false);
@@ -141,20 +144,65 @@ internal static class ScriptSession
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)
                 .WaitAsync(deadline).ConfigureAwait(false);
-            return new ScriptResponse(state.ReturnValue, null, null, navigation?.Status, navigation?.Url);
+            return await WithNavigationAsync(new ScriptResponse(state.ReturnValue, null, null, null, null), request, page, navigation).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
-            return Failed(HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds.", navigation);
+            return await WithNavigationAsync(Failed(HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds."), request, page, navigation).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
-            return Failed(HostFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}", navigation);
+            return await WithNavigationAsync(Failed(HostFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}"), request, page, navigation).ConfigureAwait(false);
         }
     }
 
-    private static ScriptResponse Failed(HostFailure failure, string message, IResponse? navigation = null) =>
-        new(null, failure, message, navigation?.Status, navigation?.Url);
+    private static ScriptResponse Failed(HostFailure failure, string message) => new(null, failure, message, null, null);
+
+    // A challenge page is judged by what the page showed when the script ended, so the script's failure or output is kept and the page is read on top of it.
+    private static async Task<ScriptResponse> WithNavigationAsync(ScriptResponse response, ScriptRequest request, IPage? page, IResponse? navigation)
+    {
+        if (navigation is null)
+        {
+            return response;
+        }
+
+        response = response with { NavigationStatus = navigation.Status, NavigationUrl = navigation.Url };
+        if (!request.InspectNavigation)
+        {
+            return response;
+        }
+
+        using var limit = new CancellationTokenSource(InspectLimit);
+        var token = limit.Token;
+        var headers = await TryAsync(async () => await navigation.AllHeadersAsync().WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+        var title = page is null ? null : await TryAsync(async () => await page.TitleAsync().WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+        var text = page is null ? null : await TryAsync(async () => await page.Locator("body").InnerTextAsync(new LocatorInnerTextOptions { Timeout = (float)InspectLimit.TotalMilliseconds }).WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
+        return response with
+        {
+            NavigationHeaders = headers,
+            PageTitle = title,
+            PageText = text is { Length: > ScriptProtocol.PageTextLimit } ? TruncatePageText(text) : text,
+        };
+    }
+
+    private static string TruncatePageText(string text)
+    {
+        var length = ScriptProtocol.PageTextLimit;
+        return text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
+    }
+
+    // The page may be closed or navigating away when the run ends; what could not be read is simply missing.
+    private static async Task<T?> TryAsync<T>(Func<Task<T>> read)
+    {
+        try
+        {
+            return await read().ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
+        {
+            return default;
+        }
+    }
 
     // A context torn down by a crashed browser or a timed-out script throws on close; that must not replace the real outcome.
     private static async Task CleanUpAsync(IPlaywright? playwright, IBrowser? browser, IBrowserContext? context)

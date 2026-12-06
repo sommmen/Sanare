@@ -156,6 +156,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
                 return response;
             }
 
+            Limiter.RecordRetry(url);
             await Limiter.WaitForCooldownAsync(url, cancellationToken).ConfigureAwait(false);
         }
     }

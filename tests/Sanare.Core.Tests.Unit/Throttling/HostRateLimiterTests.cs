@@ -178,6 +178,139 @@ public class HostRateLimiterTests
     }
 
     [Fact]
+    public void GetStatistics_CountsClaimedTurnsPerHostAndNotRefusedOnes()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        limiter.TryReserve(Shop, TimeSpan.MaxValue, out _);
+        limiter.TryReserve(ShopOtherPage, TimeSpan.MaxValue, out _);
+        limiter.TryReserve(Blog, TimeSpan.MaxValue, out _);
+        limiter.RecordResponse(Blog, 429, "30");
+        limiter.TryReserveUnlessPaused(Blog, TimeSpan.FromSeconds(1), out _);
+
+        Assert.Equal(2, limiter.GetStatistics(Shop).Requests);
+        Assert.Equal(1, limiter.GetStatistics(Blog).Requests);
+        Assert.Equal(0, limiter.GetStatistics(new Uri("https://other.example/")).Requests);
+        Assert.Equal(3, limiter.GetTotalStatistics().Requests);
+    }
+
+    [Fact]
+    public async Task GetStatistics_DoesNotCountATurnThatWasGivenBack()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        await limiter.WaitTurnAsync(Shop, TestContext.Current.CancellationToken);
+        using var cts = new CancellationTokenSource();
+
+        var waiting = limiter.WaitTurnAsync(Shop, cts.Token);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+
+        Assert.Equal(1, limiter.GetStatistics(Shop).Requests);
+    }
+
+    [Fact]
+    public void GetStatistics_CountsThrottleResponsesByStatusAndThePausesTheyApplied()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        limiter.RecordResponse(Shop, 429);
+        limiter.RecordResponse(ShopOtherPage, 429);
+        limiter.RecordResponse(Shop, 503);
+        limiter.RecordResponse(Shop, 200);
+        limiter.RecordResponse(Blog, 403);
+
+        var shop = limiter.GetStatistics(Shop);
+        Assert.Equal(2, shop.ThrottleResponses[429]);
+        Assert.Equal(1, shop.ThrottleResponses[503]);
+        Assert.DoesNotContain(200, shop.ThrottleResponses.Keys);
+        Assert.Equal(3, shop.Blocks);
+        Assert.Equal(3, shop.Pauses);
+        Assert.Equal(0, shop.Challenges);
+        var total = limiter.GetTotalStatistics();
+        Assert.Equal(4, total.Blocks);
+        Assert.Equal(1, total.ThrottleResponses[403]);
+        Assert.Equal(["blog.example", "shop.example"], limiter.GetAllStatistics().Keys.Order());
+    }
+
+    [Fact]
+    public void GetStatistics_DoesNotCountAPauseThatDidNotExtendTheCurrentOne()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        limiter.RecordResponse(Shop, 429, "30");
+
+        limiter.RecordResponse(Shop, 429);
+
+        var shop = limiter.GetStatistics(Shop);
+        Assert.Equal(2, shop.ThrottleResponses[429]);
+        Assert.Equal(1, shop.Pauses);
+    }
+
+    [Fact]
+    public void RecordRetry_CountsRetriesPerHost()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        limiter.RecordRetry(Shop);
+        limiter.RecordRetry(ShopOtherPage);
+
+        Assert.Equal(2, limiter.GetStatistics(Shop).Retries);
+        Assert.Equal(0, limiter.GetStatistics(Blog).Retries);
+    }
+
+    [Fact]
+    public void RecordChallenge_PausesTheHostLikeAThrottleStatusAndCountsAChallenge()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+
+        var pause = limiter.RecordChallenge(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), pause);
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(ShopOtherPage));
+        var shop = limiter.GetStatistics(Shop);
+        Assert.Equal(1, shop.Challenges);
+        Assert.Equal(1, shop.Pauses);
+        Assert.Equal(1, shop.Blocks);
+        Assert.Empty(shop.ThrottleResponses);
+    }
+
+    [Fact]
+    public void RecordChallenge_ADoublingBackoffSurvivesTheChallengePageBeingServedAs200()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        limiter.RecordResponse(Shop, 429);
+        limiter.RecordResponse(Shop, 200);
+
+        var first = limiter.RecordChallenge(Shop);
+        limiter.RecordResponse(Shop, 200);
+        var second = limiter.RecordChallenge(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(10), first);
+        Assert.Equal(TimeSpan.FromSeconds(20), second);
+    }
+
+    [Fact]
+    public void RecordChallenge_KeepsDoublingWhenOtherResponsesFromTheHostArrivedBeforeIt()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        limiter.RecordResponse(Shop, 429);
+        limiter.RecordResponse(Shop, 429);
+        limiter.RecordResponse(Shop, 200);
+        limiter.RecordResponse(ShopOtherPage, 302);
+        limiter.RecordResponse(Shop, 200);
+
+        Assert.Equal(TimeSpan.FromSeconds(20), limiter.RecordChallenge(Shop));
+    }
+
+    [Fact]
+    public void RecordResponse_AGenuineSuccessStillResetsTheBackoffWhenNoChallengeFollows()
+    {
+        var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0));
+        limiter.RecordResponse(Shop, 429);
+        limiter.RecordResponse(Shop, 200);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.RecordResponse(Shop, 429));
+    }
+    [Fact]
     public void Cooldown_IgnoresTheQueueOfOrdinaryRequests()
     {
         var limiter = new HostRateLimiter(Options, _time, new FixedRandom(0.5));
