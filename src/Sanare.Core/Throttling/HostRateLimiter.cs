@@ -115,7 +115,12 @@ public sealed class HostRateLimiter
             var host = State(key);
             if (!IsThrottleStatus(statusCode))
             {
-                host.FailuresBeforeReset = Math.Max(host.FailuresBeforeReset, host.Failures);
+                if (host.Failures > 0)
+                {
+                    host.FailuresBeforeReset = host.Failures;
+                    host.FailuresResetAt = _time.GetUtcNow();
+                }
+
                 host.Failures = 0;
                 return null;
             }
@@ -142,7 +147,8 @@ public sealed class HostRateLimiter
         {
             var host = State(key);
             host.Challenges++;
-            host.Failures = Math.Max(host.Failures, host.FailuresBeforeReset) + 1;
+            var undoable = _time.GetUtcNow() - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
+            host.Failures = Math.Max(host.Failures, undoable) + 1;
             host.FailuresBeforeReset = 0;
             return Pause(host, retryAfter);
         }
@@ -333,6 +339,8 @@ public sealed class HostRateLimiter
         public int Failures { get; set; }
 
         public int FailuresBeforeReset { get; set; }
+
+        public DateTimeOffset FailuresResetAt { get; set; } = DateTimeOffset.MinValue;
 
         public int Requests { get; set; }
 

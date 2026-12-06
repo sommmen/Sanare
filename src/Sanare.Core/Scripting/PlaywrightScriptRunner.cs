@@ -144,9 +144,9 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
     private async Task<string?> ExecuteAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
-        var throttleResponsesBefore = ThrottleResponses();
+        var throttleResponsesBefore = RateLimiter?.GetAllStatistics();
         var response = await ScriptProcess.RunAsync(request, timeout, cancellationToken).ConfigureAwait(false);
-        var reportThrottleStatus = RateLimiter is not null && ThrottleResponses() == throttleResponsesBefore;
+        var reportThrottleStatus = RateLimiter is not null && throttleResponsesBefore is not null && !ThrottleResponseRecorded(throttleResponsesBefore, Snapshot(response)?.Url);
 
         if (response.Failure is { } failure)
         {
@@ -186,7 +186,16 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
     }
 
     // A limiter given for a browser that does not pace its own navigations never hears of a 429, which shows as no new throttle response during the run.
-    private int ThrottleResponses() => RateLimiter?.GetTotalStatistics().ThrottleResponses.Values.Sum() ?? 0;
+    private bool ThrottleResponseRecorded(IReadOnlyDictionary<string, HostStatistics> before, Uri? url)
+    {
+        if (url is null || RateLimiter is null)
+        {
+            return false;
+        }
+
+        var previous = before.TryGetValue(HostRateLimiter.HostKey(url), out var statistics) ? statistics : HostStatistics.Empty;
+        return RateLimiter.GetStatistics(url).ThrottleResponses.Values.Sum() != previous.ThrottleResponses.Values.Sum();
+    }
 
     private static HostRateLimiter? LimiterOf(IBrowserSession browser) => browser switch
     {
