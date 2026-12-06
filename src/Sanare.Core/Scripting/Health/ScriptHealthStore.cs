@@ -129,6 +129,10 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
                 state.Fill.Clear();
                 state.Valid.Clear();
                 state.Pages.Clear();
+                if (state.BaselineFill is null)
+                {
+                    state.Seen = 0;
+                }
             }
 
             file.DecayedSince = null;

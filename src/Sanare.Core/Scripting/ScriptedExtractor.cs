@@ -169,7 +169,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         {
             return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
         }
-        catch (ScriptAuthoringException)
+        catch (Exception exception) when (exception is not OperationCanceledException)
         {
             // A failed attempt spends no rewrite, so without this pause every page of the template would call the agent again.
             _failedDecayRepairs[Path.GetFileName(stored.Path)] = _health.Clock.GetUtcNow();

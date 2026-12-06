@@ -152,9 +152,16 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             }
             else
             {
+                if (!Uri.TryCreate(reference.Key, UriKind.Absolute, out var referenceUri)
+                    || referenceUri.Scheme is not ("http" or "https")
+                    || !string.Equals(referenceUri.Host, url.Host, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 try
                 {
-                    data = await runner.RunAsync(script, new Uri(reference.Key), schema, timeout: null, cancellationToken).ConfigureAwait(false);
+                    data = await runner.RunAsync(script, referenceUri, schema, timeout: null, cancellationToken).ConfigureAwait(false);
                 }
                 catch (ScriptBrokenException)
                 {
