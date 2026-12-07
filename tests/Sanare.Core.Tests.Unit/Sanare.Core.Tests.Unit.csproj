@@ -16,6 +16,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\samples\Sanare.Sample\TabletCatalog.cs" Link="Samples\TabletCatalog.cs" />
+    <Compile Include="..\..\samples\Sanare.Sample\TabletVendor.cs" Link="Samples\TabletVendor.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
 

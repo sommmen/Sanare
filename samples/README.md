@@ -27,7 +27,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
   batch     Extract a list of URLs with ExtractBatchAsync; one failing page does not stop the rest.
   schedule  Re-extract a set of pages every interval with ExtractionScheduler; Ctrl+C stops it.
   template  Share one stored script between pages of the same template.
-  catalog   Collect every entry of a load-more, lazily loaded lister, visit each product page and cross-check the prices.
+  catalog   Collect every entry of a tablet lister, visit each product page and cross-check the prices; Lenovo NL or Honor Benelux, one schema.
   browser   Pick a browser backend and see which one launched and why the others were skipped.
   agent     Let an agent browse a page with the agent-browser MCP server and answer a free-form question; no script is written.
   store     Maintain a script store: sync it with a remote and prune scripts nobody has used for a while.
@@ -116,7 +116,7 @@ this repository's git) unless `--store <dir>` says otherwise.
 | `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute, pnpm |
 | `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute, pnpm |
 | `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute, pnpm |
-| `catalog [url] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on the Lenovo NL tablet catalogue: one `ExtractAsync<TabletListing>` script scrolls and clicks "load more" until every entry is shown, every product page then runs one shared `ExtractAsync<TabletDetail>` script, and the lister and product page prices are compared per item. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
+| `catalog [url] [--vendor lenovo\|honor] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on one of two tablet shops, Lenovo NL (the default) or Honor Benelux (`--vendor honor`, from `https://www.honor.com/benelux/tablets/`), both filled into the same `TabletListing` and `TabletDetail` types: one `ExtractAsync` script reveals every lister entry (Lenovo scrolls and clicks "load more"; Honor has no such button), every product page then runs one shared script, and the lister and product page prices are compared per item. Each vendor adds only its own locale, viewport and page notes ([`TabletVendor.cs`](Sanare.Sample/TabletVendor.cs)) to the shared schema descriptions. Honor shows no price or part number, so those stay null and compare equal. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
 | `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
@@ -131,6 +131,7 @@ dotnet run --project samples/Sanare.Sample -- batch
 dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
 dotnet run --project samples/Sanare.Sample -- template
 dotnet run --project samples/Sanare.Sample -- catalog --max-items 5
+dotnet run --project samples/Sanare.Sample -- catalog --vendor honor
 dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
 dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
 dotnet run --project samples/Sanare.Sample -- store prune 30
@@ -158,7 +159,7 @@ accept `--schema`; only `single` accepts `--expect`.
 | File | Use |
 | --- | --- |
 | [`page-outline.schema.json`](Sanare.Sample/Schemas/page-outline.schema.json) | A small JSON Schema for any page's outline, for `single <url> --schema`. It requires `title`, so a run that leaves it null or blank fails and repairs the script. |
-| [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the Lenovo Yoga Tab Gen 2 product page, for `single <url> --schema`. It requires the product `name`; every other field may stay null, and `title`, `price` and `battery.capacityMah` carry soft plausibility rules (see [extraction schemas](../docs/extraction-schemas.md)). |
+| [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the specs of any tablet product page, Lenovo or Honor alike, for `single <url> --schema`; the same file filled both columns of [the comparison](comparison/README.md). It requires the product `name`; every other field may stay null, and `title`, `price` and `battery.capacityMah` carry soft plausibility rules (see [extraction schemas](../docs/extraction-schemas.md)). |
 | [`lenovo-yoga-tab-gen-2.expected.json`](Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json) | Hand-checked data for that page, for `single <url> --expect`, which lists every field that differs. |
 
 Without `--schema`, `single` uses the
@@ -171,6 +172,13 @@ The full commands for both schemas are in
 [DEVELOPMENT.md: Scripted extraction](../DEVELOPMENT.md#scripted-extraction),
 and the schema keywords Sanare supports are in
 [docs/extraction-schemas.md](../docs/extraction-schemas.md).
+
+## Two vendors, one schema
+
+[`comparison/`](comparison/README.md) puts a Lenovo and an Honor tablet side by side, each from a real run of the
+`catalog` and `single` commands against the live site: name, part number, price and the nested spec fields of
+`tablet-specs.schema.json`, with a dash where a site does not state a field. It names the commands that produced it and
+the date, and holds the raw JSON. Like `catalog`, it is a snapshot of live sites that change and is not part of CI; rerun the commands to refresh it.
 
 ## Limitations
 
