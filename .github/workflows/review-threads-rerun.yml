@@ -36,7 +36,7 @@ jobs:
   rerun:
     name: Re-run review-threads
     # Fork and Dependabot pull requests get a read-only token that cannot re-run a workflow.
-    if: github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 35
     steps:
