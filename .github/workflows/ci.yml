@@ -19,11 +19,11 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
-  # The job name is the branch ruleset's single required check.
-  ci:
-    name: ci
+  build:
+    name: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
@@ -79,3 +79,26 @@ jobs:
           # A tool that fails to install fails its tests instead of skipping them, so a bad Renovate bump cannot merge.
           SANARE_REQUIRE_BROWSER_TOOLING: "1"
         run: dotnet test --solution Sanare.Tests.Integration.slnf --no-build --no-restore --configuration Release --report-gh
+
+  # Fails while a review thread is unresolved. Pull requests only.
+  review-threads:
+    name: review-threads
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/ci-review-threads.yml
+
+  # The job name is the branch ruleset's single required check. A skipped need passes.
+  ci:
+    name: ci
+    needs: [build, review-threads]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Report CI result
+        run: |
+          if [[ "${{ needs.build.result }}" != "success" ]] || \
+             [[ "${{ needs.review-threads.result }}" != "success" && "${{ needs.review-threads.result }}" != "skipped" ]]; then
+            echo "CI checks failed"
+            exit 1
+          fi
+          echo "All required CI checks passed or skipped intentionally."

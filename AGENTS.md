@@ -31,9 +31,9 @@ delete it for a clean build.
 
 ## Node tooling
 
-Always use `pnpm` (and `pnpm dlx` instead of `npx`), never `npm` or `npx`, in
-scripts, CI workflows, docs and code that start Node tooling. The agent-browser
-install in `BrowserTooling` and CI is the current user.
+Use `pnpm` and `pnpm dlx`, never `npm` or `npx`, in scripts, CI workflows, docs and
+code that start Node tooling; the user-wide pnpm instruction has the full rule. The
+agent-browser install in `BrowserTooling` and CI is the current user.
 
 ## Commit conventions
 
@@ -42,6 +42,7 @@ every commit message and pull request title: `<type>[optional scope]: <descripti
 Types: `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`,
 `revert`, `style`, `test`. Mark a breaking change with `!` after the type or
 scope, or a `BREAKING CHANGE:` footer.
+
 <!-- comment-policy:begin - managed by the comment-policy skill, edit it there -->
 
 ## Code comments
