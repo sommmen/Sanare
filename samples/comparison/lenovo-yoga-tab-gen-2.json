@@ -1,0 +1,135 @@
+{
+  "name": "Lenovo Yoga Tab Gen 2",
+  "title": "Lenovo Yoga Tab Gen 2",
+  "price": 559.01,
+  "battery": {
+    "capacityMah": 11000,
+    "rapidChargeSupported": true,
+    "rapidChargeMinutes": 60,
+    "rapidChargePercent": 80,
+    "rapidChargeAdapterW": 68
+  },
+  "audio": {
+    "speakerCount": 4,
+    "microphoneCount": 2
+  },
+  "camera": {
+    "frontMegapixels": [
+      8,
+      0.3
+    ],
+    "frontAutofocus": false,
+    "rearMegapixels": 13,
+    "rearAutofocus": true
+  },
+  "ports": {
+    "list": [
+      "USB-C® (USB 5 Gbps) (opladen/audio)",
+      "3-punts pogo-pin (voor toetsenbordverbinding)",
+      "MicroSD-kaartsleuf"
+    ],
+    "usbCSpeedGbps": 5,
+    "usbCSupportsCharging": true,
+    "usbCSupportsAudio": true,
+    "keyboardPogoPinConnector": true,
+    "microSdCardSlot": true
+  },
+  "wireless": {
+    "wifiGeneration": 7,
+    "wifiBandsGhz": [
+      2.4,
+      5
+    ],
+    "bluetoothVersion": "6",
+    "wwan5gOptional": true
+  },
+  "sensors": [
+    "Versnellingsmeter(G)",
+    "Hall",
+    "RGB",
+    "ToF"
+  ],
+  "dimensions": {
+    "heightMm": 172.98,
+    "widthMm": 250.6,
+    "depthMm": 6.2,
+    "depthWithCameraBumpMm": 8.56,
+    "heightInches": 6.81,
+    "widthInches": 9.87,
+    "depthInches": 0.24,
+    "depthWithCameraBumpInches": 0.34
+  },
+  "weightGrams": 480,
+  "pen": {
+    "included": true,
+    "model": "Lenovo Tab Pen Pro 2"
+  },
+  "keyboardIncluded": false,
+  "certifications": [
+    "Flicker-vrij",
+    "Full care-scherm",
+    "TÜV Rheinland-gecertificeerd Low Blue Light (hardware)",
+    "TÜV 4K High Visual Clarity",
+    "Wifi 7-gecertificeerd"
+  ],
+  "compatibleAccessories": [
+    "Folio-behuizing",
+    "Lenovo 68 W USB-C® wandoplader",
+    "Lenovo Tab Pen Pro 2",
+    "2-in-1-toetsenbordpakket"
+  ],
+  "preinstalledSoftware": [
+    "Calculator",
+    "Agenda",
+    "Camera",
+    "Chrome",
+    "Klok",
+    "Contacten",
+    "Drive",
+    "Entertainment Space",
+    "Bestanden",
+    "Gboard",
+    "Gemini",
+    "Gmail",
+    "Google",
+    "Google One",
+    "Google TV",
+    "Kids Space",
+    "Lenovo Vantage",
+    "Kaarten",
+    "Meet",
+    "Berichten",
+    "MyScript Math",
+    "MyScript Notes",
+    "Notepad",
+    "Foto’s",
+    "Play Books",
+    "Play Games",
+    "Play Store",
+    "Recorder",
+    "Instellingen",
+    "Smart Connect",
+    "Smarter Reader",
+    "Squid",
+    "Weer",
+    "WPS PC Office",
+    "YouTube",
+    "YouTube Kids",
+    "YT Music"
+  ],
+  "boxContents": [
+    "Lenovo Yoga Tab Gen 2",
+    "Lenovo Tab Pen Pro 2 met één extra penpunt",
+    "USB Type-C® 2.0-oplaadkabel",
+    "Pin voor MicroSD-kaartsleuf",
+    "Beknopte handleiding en veiligheidsinformatie",
+    "Garantie"
+  ],
+  "charger": {
+    "included": false,
+    "minimumRequiredPowerW": 15,
+    "maximumSupportedPowerW": 45,
+    "recommendedCharger": "Lenovo 68W USB-C Wall Charger",
+    "usbPowerDeliverySupported": true
+  }
+}

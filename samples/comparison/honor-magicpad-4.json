@@ -1,0 +1,58 @@
+{
+  "name": "HONOR MagicPad4",
+  "title": "HONOR MagicPad4",
+  "price": null,
+  "battery": {
+    "capacityMah": 10100,
+    "rapidChargeSupported": true,
+    "rapidChargeMinutes": null,
+    "rapidChargePercent": null,
+    "rapidChargeAdapterW": 66
+  },
+  "audio": {
+    "speakerCount": 8,
+    "microphoneCount": null
+  },
+  "camera": {
+    "frontMegapixels": [
+      9
+    ],
+    "frontAutofocus": false,
+    "rearMegapixels": 13,
+    "rearAutofocus": true
+  },
+  "wireless": {
+    "wifiGeneration": 7,
+    "wifiBandsGhz": [
+      2.4,
+      5
+    ],
+    "bluetoothVersion": "6.0",
+    "wwan5gOptional": null
+  },
+  "dimensions": {
+    "heightMm": 178.8,
+    "widthMm": 273.4,
+    "depthMm": 4.8
+  },
+  "weightGrams": 450,
+  "pen": {
+    "included": false,
+    "model": "HONOR Magic-Pencil 3"
+  },
+  "keyboardIncluded": false,
+  "compatibleAccessories": [
+    "HONOR Magic-Pencil 3",
+    "HONOR MagicPad4 Smart Keyboard"
+  ],
+  "boxContents": [
+    "Tablet x1",
+    "Batterij (inbegrepen) x1",
+    "Type-C-kabel x1",
+    "Snelstartgids x1",
+    "Garantiekaart (afhankelijk van de markt) x1"
+  ],
+  "charger": {
+    "included": false
+  }
+}
