@@ -9,8 +9,6 @@ namespace Sanare.Sample.Commands;
 
 internal static partial class CatalogCommand
 {
-    private const string DefaultUrl = "https://www.lenovo.com/nl/nl/tablets/results/";
-    private const string DefaultDetailTemplate = "www.lenovo.com/nl/nl/p/**";
     private static readonly RateLimitOptions DefaultLimits = RateLimitOptions.Default with
     {
         MinDelay = TimeSpan.FromSeconds(3),
@@ -21,34 +19,36 @@ internal static partial class CatalogCommand
 
     public static readonly SampleCommand Command = new(
         "catalog",
-        "Collect every entry of a load-more, lazily loaded lister, visit each product page and cross-check the prices.",
+        "Collect every entry of a tablet lister, visit each product page and cross-check the prices; Lenovo NL or Honor Benelux, one schema.",
         $"""
-        catalog [url] [--max-items <n>] [--expect-count <n>] [--tolerance <n>] [--concurrency <n>] [--detail-template <pattern>] [--out <file.json>] [common options]
-          url                the lister, default {DefaultUrl} (the Lenovo NL tablet catalogue)
+        catalog [url] [--vendor <lenovo|honor>] [--max-items <n>] [--expect-count <n>] [--tolerance <n>] [--concurrency <n>] [--detail-template <pattern>] [--out <file.json>] [common options]
+          url                the lister, default the vendor's own: {TabletVendor.Lenovo.ListerUrl} or {TabletVendor.Honor.ListerUrl}
+          --vendor           the shop to walk, lenovo (default) or honor; both fill the same TabletListing and TabletDetail types, each with its own locale and page instructions
           --max-items        visit at most this many product pages; the lister is always collected in full
           --expect-count     fail when the lister yields a different number of entries (outside --tolerance); without it the count is only reported
           --tolerance        entries the count may differ from --expect-count, default 5
           --concurrency      product pages extracted at once, default 1; per-host pacing still spaces their page loads
-          --detail-template  template the product pages share one script under, default {DefaultDetailTemplate}
+          --detail-template  template the product pages share one script under, default the vendor's own: {TabletVendor.Lenovo.DetailTemplate} or {TabletVendor.Honor.DetailTemplate}
           --out              also write every entry with its product page data and mismatches to a JSON file
         Defaults for this command: --min-delay {DefaultLimits.MinDelay.TotalSeconds}, --jitter {DefaultLimits.Jitter.TotalSeconds}, --backoff {DefaultLimits.BackoffBase.TotalSeconds} and --max-retries {DefaultLimits.MaxRetries}, slower and more patient than the library's, so a full run stays unblocked.
         --backoff, --max-backoff and --max-retries are common options: a block (429, 403, 5xx or a challenge page) pauses the host for --backoff seconds, doubling per block, and a page is retried --max-retries times before the run stops.
         Browser identity: the stealth backend supplies a real user agent and fingerprint, which the sample leaves alone; the
-        scripts set Accept-Language nl-NL and a 1366x768 viewport and scroll in steps with pauses (see TabletCatalog.cs).
+        scripts set Accept-Language nl-NL and a 1366x768 viewport and scroll in steps with pauses (see TabletVendor.cs).
         The live site changes, so this command is not part of CI.
         """,
-        ["--max-items", "--expect-count", "--tolerance", "--concurrency", "--detail-template", "--out", .. CommandLine.CommonValues],
+        ["--vendor", "--max-items", "--expect-count", "--tolerance", "--concurrency", "--detail-template", "--out", .. CommandLine.CommonValues],
         CommandLine.CommonFlags,
         RunAsync);
 
     private static async Task<int> RunAsync(CommandLine command, CancellationToken cancellationToken)
     {
-        var listerUrl = new Uri(command.Positionals.Count > 0 ? command.Positionals[0] : DefaultUrl);
+        var vendor = TabletVendor.Find(command.Value("--vendor") ?? TabletVendor.Lenovo.Key);
+        var listerUrl = new Uri(command.Positionals.Count > 0 ? command.Positionals[0] : vendor.ListerUrl);
         var maxItems = command.Int("--max-items");
         var expectCount = command.Int("--expect-count");
         var tolerance = command.Int("--tolerance") ?? 5;
         var concurrency = command.Int("--concurrency") ?? 1;
-        var detailTemplate = command.Value("--detail-template") ?? DefaultDetailTemplate;
+        var detailTemplate = command.Value("--detail-template") ?? vendor.DetailTemplate;
         var output = command.Value("--out");
         if (concurrency < 1)
         {
@@ -59,14 +59,15 @@ internal static partial class CatalogCommand
         var limiter = new HostRateLimiter(limits);
         await using var runtime = await SampleRuntime.CreateAsync(command, limiter, cancellationToken);
         var allowRepair = !command.Flag("--no-repair");
-        var run = new CatalogRun(runtime, limiter, limits.MaxRetries, allowRepair);
+        var run = new CatalogRun(runtime, limiter, limits.MaxRetries, allowRepair, vendor);
+        Console.WriteLine($"Vendor: {vendor.Name}");
         Console.WriteLine(
             $"Pacing: one page load per host every {limits.MinDelay.TotalSeconds:0.#}s + up to {limits.Jitter.TotalSeconds:0.#}s jitter, " +
             $"backoff {limits.BackoffBase.TotalSeconds:0.#}s doubling to {limits.MaxBackoff.TotalSeconds:0.#}s, {limits.MaxRetries} retries per page, concurrency {concurrency}");
 
         var stopwatch = Stopwatch.StartNew();
         Console.WriteLine($"\nLister {listerUrl}");
-        var listing = await run.ExtractAsync<TabletListing>(listerUrl, template: null, cancellationToken);
+        var listing = await run.ExtractAsync<TabletListing>(listerUrl, vendor.ListingSchema(), template: null, cancellationToken);
         if (listing is null)
         {
             return run.Stop(stopwatch.Elapsed, "the lister could not be extracted");
@@ -133,7 +134,7 @@ internal static partial class CatalogCommand
 
     private static async Task<CatalogItem?> VisitAsync(CatalogRun run, CatalogEntry entry, int number, int total, string template, CancellationTokenSource stop)
     {
-        var detail = await run.ExtractAsync<TabletDetail>(entry.Url, template, stop.Token);
+        var detail = await run.ExtractAsync<TabletDetail>(entry.Url, run.Vendor.DetailSchema(), template, stop.Token);
         if (detail is null)
         {
             Console.WriteLine($"[{number}/{total}] {entry.Url}: failed");
@@ -264,7 +265,7 @@ internal sealed record CatalogItem(CatalogEntry Entry, TabletDetail Detail, IRea
 /// Extracts pages with retries after a block. The library's <see cref="HostRateLimiter"/> counts the page loads, blocks and
 /// retries, including the loads an agent makes while it writes or repairs a script; the run only adds what the library cannot know.
 /// </summary>
-internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter, int maxRetries, bool allowRepair)
+internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter, int maxRetries, bool allowRepair, TabletVendor vendor)
 {
     // A block page would otherwise look like a changed page and cost a model call to "repair", so repair runs only after a non-block failure.
     private readonly ScriptedExtractor _noRepair = runtime.CreateExtractor(repair: false);
@@ -276,15 +277,17 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
 
     public Core.Agents.OmniRouteOptions Options => runtime.Options;
 
+    public TabletVendor Vendor => vendor;
+
     public bool Blocked => _blockedReason is not null;
 
     /// <summary>
-    /// Extracts <typeparamref name="T"/> from <paramref name="url"/>. A 429, 403 or 5xx answer, a challenge page the
+    /// Extracts <typeparamref name="T"/> from <paramref name="url"/> against <paramref name="schema"/>. A 429, 403 or 5xx answer, a challenge page the
     /// library's detector recognises, or data that <see cref="CatalogCommand.Problem"/> finds unusable, pauses the host
     /// and is retried after the backoff up to the retry limit; any other failure gets one more attempt on which the agent may repair the script.
     /// </summary>
     /// <returns>The extraction, or <see langword="null"/> when every attempt failed; <see cref="Blocked"/> says whether a block caused it.</returns>
-    public async Task<ScriptedExtraction<T>?> ExtractAsync<T>(Uri url, string? template, CancellationToken cancellationToken)
+    public async Task<ScriptedExtraction<T>?> ExtractAsync<T>(Uri url, JsonElement schema, string? template, CancellationToken cancellationToken)
         where T : class
     {
         var blocks = 0;
@@ -304,7 +307,7 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
             repair = false;
             try
             {
-                var extraction = await extractor.ExtractAsync<T>(url, template, cancellationToken).ConfigureAwait(false);
+                var extraction = Typed<T>(await extractor.ExtractAsync(url, schema, template, cancellationToken).ConfigureAwait(false));
                 Count(extraction.Source);
                 if (CatalogCommand.Problem(extraction.Data) is { } problem)
                 {
@@ -348,6 +351,18 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
             return null;
         }
     }
+
+    private static ScriptedExtraction<T> Typed<T>(ScriptedExtraction<JsonElement> extraction) =>
+        new(
+            extraction.Data.Deserialize<T>(Core.Extraction.SchemaJson.Options) ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}."),
+            extraction.Source,
+            extraction.Script,
+            extraction.Breakage,
+            extraction.Usage)
+        {
+            Quality = extraction.Quality,
+            Health = extraction.Health,
+        };
 
     private void Count(ExtractionSource source)
     {

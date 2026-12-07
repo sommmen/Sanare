@@ -197,7 +197,7 @@ dotnet run --project samples/Sanare.Sample -- single https://www.lenovo.com/nl/n
 
 The first run writes the script (several minutes; the page is large and the specs
 sit behind a tab), and every later run takes about ten seconds with no model.
-The expected file reflects the page as checked on 2026-12-02, so a mismatch can
+The same schema fills Honor Benelux pages too (see [samples/comparison](samples/comparison/README.md)). The expected file reflects the page as checked on 2026-12-02, so a mismatch can
 mean Lenovo changed the page rather than that extraction failed.
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
