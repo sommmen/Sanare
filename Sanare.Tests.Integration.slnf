@@ -2,8 +2,9 @@
   "solution": {
     "path": "Sanare.slnx",
     "projects": [
-      "src/Sanare.Core/Sanare.Core.csproj",
-      "tests/Sanare.Core.Tests.Integration/Sanare.Core.Tests.Integration.csproj"
+      "src\\Sanare.Core\\Sanare.Core.csproj",
+      "src\\Sanare.ScriptHost\\Sanare.ScriptHost.csproj",
+      "tests\\Sanare.Core.Tests.Integration\\Sanare.Core.Tests.Integration.csproj"
     ]
   }
 }

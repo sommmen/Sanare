@@ -289,7 +289,9 @@ the agent-browser tests skip when the CLI is not on `PATH`, and CI installs it g
 `ScriptedExtractorOfflineTests` and `ExtractionScriptAuthorOfflineTests` run the scripted flow (write once, reuse
 without a model, patch after a redesign, the spent rewrite budget, and the script guard rejecting a forbidden script)
 against `ScriptedChatClient`, a model that plays back fixed replies through `ChatClientAgentFactory`, on Playwright's
-Chromium. ScriptedFlowOnBrowsersTests runs the same flow, and a stored script with its layout-change failure, on Scrapling's Chromium\nand on an external Chromium endpoint (ExternalBrowserSession); the Scrapling cases skip when it cannot be installed.\nThey need neither OmniRoute nor a CloakBrowser license, so they run in CI. `ExtractionScriptAuthor` takes any
+Chromium. ScriptedFlowOnBrowsersTests runs the same flow, and a stored script with its layout-change failure, on Scrapling's Chromium
+and on an external Chromium endpoint (ExternalBrowserSession); the Scrapling cases skip when it cannot be installed.
+They need neither OmniRoute nor a CloakBrowser license, so they run in CI. `ExtractionScriptAuthor` takes any
 `IAgentFactory`; `ChatClientAgentFactory` agents have no MCP servers, so they cannot browse and only call the host tools.
 
 The tests below talk to the OmniRoute gateway on this machine (the same
@@ -320,6 +322,7 @@ The script store looks a script up by a hash of the page URL and the schema, so 
 model and no pnpm). `CanaryScriptTests` fails when the committed file name no longer matches the schema. After a schema
 change, rerun the sample against the page with your own script store, copy the new `.csx` and `.json` into
 `canary/lenovo-yoga-tab-gen-2/` and delete the old pair.
+
 ## Browser tooling
 
 The browsers must stay current to stay stealthy, so their versions are pinned
@@ -347,7 +350,7 @@ updated tool therefore takes a few minutes while it downloads. Call
 install or update every tool in parallel instead of on the first launch that needs it, or run
 `dotnet run --project samples/Sanare.Sample -- tools` to warm a machine up from the command line.
 
-The browser build of a pin moves only with its package (a Camoufox release is stamped with the one browser build it was released with, in its rowser-pin.json): `camoufox fetch` installs
+The browser build of a pin moves only with its package (a Camoufox release is stamped with the one browser build it was released with, in its browser-pin.json): `camoufox fetch` installs
 the one build the pinned Camoufox release pairs with (even when a newer build exists in
 its channel), and Patchright pins its Chromium revision. A Renovate bump of the package
 is therefore the only way a new Camoufox or Patchright browser build ships. Upstream keeps
@@ -407,3 +410,5 @@ pass against a different build.
 Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/) for
 every commit message and pull request title. Open an issue before starting
 substantial work.
+
+A review thread counts as resolved once it has a reply that names the fix commit (`Fixed in <sha>: <what changed>`) or says why the suggestion was declined, and is then marked resolved. The `review-threads` job of `ci` fails while a thread is unresolved. [.github/rulesets/main.json](.github/rulesets/main.json) is the intended branch ruleset; apply it with `PUT repos/sommmen/Sanare/rulesets/22615206`.
