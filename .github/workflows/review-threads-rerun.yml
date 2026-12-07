@@ -4,7 +4,7 @@ name: review-threads-rerun
 
 # Resolving a review thread raises no workflow event, so a reply to a thread is the closest
 # signal. This re-runs the `review-threads` job (and the `ci` rollup that needs it) of the pull
-# request's latest ci run after a review or review comment, so the rollup follows the threads.
+# request's latest ci run that was not cancelled after a review or review comment, so the rollup follows the threads.
 # The wait below applies to replies only, so a thread resolved after a top-level review, or later
 # than the wait, needs a manual re-run:
 #   gh run rerun <run-id> --job <review-threads job id>
@@ -51,7 +51,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          run_id="$(gh run list --repo "$REPOSITORY" --workflow "$CI_WORKFLOW" --commit "$HEAD_SHA" --event pull_request --limit 1 --json databaseId,status --jq 'if length == 0 then "" else "\(.[0].databaseId) \(.[0].status)" end')"
+          run_id="$(gh run list --repo "$REPOSITORY" --workflow "$CI_WORKFLOW" --commit "$HEAD_SHA" --event pull_request --limit 20 --json databaseId,status,conclusion --jq 'map(select(.conclusion != "cancelled")) | if length == 0 then "" else "\(.[0].databaseId) \(.[0].status)" end')"
           if [[ -z "$run_id" ]]; then
             echo "::notice::No $CI_WORKFLOW run exists for $HEAD_SHA; nothing to re-run."
             exit 0
