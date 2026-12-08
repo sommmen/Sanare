@@ -1,0 +1,41 @@
+{
+  "version": 1,
+  "areas": [
+    {
+      "name": "browser",
+      "description": "Pluggable browser backends (CloakBrowser, Scrapling, Camoufox, external) and browser tooling install/update",
+      "paths": ["src/Sanare.Core/Browser/**"],
+      "themes": ["pluggable backends with fallback", "tools auto-install and auto-update"]
+    },
+    {
+      "name": "scripting",
+      "description": "Agent-written Playwright scripts, the out-of-process ScriptHost, script store, health tracking and scheduling",
+      "paths": ["src/Sanare.Core/Scripting/**", "src/Sanare.ScriptHost/**"],
+      "themes": ["script written once, rerun with no model call", "self-healing repair of broken scripts"]
+    },
+    {
+      "name": "extraction",
+      "description": "Schema helpers, JSON Schema keyword support, and per-leaf quality checks for extracted data",
+      "paths": ["src/Sanare.Core/Extraction/**", "docs/extraction-schemas.md"],
+      "themes": ["schema-driven output", "required means present and filled"]
+    },
+    {
+      "name": "throttling",
+      "description": "Per-host rate limiting, pacing, backoff and request counters for browser navigations",
+      "paths": ["src/Sanare.Core/Throttling/**"],
+      "themes": ["per-host pacing and backoff"]
+    },
+    {
+      "name": "llm",
+      "description": "Copilot harness and OmniRoute gateway wiring for Microsoft Agent Framework model calls",
+      "paths": ["src/Sanare.Core/Agents/**"],
+      "themes": ["completions routed through OmniRoute"]
+    },
+    {
+      "name": "sample",
+      "description": "Sample console app sub-commands, the Lenovo canary script and the comparison sample",
+      "paths": ["samples/**", "canary/**"],
+      "themes": ["one sub-command per use case"]
+    }
+  ]
+}
