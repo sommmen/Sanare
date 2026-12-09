@@ -22,7 +22,6 @@ A throttled or challenged response is reported as throttling and never triggers 
 - **Strength:** SHOULD
 - **Refines:** SAN-HEAL, ORG-FRUGAL, ORG-OBS-02
 - **Rationale:** Rewriting a working script because a site said slow down wastes budget and corrupts a good script.
-- **Status:** proposed
 
 <!-- intent:obligations:begin -->
 ## Obligations
