@@ -17,11 +17,10 @@ other values.
 | Product page | `.../yoga-tab-series/lenovo-yoga-tab-gen-2/zaj00083se` | `https://www.honor.com/benelux/tablets/honor-magicpad-4/` |
 | Name | Yoga Tab Gen 2 11.1" (8GB 256GB) - Seashell + Pen | HONOR MagicPad4 |
 | Part number | ZAJ00083SE | – (Honor shows none) |
-| Price | € 649,01 | – (Honor shows no price) |
-| Discounted price | € 559,01 | – |
 
 The Lenovo row is the first entry of the Yoga Tab Gen 2 run; the Honor row the first of the six tablets its lister
-shows. Neither run had a lister and product page price that disagreed.
+shows. Prices are left out on purpose: Honor's Benelux page shows none and Lenovo's discounted price changes with
+promotions, so only specifications both sites state are compared.
 
 ## Specs
 
@@ -29,7 +28,6 @@ shows. Neither run had a lister and product page price that disagreed.
 | --- | --- | --- |
 | `name` | Lenovo Yoga Tab Gen 2 | HONOR MagicPad4 |
 | `title` | Lenovo Yoga Tab Gen 2 | HONOR MagicPad4 |
-| `price` | 559.01 | – |
 | `battery.capacityMah` | 11000 | 10100 |
 | `battery.rapidChargeSupported` | yes | yes |
 | `battery.rapidChargeMinutes` | 60 | – |
