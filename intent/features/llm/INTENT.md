@@ -20,7 +20,6 @@ Agents may call the browser tool server only, and the harness's built-in shell a
 - **Type:** constraint
 - **Strength:** SHOULD
 - **Rationale:** An agent browsing untrusted pages should not be able to touch the host machine.
-- **Status:** proposed
 
 <!-- intent:obligations:begin -->
 ## Obligations
