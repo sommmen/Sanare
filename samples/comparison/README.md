@@ -81,6 +81,32 @@ dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benel
 dotnet run --project samples/Sanare.Sample -- single https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
 ```
 
+The commands still collect prices: `catalog` writes `price` and `discountedPrice` for every entry and product page, reports
+price mismatches between them, and `tablet-specs.schema.json` still requests `price`. Those shared schemas stay as they are;
+the committed files are the output with the price fields filtered out, so a rerun differs only when a vendor changes the
+product. After the commands, save the `single` output as the two spec files, then filter all four (price mismatches go too):
+
+```powershell
+foreach ($file in 'honor-catalog', 'lenovo-yoga-tab-gen-2-catalog') {
+    $path = "samples/comparison/$file.json"
+    $items = Get-Content $path -Raw | ConvertFrom-Json
+    foreach ($item in $items) {
+        foreach ($part in $item.entry, $item.detail) {
+            $part.PSObject.Properties.Remove('price')
+            $part.PSObject.Properties.Remove('discountedPrice')
+        }
+        $item.mismatches = @($item.mismatches | Where-Object { $_.field -notin 'price', 'discounted price' })
+    }
+    ConvertTo-Json $items -Depth 10 | Set-Content $path
+}
+foreach ($file in 'honor-magicpad-4', 'lenovo-yoga-tab-gen-2') {
+    $path = "samples/comparison/$file.json"
+    $spec = Get-Content $path -Raw | ConvertFrom-Json
+    $spec.PSObject.Properties.Remove('price')
+    ConvertTo-Json $spec -Depth 10 | Set-Content $path
+}
+```
+
 Raw output: [honor-catalog.json](honor-catalog.json) (6 tablets), [lenovo-yoga-tab-gen-2-catalog.json](lenovo-yoga-tab-gen-2-catalog.json)
 (8 variants), [honor-magicpad-4.json](honor-magicpad-4.json) and [lenovo-yoga-tab-gen-2.json](lenovo-yoga-tab-gen-2.json) (the specs;
 the Lenovo one matched all 45 fields of its hand-checked expected JSON).
