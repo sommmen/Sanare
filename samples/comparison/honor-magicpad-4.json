@@ -1,7 +1,6 @@
 {
   "name": "HONOR MagicPad4",
   "title": "HONOR MagicPad4",
-  "price": null,
   "battery": {
     "capacityMah": 10100,
     "rapidChargeSupported": true,

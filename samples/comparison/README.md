@@ -17,11 +17,10 @@ other values.
 | Product page | `.../yoga-tab-series/lenovo-yoga-tab-gen-2/zaj00083se` | `https://www.honor.com/benelux/tablets/honor-magicpad-4/` |
 | Name | Yoga Tab Gen 2 11.1" (8GB 256GB) - Seashell + Pen | HONOR MagicPad4 |
 | Part number | ZAJ00083SE | – (Honor shows none) |
-| Price | € 649,01 | – (Honor shows no price) |
-| Discounted price | € 559,01 | – |
 
 The Lenovo row is the first entry of the Yoga Tab Gen 2 run; the Honor row the first of the six tablets its lister
-shows. Neither run had a lister and product page price that disagreed.
+shows. Prices are left out on purpose: Honor's Benelux page shows none and Lenovo's discounted price changes with
+promotions, so only specifications both sites state are compared.
 
 ## Specs
 
@@ -29,7 +28,6 @@ shows. Neither run had a lister and product page price that disagreed.
 | --- | --- | --- |
 | `name` | Lenovo Yoga Tab Gen 2 | HONOR MagicPad4 |
 | `title` | Lenovo Yoga Tab Gen 2 | HONOR MagicPad4 |
-| `price` | 559.01 | – |
 | `battery.capacityMah` | 11000 | 10100 |
 | `battery.rapidChargeSupported` | yes | yes |
 | `battery.rapidChargeMinutes` | 60 | – |
@@ -81,6 +79,32 @@ dotnet run --project samples/Sanare.Sample -- catalog --vendor honor --out sampl
 dotnet run --project samples/Sanare.Sample -- catalog --vendor lenovo --detail-template "www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/*" --out samples/comparison/lenovo-yoga-tab-gen-2-catalog.json
 dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benelux/tablets/honor-magicpad-4/ --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json
 dotnet run --project samples/Sanare.Sample -- single https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
+```
+
+The commands still collect prices: `catalog` writes `price` and `discountedPrice` for every entry and product page, reports
+price mismatches between them, and `tablet-specs.schema.json` still requests `price`. Those shared schemas stay as they are;
+the committed files are the output with the price fields filtered out, so a rerun differs only when a vendor changes the
+product. After the commands, save the `single` output as the two spec files, then filter all four (price mismatches go too):
+
+```powershell
+foreach ($file in 'honor-catalog', 'lenovo-yoga-tab-gen-2-catalog') {
+    $path = "samples/comparison/$file.json"
+    $items = Get-Content $path -Raw | ConvertFrom-Json
+    foreach ($item in $items) {
+        foreach ($part in $item.entry, $item.detail) {
+            $part.PSObject.Properties.Remove('price')
+            $part.PSObject.Properties.Remove('discountedPrice')
+        }
+        $item.mismatches = @($item.mismatches | Where-Object { $_.field -notin 'price', 'discounted price' })
+    }
+    ConvertTo-Json $items -Depth 10 | Set-Content $path
+}
+foreach ($file in 'honor-magicpad-4', 'lenovo-yoga-tab-gen-2') {
+    $path = "samples/comparison/$file.json"
+    $spec = Get-Content $path -Raw | ConvertFrom-Json
+    $spec.PSObject.Properties.Remove('price')
+    ConvertTo-Json $spec -Depth 10 | Set-Content $path
+}
 ```
 
 Raw output: [honor-catalog.json](honor-catalog.json) (6 tablets), [lenovo-yoga-tab-gen-2-catalog.json](lenovo-yoga-tab-gen-2-catalog.json)
