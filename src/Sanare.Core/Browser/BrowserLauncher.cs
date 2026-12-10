@@ -130,6 +130,39 @@ public static class BrowserLauncher
         }
     }
 
+    /// <summary>Returns the backend <paramref name="session"/> runs on; <see cref="BrowserBackend.External"/> for any browser Sanare did not launch.</summary>
+    public static BrowserBackend BackendOf(IBrowserSession session)
+    {
+        ArgumentNullException.ThrowIfNull(session);
+        return session switch
+        {
+            CloakBrowserSession => BrowserBackend.CloakBrowser,
+            ScraplingBrowserSession => BrowserBackend.Scrapling,
+            CamoufoxBrowserSession => BrowserBackend.Camoufox,
+            _ => BrowserBackend.External,
+        };
+    }
+
+    /// <summary>Returns whether <paramref name="value"/>, a <c>SANARE_BROWSER</c> or <c>--browser</c> value, leaves the backend to Sanare: unset, blank or <c>auto</c>.</summary>
+    /// <remarks>Any other value is an explicit choice, which a failing page is never escalated away from; see <see cref="Scripting.EscalatingScriptRunner"/>.</remarks>
+    public static bool IsAutomatic(string? value) =>
+        string.IsNullOrWhiteSpace(value) || value.Trim().Equals("auto", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Launches exactly <paramref name="backend"/> and paces its page requests with <paramref name="rateLimiter"/>, without fallback.</summary>
+    /// <param name="backend">The backend to launch.</param>
+    /// <param name="headless">Whether to run without a window; ignored for <see cref="BrowserBackend.External"/>.</param>
+    /// <param name="rateLimiter">Paces and backs off the browser's requests per host; a limiter with <see cref="RateLimitOptions.Default"/> when <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the launch.</param>
+    public static Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless, HostRateLimiter? rateLimiter, CancellationToken cancellationToken = default) =>
+        LaunchAsync(backend, headless, rateLimiter, seatRetryTimeout: null, cancellationToken);
+
+    // The backends from the launched one onward, so escalation only ever moves to a stealthier backend than the one running.
+    internal static IReadOnlyList<BrowserBackend> EscalationOrder(BrowserBackend launched, IReadOnlyList<BrowserBackend> order)
+    {
+        var index = order.ToList().IndexOf(launched);
+        return index < 0 ? [launched] : [.. order.Skip(index).Distinct()];
+    }
+
     /// <summary>Launches exactly <paramref name="backend"/>, without fallback.</summary>
     /// <remarks>CloakBrowser retries for up to <see cref="CloakBrowserSession.DefaultSeatRetryTimeout"/> while its only session seat is taken.</remarks>
     public static Task<IBrowserSession> LaunchAsync(BrowserBackend backend, bool headless = true, CancellationToken cancellationToken = default) =>

@@ -142,7 +142,7 @@ Options shared by the commands that write scripts (`single`, `pages`, `batch`,
 
 | Option | Maps to | Default |
 | --- | --- | --- |
-| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto` |
+| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto`; only `auto` lets a challenged page be retried on the next backend (`served by <backend>` shows which backend served it) |
 | `--headed` | `headless: false` (ignored by `external`) | headless |
 | `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
 | `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |

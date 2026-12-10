@@ -119,12 +119,14 @@ public sealed class HostRateLimiter
                 {
                     host.FailuresBeforeReset = host.Failures;
                     host.FailuresResetAt = _time.GetUtcNow();
+                    host.Version++;
                 }
 
                 host.Failures = 0;
                 return null;
             }
 
+            host.Version++;
             host.FailuresBeforeReset = 0;
             host.ThrottleResponses[statusCode] = host.ThrottleResponses.GetValueOrDefault(statusCode) + 1;
             host.Failures++;
@@ -140,17 +142,72 @@ public sealed class HostRateLimiter
     /// <param name="url">The URL that was requested.</param>
     /// <param name="retryAfter">The raw <c>Retry-After</c> header value of the response, if it had one.</param>
     /// <returns>The pause applied to the host.</returns>
-    public TimeSpan RecordChallenge(Uri url, string? retryAfter = null)
+    public TimeSpan RecordChallenge(Uri url, string? retryAfter = null) => RecordChallengeWithToken(url, retryAfter, out _);
+
+    /// <summary>Records a challenge like <see cref="RecordChallenge"/> and returns a token that identifies it.</summary>
+    /// <param name="url">The URL that was requested.</param>
+    /// <param name="retryAfter">The raw <c>Retry-After</c> header value of the response, if it had one.</param>
+    /// <param name="challengeToken">Identifies this challenge; pass it to <see cref="RecordEscalation"/> so only this challenge is rolled back.</param>
+    /// <returns>The pause applied to the host.</returns>
+    public TimeSpan RecordChallengeWithToken(Uri url, string? retryAfter, out long challengeToken)
     {
         var key = HostKey(url);
         lock (_gate)
         {
             var host = State(key);
+            var now = _time.GetUtcNow();
+            var pausedBefore = host.PausedUntil;
+            var failuresBefore = host.Failures;
+            var resetCountBefore = host.FailuresBeforeReset;
+            var resetAtBefore = host.FailuresResetAt;
             host.Challenges++;
-            var undoable = _time.GetUtcNow() - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
+            var undoable = now - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
             host.Failures = Math.Max(host.Failures, undoable) + 1;
             host.FailuresBeforeReset = 0;
-            return Pause(host, retryAfter);
+            var pause = Pause(host, retryAfter);
+            host.Version++;
+            challengeToken = host.Version;
+            host.LastChallenge = host.LastChallenge is { } pending && pending.AppliedUntil > now
+                ? pending with { AppliedUntil = host.PausedUntil, Contested = true }
+                : new ChallengeUndo(pausedBefore, host.PausedUntil, failuresBefore, resetCountBefore, resetAtBefore, host.Version, false);
+            return pause;
+        }
+    }
+
+    /// <summary>
+    /// Records that the challenge last reported for <paramref name="url"/>'s host is being retried on the next, stealthier
+    /// browser backend, for <see cref="HostStatistics.Escalations"/>, and takes back the pause and the backoff step that challenge
+    /// added unless something else was recorded for the host since, so the retry does not wait for a pause the cheaper backend's challenge caused. A pause that was already running
+    /// before the challenge, for example from a 429, stays. The challenge itself stays counted, as does the pause it applied.
+    /// </summary>
+    /// <param name="url">The URL of the challenge page, as <see cref="Scripting.ScriptBrokenException.ChallengeUrl"/> reports it.</param>
+    /// <param name="challengeToken">
+    /// The token <see cref="RecordChallengeWithToken"/> returned for the challenge being escalated, as
+    /// <see cref="Scripting.ScriptBrokenException.ChallengeToken"/> reports it. Only that challenge is rolled back, so a run that
+    /// escalates late never removes the pause of a challenge another run recorded since. <see langword="null"/> takes back the
+    /// last challenge whichever it was.
+    /// </param>
+    public void RecordEscalation(Uri url, long? challengeToken = null)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            host.Escalations++;
+            if (host.LastChallenge is { } challenge && (challengeToken is null || challengeToken == challenge.Version))
+            {
+                // Anything recorded since the challenge, including another run's challenge, belongs to someone else and stays.
+                if (!challenge.Contested && host.Version == challenge.Version)
+                {
+                    host.PausedUntil = challenge.PausedBefore;
+                    host.Failures = challenge.FailuresBefore;
+                    host.FailuresBeforeReset = challenge.FailuresBeforeReset;
+                    host.FailuresResetAt = challenge.FailuresResetAt;
+                    host.Version++;
+                }
+
+                host.LastChallenge = null;
+            }
         }
     }
 
@@ -202,7 +259,8 @@ public sealed class HostRateLimiter
                 throttled,
                 _hosts.Values.Sum(host => host.Challenges),
                 _hosts.Values.Sum(host => host.Pauses),
-                _hosts.Values.Sum(host => host.Retries));
+                _hosts.Values.Sum(host => host.Retries),
+                _hosts.Values.Sum(host => host.Escalations));
         }
     }
 
@@ -258,7 +316,7 @@ public sealed class HostRateLimiter
     }
 
     private static HostStatistics Snapshot(HostState host) =>
-        new(host.Requests, new Dictionary<int, int>(host.ThrottleResponses), host.Challenges, host.Pauses, host.Retries);
+        new(host.Requests, new Dictionary<int, int>(host.ThrottleResponses), host.Challenges, host.Pauses, host.Retries, host.Escalations);
 
     private TimeSpan Backoff(int failures)
     {
@@ -328,6 +386,15 @@ public sealed class HostRateLimiter
         }
     }
 
+    private readonly record struct ChallengeUndo(
+        DateTimeOffset PausedBefore,
+        DateTimeOffset AppliedUntil,
+        int FailuresBefore,
+        int FailuresBeforeReset,
+        DateTimeOffset FailuresResetAt,
+        long Version,
+        bool Contested);
+
     private sealed record Reservation(HostState Host, DateTimeOffset Previous, DateTimeOffset Next);
 
     private sealed class HostState
@@ -351,5 +418,11 @@ public sealed class HostRateLimiter
         public int Pauses { get; set; }
 
         public int Retries { get; set; }
+
+        public int Escalations { get; set; }
+
+        public long Version { get; set; }
+
+        public ChallengeUndo? LastChallenge { get; set; }
     }
 }

@@ -187,6 +187,7 @@ public class PlaywrightScriptRunnerTests
         Assert.Contains(Shop.ToString(), exception.Message, StringComparison.Ordinal);
         Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Shop));
         Assert.Equal(1, limiter.GetStatistics(Shop).Challenges);
+        Assert.Equal(Shop, exception.ChallengeUrl);
     }
 
     [Fact]
@@ -217,6 +218,7 @@ public class PlaywrightScriptRunnerTests
 
         Assert.Equal(ScriptFailure.Throttled, exception.Failure);
         Assert.Contains("429", exception.Message, StringComparison.Ordinal);
+        Assert.False(exception.Challenged);
         Assert.Equal(0, limiter.GetStatistics(Shop).Challenges);
     }
 

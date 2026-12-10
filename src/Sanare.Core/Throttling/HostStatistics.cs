@@ -16,15 +16,20 @@ namespace Sanare.Core.Throttling;
 /// already running is a block but not a new pause.
 /// </param>
 /// <param name="Retries">The retries reported through <see cref="HostRateLimiter.RecordRetry"/>.</param>
+/// <param name="Escalations">
+/// The challenged runs that were retried on the next browser backend, reported through <see cref="HostRateLimiter.RecordEscalation"/>.
+/// Each also counts as a challenge.
+/// </param>
 public sealed record HostStatistics(
     int Requests,
     IReadOnlyDictionary<int, int> ThrottleResponses,
     int Challenges,
     int Pauses,
-    int Retries)
+    int Retries,
+    int Escalations = 0)
 {
     /// <summary>Gets statistics with every count at zero.</summary>
-    public static HostStatistics Empty { get; } = new(0, new Dictionary<int, int>(), 0, 0, 0);
+    public static HostStatistics Empty { get; } = new(0, new Dictionary<int, int>(), 0, 0, 0, 0);
 
     /// <summary>Gets the throttle responses and the challenge pages together: every time the host blocked a request.</summary>
     public int Blocks => ThrottleResponses.Values.Sum() + Challenges;
