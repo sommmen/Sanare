@@ -110,8 +110,20 @@ internal sealed class SampleRuntime : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _runner.DisposeAsync().ConfigureAwait(false);
-        await _agents.DisposeAsync().ConfigureAwait(false);
-        await _browser.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _runner.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await _agents.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await _browser.DisposeAsync().ConfigureAwait(false);
+            }
+        }
     }
 }
