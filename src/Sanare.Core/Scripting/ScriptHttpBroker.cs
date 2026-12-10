@@ -15,6 +15,7 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
     private readonly Lock _gate = new();
     private string? _blocked;
     private Uri? _challengeUrl;
+    private long? _challengeToken;
 
     /// <summary>Gets why a call was refused or answered with a block, or <see langword="null"/> when none was.</summary>
     public string? Blocked
@@ -36,6 +37,18 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
             lock (_gate)
             {
                 return _challengeUrl;
+            }
+        }
+    }
+
+    /// <summary>Gets the token the limiter issued for the challenge behind <see cref="ChallengeUrl"/>, or <see langword="null"/> when there is none.</summary>
+    public long? ChallengeToken
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _challengeToken;
             }
         }
     }
@@ -84,14 +97,20 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
 
         if (detector?.Detect(new NavigationSnapshot(url, status, responseHeaders, null, text)) is { } reason)
         {
-            limiter?.RecordChallenge(url, retryAfter);
-            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.", url);
+            long? challengeToken = null;
+            if (limiter is not null)
+            {
+                limiter.RecordChallengeWithToken(url, retryAfter, out var token);
+                challengeToken = token;
+            }
+
+            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.", url, challengeToken);
         }
 
         return null;
     }
 
-    private string Block(string reason, Uri? challengeUrl = null)
+    private string Block(string reason, Uri? challengeUrl = null, long? challengeToken = null)
     {
         lock (_gate)
         {
@@ -99,6 +118,7 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
             {
                 _blocked = reason;
                 _challengeUrl = challengeUrl;
+                _challengeToken = challengeToken;
             }
         }
 

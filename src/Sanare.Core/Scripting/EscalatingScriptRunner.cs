@@ -114,7 +114,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
 
             if (challenge?.ChallengeUrl is { } challengeUrl)
             {
-                _limiter?.RecordEscalation(challengeUrl);
+                _limiter?.RecordEscalation(challengeUrl, challenge.ChallengeToken);
             }
 
             challenge = null;
@@ -137,7 +137,8 @@ public sealed class EscalatingScriptRunner : IScriptRunner
                     ScriptFailure.Throttled,
                     $"{(failures.Count == 0 ? "Every browser backend was" : "Every browser backend that could run was")} challenged ({string.Join(", ", challenged)}); the last said: {challenge.Message}",
                     challenge,
-                    challenge.ChallengeUrl);
+                    challenge.ChallengeUrl,
+                    challenge.ChallengeToken);
         }
 
         throw new AggregateException($"No browser backend could run the script (tried {string.Join(", ", _order)}).", failures);

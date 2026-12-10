@@ -142,7 +142,14 @@ public sealed class HostRateLimiter
     /// <param name="url">The URL that was requested.</param>
     /// <param name="retryAfter">The raw <c>Retry-After</c> header value of the response, if it had one.</param>
     /// <returns>The pause applied to the host.</returns>
-    public TimeSpan RecordChallenge(Uri url, string? retryAfter = null)
+    public TimeSpan RecordChallenge(Uri url, string? retryAfter = null) => RecordChallengeWithToken(url, retryAfter, out _);
+
+    /// <summary>Records a challenge like <see cref="RecordChallenge"/> and returns a token that identifies it.</summary>
+    /// <param name="url">The URL that was requested.</param>
+    /// <param name="retryAfter">The raw <c>Retry-After</c> header value of the response, if it had one.</param>
+    /// <param name="challengeToken">Identifies this challenge; pass it to <see cref="RecordEscalation"/> so only this challenge is rolled back.</param>
+    /// <returns>The pause applied to the host.</returns>
+    public TimeSpan RecordChallengeWithToken(Uri url, string? retryAfter, out long challengeToken)
     {
         var key = HostKey(url);
         lock (_gate)
@@ -159,6 +166,7 @@ public sealed class HostRateLimiter
             host.FailuresBeforeReset = 0;
             var pause = Pause(host, retryAfter);
             host.Version++;
+            challengeToken = host.Version;
             host.LastChallenge = host.LastChallenge is { } pending && pending.AppliedUntil > now
                 ? pending with { AppliedUntil = host.PausedUntil, Contested = true }
                 : new ChallengeUndo(pausedBefore, host.PausedUntil, failuresBefore, resetCountBefore, resetAtBefore, host.Version, false);
@@ -173,14 +181,20 @@ public sealed class HostRateLimiter
     /// before the challenge, for example from a 429, stays. The challenge itself stays counted, as does the pause it applied.
     /// </summary>
     /// <param name="url">The URL of the challenge page, as <see cref="Scripting.ScriptBrokenException.ChallengeUrl"/> reports it.</param>
-    public void RecordEscalation(Uri url)
+    /// <param name="challengeToken">
+    /// The token <see cref="RecordChallengeWithToken"/> returned for the challenge being escalated, as
+    /// <see cref="Scripting.ScriptBrokenException.ChallengeToken"/> reports it. Only that challenge is rolled back, so a run that
+    /// escalates late never removes the pause of a challenge another run recorded since. <see langword="null"/> takes back the
+    /// last challenge whichever it was.
+    /// </param>
+    public void RecordEscalation(Uri url, long? challengeToken = null)
     {
         var key = HostKey(url);
         lock (_gate)
         {
             var host = State(key);
             host.Escalations++;
-            if (host.LastChallenge is { } challenge)
+            if (host.LastChallenge is { } challenge && (challengeToken is null || challengeToken == challenge.Version))
             {
                 // Anything recorded since the challenge, including another run's challenge, belongs to someone else and stays.
                 if (!challenge.Contested && host.Version == challenge.Version)

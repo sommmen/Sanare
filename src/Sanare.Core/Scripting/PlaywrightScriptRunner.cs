@@ -150,7 +150,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         // A blocked HTTP call ends the run whatever the script made of the exception, so it is never repaired as a script bug.
         if (broker.Blocked is { } blocked)
         {
-            throw new ScriptBrokenException(ScriptFailure.Throttled, blocked, challengeUrl: broker.ChallengeUrl);
+            throw new ScriptBrokenException(ScriptFailure.Throttled, blocked, challengeUrl: broker.ChallengeUrl, challengeToken: broker.ChallengeToken);
         }
 
         if (response.Failure is { } failure)
@@ -241,11 +241,18 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         if (detector?.Detect(navigation) is { } reason)
         {
             navigation.Headers.TryGetValue("retry-after", out var challengeRetryAfter);
-            limiter?.RecordChallenge(navigation.Url, challengeRetryAfter);
+            long? challengeToken = null;
+            if (limiter is not null)
+            {
+                limiter.RecordChallengeWithToken(navigation.Url, challengeRetryAfter, out var token);
+                challengeToken = token;
+            }
+
             throw new ScriptBrokenException(
                 ScriptFailure.Throttled,
                 $"The site answered {navigation.Status} for {navigation.Url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.",
-                challengeUrl: navigation.Url);
+                challengeUrl: navigation.Url,
+                challengeToken: challengeToken);
         }
     }
 
