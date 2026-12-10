@@ -48,16 +48,17 @@ public sealed class ScriptHttp
             }
 
             var fetched = await _fetch(current, _cancellationToken).WaitAsync(_cancellationToken).ConfigureAwait(false);
-            if (fetched.Body.Length > MaxBodyBytes)
-            {
-                throw new InvalidOperationException($"The response from {current} is larger than {MaxBodyBytes} bytes.");
-            }
-
-            var text = Encoding.UTF8.GetString(fetched.Body);
+            var oversized = fetched.Body.Length > MaxBodyBytes;
+            var text = Encoding.UTF8.GetString(fetched.Body, 0, oversized ? Math.Min(fetched.Body.Length, ScriptProtocol.PageTextLimit * 4) : fetched.Body.Length);
             var blocked = await _gate.ReportAsync(current, fetched.Status, fetched.Headers, Truncate(text), _cancellationToken).ConfigureAwait(false);
             if (blocked is not null)
             {
                 throw new InvalidOperationException(blocked);
+            }
+
+            if (oversized)
+            {
+                throw new InvalidOperationException($"The response from {current} is larger than {MaxBodyBytes} bytes.");
             }
 
             if (fetched.Status is 301 or 302 or 303 or 307 or 308 && fetched.Headers.TryGetValue("location", out var location))
