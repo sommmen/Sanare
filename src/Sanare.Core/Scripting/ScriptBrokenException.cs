@@ -38,12 +38,23 @@ public enum ScriptFailure
 public sealed class ScriptBrokenException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="ScriptBrokenException"/> class.</summary>
-    public ScriptBrokenException(ScriptFailure failure, string message, Exception? innerException = null)
+    public ScriptBrokenException(ScriptFailure failure, string message, Exception? innerException = null, Uri? challengeUrl = null)
         : base(message, innerException)
     {
         Failure = failure;
+        ChallengeUrl = challengeUrl;
     }
 
     /// <summary>Gets why the script stopped producing data.</summary>
     public ScriptFailure Failure { get; }
+
+    /// <summary>
+    /// Gets the URL of the challenge or interstitial page an <see cref="Throttling.IChallengeDetector"/> recognised behind a
+    /// <see cref="ScriptFailure.Throttled"/> failure, which a stealthier browser backend may get past; <see langword="null"/> for
+    /// any other failure, including a plain 429 or 5xx status, which another browser would meet as well.
+    /// </summary>
+    public Uri? ChallengeUrl { get; }
+
+    /// <summary>Gets a value indicating whether the failure was a challenge page; see <see cref="ChallengeUrl"/>.</summary>
+    public bool Challenged => ChallengeUrl is not null;
 }

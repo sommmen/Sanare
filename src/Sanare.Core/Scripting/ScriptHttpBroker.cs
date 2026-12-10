@@ -12,10 +12,33 @@ namespace Sanare.Core.Scripting;
 /// </summary>
 internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetector? detector)
 {
+    private readonly Lock _gate = new();
     private string? _blocked;
+    private Uri? _challengeUrl;
 
     /// <summary>Gets why a call was refused or answered with a block, or <see langword="null"/> when none was.</summary>
-    public string? Blocked => Volatile.Read(ref _blocked);
+    public string? Blocked
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _blocked;
+            }
+        }
+    }
+
+    /// <summary>Gets the URL of the challenge page when the first block was a challenge, or <see langword="null"/> otherwise.</summary>
+    public Uri? ChallengeUrl
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _challengeUrl;
+            }
+        }
+    }
 
     public async Task<string?> HandleAsync(HttpMessage message, CancellationToken cancellationToken)
     {
@@ -62,15 +85,23 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
         if (detector?.Detect(new NavigationSnapshot(url, status, responseHeaders, null, text)) is { } reason)
         {
             limiter?.RecordChallenge(url, retryAfter);
-            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.");
+            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.", url);
         }
 
         return null;
     }
 
-    private string Block(string reason)
+    private string Block(string reason, Uri? challengeUrl = null)
     {
-        Interlocked.CompareExchange(ref _blocked, reason, null);
+        lock (_gate)
+        {
+            if (_blocked is null)
+            {
+                _blocked = reason;
+                _challengeUrl = challengeUrl;
+            }
+        }
+
         return reason;
     }
 }

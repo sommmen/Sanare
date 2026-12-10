@@ -6,6 +6,13 @@ namespace Sanare.Sample;
 /// <summary>Turns <c>--browser</c>, <c>--headed</c> and the rate limit flags into a launched browser.</summary>
 internal static class BrowserChoice
 {
+    /// <summary>
+    /// Returns whether <c>--browser</c>, or without it <c>SANARE_BROWSER</c>, names a backend or an order. A challenged page is
+    /// only retried on the next backend when the choice is left to <c>auto</c>.
+    /// </summary>
+    public static bool IsExplicit(CommandLine command) =>
+        !BrowserLauncher.IsAutomatic(command.Value("--browser") ?? Environment.GetEnvironmentVariable(BrowserLauncher.BackendVariable));
+
     public static IReadOnlyList<BrowserBackend> Order(CommandLine command)
     {
         if (command.Value("--browser") is not { } text)
@@ -80,11 +87,5 @@ internal static class BrowserChoice
     public static HostRateLimiter? Limiter(CommandLine command) =>
         RateLimits(command) is { } limits ? new HostRateLimiter(limits) : null;
 
-    public static BrowserBackend BackendOf(IBrowserSession session) => session switch
-    {
-        CloakBrowserSession => BrowserBackend.CloakBrowser,
-        ScraplingBrowserSession => BrowserBackend.Scrapling,
-        CamoufoxBrowserSession => BrowserBackend.Camoufox,
-        _ => BrowserBackend.External,
-    };
+    public static BrowserBackend BackendOf(IBrowserSession session) => BrowserLauncher.BackendOf(session);
 }

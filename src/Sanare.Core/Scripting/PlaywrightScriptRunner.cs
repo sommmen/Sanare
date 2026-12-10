@@ -27,6 +27,8 @@ namespace Sanare.Core.Scripting;
 /// a 200 is only found when an <see cref="IChallengeDetector"/> is given: it judges the page the script ended on, and a
 /// detected challenge pauses the host in the browser's <see cref="HostRateLimiter"/> like a 429 and ends the run as
 /// <see cref="ScriptFailure.Throttled"/> too, so it is never mistaken for a changed page that the agent should repair.
+/// The exception then reports the page in <see cref="ScriptBrokenException.ChallengeUrl"/>, which is what lets an
+/// <see cref="EscalatingScriptRunner"/> retry the run on the next browser backend.
 /// </para>
 /// <para>
 /// A script may also call <c>Http.GetJsonAsync(url)</c> (GET, JSON only). Playwright's request API runs in the driver, not
@@ -37,7 +39,7 @@ namespace Sanare.Core.Scripting;
 /// but a throttle status or challenge still ends the run as throttled.
 /// </para>
 /// </remarks>
-public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDetector? challengeDetector = null, HostRateLimiter? rateLimiter = null) : IAsyncDisposable
+public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDetector? challengeDetector = null, HostRateLimiter? rateLimiter = null) : IScriptRunner
 {
     /// <summary>Gets the detector that recognises a challenge page served with a 200, or <see langword="null"/> when none is applied.</summary>
     public IChallengeDetector? ChallengeDetector { get; } = challengeDetector;
@@ -76,11 +78,25 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         TimeSpan? timeout = null,
         CancellationToken cancellationToken = default)
     {
+        var run = await RunScriptAsync(script, url, schema, timeout, cancellationToken).ConfigureAwait(false);
+        return run.Data;
+    }
+
+    /// <summary>Runs <paramref name="script"/> against <paramref name="url"/> and returns its output checked against <paramref name="schema"/>, with the backend of this runner's browser.</summary>
+    /// <inheritdoc cref="RunAsync" path="/param"/>
+    /// <exception cref="ScriptBrokenException">The script no longer produces data for the schema, or the site blocked it.</exception>
+    public async Task<ScriptRun> RunScriptAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
         ArgumentNullException.ThrowIfNull(url);
 
         var output = await ExecuteAsync(script, url, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
-        return Validate(output, schema);
+        return new ScriptRun(Validate(output, schema), BrowserLauncher.BackendOf(browser));
     }
 
     internal static JsonElement Validate(string? output, JsonElement schema)
@@ -134,7 +150,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         // A blocked HTTP call ends the run whatever the script made of the exception, so it is never repaired as a script bug.
         if (broker.Blocked is { } blocked)
         {
-            throw new ScriptBrokenException(ScriptFailure.Throttled, blocked);
+            throw new ScriptBrokenException(ScriptFailure.Throttled, blocked, challengeUrl: broker.ChallengeUrl);
         }
 
         if (response.Failure is { } failure)
@@ -228,7 +244,8 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
             limiter?.RecordChallenge(navigation.Url, challengeRetryAfter);
             throw new ScriptBrokenException(
                 ScriptFailure.Throttled,
-                $"The site answered {navigation.Status} for {navigation.Url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.");
+                $"The site answered {navigation.Status} for {navigation.Url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.",
+                challengeUrl: navigation.Url);
         }
     }
 

@@ -146,11 +146,43 @@ public sealed class HostRateLimiter
         lock (_gate)
         {
             var host = State(key);
+            var pausedBefore = host.PausedUntil;
             host.Challenges++;
             var undoable = _time.GetUtcNow() - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
+            var failuresBefore = host.Failures;
             host.Failures = Math.Max(host.Failures, undoable) + 1;
             host.FailuresBeforeReset = 0;
-            return Pause(host, retryAfter);
+            var pause = Pause(host, retryAfter);
+            host.LastChallenge = new ChallengeUndo(pausedBefore, host.PausedUntil, failuresBefore);
+            return pause;
+        }
+    }
+
+    /// <summary>
+    /// Records that the challenge last reported for <paramref name="url"/>'s host is being retried on the next, stealthier
+    /// browser backend, for <see cref="HostStatistics.Escalations"/>, and takes back the pause and the backoff step that challenge
+    /// added unless something else was recorded for the host since, so the retry does not wait for a pause the cheaper backend's challenge caused. A pause that was already running
+    /// before the challenge, for example from a 429, stays. The challenge itself stays counted, as does the pause it applied.
+    /// </summary>
+    /// <param name="url">The URL of the challenge page, as <see cref="Scripting.ScriptBrokenException.ChallengeUrl"/> reports it.</param>
+    public void RecordEscalation(Uri url)
+    {
+        var key = HostKey(url);
+        lock (_gate)
+        {
+            var host = State(key);
+            host.Escalations++;
+            if (host.LastChallenge is { } challenge)
+            {
+                // Anything recorded since the challenge belongs to someone else and stays.
+                if (host.PausedUntil == challenge.AppliedUntil)
+                {
+                    host.PausedUntil = challenge.PausedBefore;
+                    host.Failures = challenge.FailuresBefore;
+                }
+
+                host.LastChallenge = null;
+            }
         }
     }
 
@@ -202,7 +234,8 @@ public sealed class HostRateLimiter
                 throttled,
                 _hosts.Values.Sum(host => host.Challenges),
                 _hosts.Values.Sum(host => host.Pauses),
-                _hosts.Values.Sum(host => host.Retries));
+                _hosts.Values.Sum(host => host.Retries),
+                _hosts.Values.Sum(host => host.Escalations));
         }
     }
 
@@ -258,7 +291,7 @@ public sealed class HostRateLimiter
     }
 
     private static HostStatistics Snapshot(HostState host) =>
-        new(host.Requests, new Dictionary<int, int>(host.ThrottleResponses), host.Challenges, host.Pauses, host.Retries);
+        new(host.Requests, new Dictionary<int, int>(host.ThrottleResponses), host.Challenges, host.Pauses, host.Retries, host.Escalations);
 
     private TimeSpan Backoff(int failures)
     {
@@ -328,6 +361,8 @@ public sealed class HostRateLimiter
         }
     }
 
+    private readonly record struct ChallengeUndo(DateTimeOffset PausedBefore, DateTimeOffset AppliedUntil, int FailuresBefore);
+
     private sealed record Reservation(HostState Host, DateTimeOffset Previous, DateTimeOffset Next);
 
     private sealed class HostState
@@ -351,5 +386,9 @@ public sealed class HostRateLimiter
         public int Pauses { get; set; }
 
         public int Retries { get; set; }
+
+        public int Escalations { get; set; }
+
+        public ChallengeUndo? LastChallenge { get; set; }
     }
 }

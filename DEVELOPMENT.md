@@ -92,6 +92,9 @@ again for up to 45 seconds (BrowserLauncher.SeatRetryTimeout). Pass your own ord
 backends; `LaunchAsync(BrowserBackend)` launches exactly one, and
 `CloakBrowserSession.LaunchAsync` retries a taken seat itself for up to 45 seconds
 (`seatRetryTimeout`, `TimeSpan.Zero` to fail at once) before it throws the license error.
+`EscalatingScriptRunner` builds on the same order for scripted extraction: when a run ends on a
+challenge page, it repeats the run on the next backend of the order (see
+[Escalating to a stealthier backend](#escalating-to-a-stealthier-backend)).
 Each CloakBrowser launch traces the Chromium build it runs (`CloakBrowserSession.BrowserVersion`). Scrapling and
 Camoufox use throwaway profiles, so any number can run side by side.
 CDP endpoints also work with Playwright's `connect_over_cdp`, Scrapling's
@@ -236,10 +239,15 @@ The limiter also counts what it did, per host: `GetStatistics(url)`,
 `GetAllStatistics()` and `GetTotalStatistics()` return `HostStatistics` with the page
 loads admitted (`Requests`, which include the loads an agent makes while it writes or
 repairs a script, because every document request claims a turn), the throttle
-responses by status, the challenge pages, the pauses applied and the retries
+responses by status, the challenge pages, the pauses applied, the retries
 (`BrowserThrottle.GotoAsync` counts its own; other callers report theirs with
-`RecordRetry`). A navigation answered locally with a 429 because the host is paused
+`RecordRetry`) and the escalations (`EscalatingScriptRunner` reports a challenged run it
+repeats on the next backend with `RecordEscalation`). A navigation answered locally with a 429 because the host is paused
 was not admitted and is not counted as a request.
+
+A challenge that a stealthier browser backend may get past can be retried there;
+the retry and its effect on the pause and on these counts (`HostStatistics.Escalations`) are described under
+[Escalating to a stealthier backend](#escalating-to-a-stealthier-backend).
 
 A challenge or interstitial page is often served with a 200, so the status alone
 does not show it. `PlaywrightScriptRunner` takes an optional `IChallengeDetector`
@@ -311,6 +319,56 @@ each request arrived, and drive it from both Playwright and the agent-browser
 CLI. Install the browser once with
 `pwsh .a/bin/Sanare.Core.Tests.Integration/debug/playwright.ps1 install chromium`;
 the agent-browser tests skip when the CLI is not on `PATH`, and CI installs it globally so they run on every pull request. `BackendThrottleTests` repeats the pacing and cross-surface checks on the launched CloakBrowser and Scrapling sessions, and skips a backend that is not installed.
+
+### Escalating to a stealthier backend
+
+A cheap backend is enough for most sites, and a stealthier one costs more (a
+license seat, a slower start, a fresh Camoufox per run). `EscalatingScriptRunner`
+(`src/Sanare.Core/Scripting`) therefore runs a script on the first backend of an
+ordered list and, when that page is a challenge or interstitial, repeats the same
+run once on the next one. It implements `IScriptRunner`, as `PlaywrightScriptRunner`
+does, so `ScriptedExtractor` and `ExtractionScriptAuthor` take either; the authoring
+flow escalates in its `run_script` and `submit_script` runs the same way. Build it
+with `EscalatingScriptRunner.For(browser, order, headless, limiter, detector)` around
+the browser `BrowserLauncher.LaunchAsync` returned: it starts at that browser's backend
+and launches the later ones of `order` on first use, with the same limiter, keeping
+them until the runner is disposed. The sample does this unless a backend is chosen
+(below).
+
+- **What escalates.** Only a challenge: a page the `IChallengeDetector` recognised
+  (`ScriptBrokenException.ChallengeUrl` is set), including a challenge body returned
+  to `Http.GetJsonAsync`. A 429, 403 or 5xx status, a script error, a timeout and
+  bad output end the run as before, because another browser would meet them too. Without a detector
+  nothing escalates.
+- **Order.** `BrowserLauncher.DefaultOrder` (CloakBrowser, Scrapling, Camoufox), starting at the
+  backend that launched, so a skipped or missing CloakBrowser starts the order at Scrapling.
+  A backend that cannot start is skipped at escalation time.
+- **An explicit choice is never escalated away from.** `SANARE_BROWSER` (or the sample's
+  `--browser`) set to anything but `auto` is a choice: the sample then uses a plain
+  `PlaywrightScriptRunner`. Library callers choose by what they construct.
+- **Bounded cost.** Each backend runs the script at most once per run, in order, so a
+  run takes at most one escalation step per backend and never loops. When the last
+  backend is challenged too, the run ends as `ScriptFailure.Throttled`, naming the
+  backends that were challenged, which `ScriptedExtractor` throws without a repair.
+  A challenge on the only (or last) backend is not retried.
+- **The pause.** The challenge on the cheaper backend pauses the host in the shared
+  `HostRateLimiter`, which would make the stealthier backend wait for a pause it did
+  not cause. Before the next backend starts, `RecordEscalation(url)` takes that
+  challenge's pause and backoff step back, so the retry starts at once (the pacing
+  by `MinDelay` still applies). The challenge stays counted in
+  `HostStatistics.Challenges`, and the escalation in `HostStatistics.Escalations`.
+  A pause that was already running (a 429, say) is kept, as is anything recorded for the
+  host after the challenge. The last backend's challenge pauses the host as usual.
+- **Which backend served the page.** `ScriptedExtraction<T>.Backend` (stored,
+  authored or repaired) and `AuthoredScript.Backend` name the backend that finally served it;
+  the sample prints `served by <backend>` in its result line.
+
+Limits: every run starts again on the first backend, so a site that always challenges
+it costs an extra run each time (reorder the list to skip it). The agent's own
+browsing while it writes a script, through agent-browser, stays on the backend that
+launched and has no challenge detection; only the script runs escalate. A script
+written while escalated runs on the first backend again later. Camoufox, last in the default
+order, launches a fresh browser per run, as in any scripted run.
 
 ## Integration tests
 

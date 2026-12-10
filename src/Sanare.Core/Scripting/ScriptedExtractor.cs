@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 
 namespace Sanare.Core.Scripting;
@@ -33,6 +34,10 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
     /// <summary>Gets the script's health after this extraction: whether its fields are still filled and valid as often as they used to be; see <see cref="ScriptHealthStore"/>.</summary>
     /// <remarks>Set on every result <see cref="ScriptedExtractor"/> returns; <see cref="ScriptHealth.Healthy"/> when built elsewhere or when the health history could not be written.</remarks>
     public ScriptHealth Health { get; init; } = ScriptHealth.Healthy;
+
+    /// <summary>Gets the browser backend that finally served the page: the one the script ran on, or the one the authored script was accepted on. After an escalation (see <see cref="EscalatingScriptRunner"/>) it is not the first backend tried.</summary>
+    /// <remarks><see langword="null"/> when built elsewhere.</remarks>
+    public BrowserBackend? Backend { get; init; }
 }
 
 /// <summary>
@@ -45,7 +50,7 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 /// A script that keeps returning data but fills a field far less often than it used to (see <see cref="ScriptHealth"/>) is
 /// rewritten on the next extraction once <see cref="ScriptRepairPolicy"/> allows it, and the rewrite must fill the decayed fields again.
 /// </summary>
-public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
+public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
 {
     private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
@@ -78,7 +83,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
             ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
-        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health };
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend };
     }
 
     /// <summary>Extracts data matching an arbitrary JSON <paramref name="schema"/> from <paramref name="url"/>.</summary>
@@ -292,10 +297,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         string? template,
         CancellationToken cancellationToken)
     {
-        var data = await runner.RunAsync(stored.Script, url, schema, timeout: null, cancellationToken).ConfigureAwait(false);
+        var run = await runner.RunScriptAsync(stored.Script, url, schema, timeout: null, cancellationToken).ConfigureAwait(false);
         RecordVerification(url, schema, template);
-        var quality = JsonSchemaChecker.Observe(data, schema, _health.Rules);
-        return new ScriptedExtraction<JsonElement>(data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url) };
+        var quality = JsonSchemaChecker.Observe(run.Data, schema, _health.Rules);
+        return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend };
     }
 
     // The data is already extracted; a health history that cannot be read or written must not fail the extraction.
@@ -378,6 +383,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, PlaywrightS
         {
             Quality = quality,
             Health = RecordHealth(saved, quality, url),
+            Backend = authored.Backend,
         };
     }
 }

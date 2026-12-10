@@ -86,6 +86,7 @@ public class ScriptHttpBrokerTests
         var blocked = await broker.HandleAsync(Report(200, "Just a moment... verify you are a human"), TestContext.Current.CancellationToken);
 
         Assert.Contains("challenge", blocked, StringComparison.Ordinal);
+        Assert.Equal(Api, broker.ChallengeUrl);
         Assert.Equal(1, limiter.GetStatistics(Api).Challenges);
         Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Api));
     }
