@@ -28,6 +28,14 @@ namespace Sanare.Core.Scripting;
 /// detected challenge pauses the host in the browser's <see cref="HostRateLimiter"/> like a 429 and ends the run as
 /// <see cref="ScriptFailure.Throttled"/> too, so it is never mistaken for a changed page that the agent should repair.
 /// </para>
+/// <para>
+/// A script may also call <c>Http.GetJsonAsync(url)</c> (GET, JSON only). Playwright's request API runs in the driver, not
+/// in the browser, so the browser's navigation interception never sees it; the host process therefore asks this runner
+/// before and after each call. The call waits for its host's turn on the <see cref="RateLimiter"/> and is counted there,
+/// its status is recorded, and a 429, 403, 5xx or challenge body pauses the host and ends the run as
+/// <see cref="ScriptFailure.Throttled"/>. Without a limiter (a browser that is not throttled and none passed in) calls are not paced,
+/// but a throttle status or challenge still ends the run as throttled.
+/// </para>
 /// </remarks>
 public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDetector? challengeDetector = null, HostRateLimiter? rateLimiter = null) : IAsyncDisposable
 {
@@ -118,9 +126,16 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
         var throttleResponsesBefore = RateLimiter?.GetAllStatistics();
         var pausedBefore = RateLimiter is not null && LimiterOf(browser) == RateLimiter && RateLimiter.Cooldown(url) > RateLimiter.Options.MaxHold;
-        var response = await ScriptProcess.RunAsync(request, timeout, cancellationToken).ConfigureAwait(false);
+        var broker = new ScriptHttpBroker(RateLimiter, ChallengeDetector);
+        var response = await ScriptProcess.RunAsync(request, broker, timeout, cancellationToken).ConfigureAwait(false);
         // A browser that holds a paused host answers locally with a 429 the site never sent, which must not extend the pause.
         var reportThrottleStatus = RateLimiter is not null && throttleResponsesBefore is not null && !pausedBefore && !ThrottleResponseRecorded(throttleResponsesBefore, Snapshot(response)?.Url);
+
+        // A blocked HTTP call ends the run whatever the script made of the exception, so it is never repaired as a script bug.
+        if (broker.Blocked is { } blocked)
+        {
+            throw new ScriptBrokenException(ScriptFailure.Throttled, blocked);
+        }
 
         if (response.Failure is { } failure)
         {

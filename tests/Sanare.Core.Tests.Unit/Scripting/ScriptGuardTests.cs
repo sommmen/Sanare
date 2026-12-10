@@ -37,6 +37,17 @@ public class ScriptGuardTests
         Assert.NotEmpty(PlaywrightScriptRunner.Compile("dynamic page = Page; return page.Url;"));
 
     [Fact]
+    public void Compile_AllowsJsonGetWrapper() =>
+        Assert.Empty(PlaywrightScriptRunner.Compile("var response = await Http.GetJsonAsync(Url); return response.Body.GetRawText();"));
+
+    [Theory]
+    [InlineData("var request = Page.APIRequest; return \"{}\";")]
+    [InlineData("var context = Page.Context; return \"{}\";")]
+    [InlineData("IAPIRequestContext request = null; return \"{}\";")]
+    public void Compile_StillRefusesPlaywrightRequestAccess(string script) =>
+        Assert.NotEmpty(PlaywrightScriptRunner.Compile(script));
+
+    [Fact]
     public void Compile_AllowsTypicalExtractionCode() =>
         Assert.Empty(PlaywrightScriptRunner.Compile("""
             await Page.GotoAsync(Url);
