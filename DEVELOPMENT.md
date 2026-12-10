@@ -117,7 +117,7 @@ script, with no model tokens spent.
    runs it once more and accepts it only if its output matches the schema.
 3. `PlaywrightScriptRunner` starts a `Sanare.ScriptHost` process, which attaches
    Playwright to the browser session over CDP and runs the script there (Roslyn
-   scripting, globals `Page`, `Url`, `CancellationToken`); the runner then checks
+   scripting, globals `Page`, `Url`, `CancellationToken` and `Http`); the runner then checks
    its JSON output against the schema. Playwright cannot attach to Camoufox
    (WebDriver BiDi), so for a `CamoufoxBrowserSession` the host instead launches a
    second Camoufox through Playwright's Firefox launcher, with the session's
@@ -167,7 +167,21 @@ a blocking call) cannot outlive the run. Because the agent writes scripts while
 reading untrusted pages, `PlaywrightScriptRunner.Compile` also refuses any script
 that touches an API outside an allow-list (Playwright, text, JSON, regex, LINQ,
 collections and basic value types): no file, process, network, reflection or
-environment access, no `dynamic`, unsafe code, `#r` or `#load`. The host still
+environment access, no `dynamic`, unsafe code, `#r` or `#load`. The one network
+exception is the `Http` global: `await Http.GetJsonAsync(url)` sends a GET to an
+`http` or `https` URL and returns `HttpJson` (`Status`, and `Body` as a
+`JsonElement`), so a schema can be filled from the JSON endpoint a page itself
+uses. It goes through the browser context's Playwright request API, so the cookies
+and storage the page set apply, and nothing else is reachable: no other verb, no
+custom headers, no cookie access. Bodies over 2 MB fail, redirects are followed
+(at most 5, each hop paced on its own host), a 2xx answer that is not JSON fails,
+and a non-2xx answer is returned with an undefined `Body` unless it is a throttle
+status. The call is bounded by the script's timeout and `CancellationToken`.
+`ScriptGuard` still refuses `APIRequest*`, `Context` and the other request types
+wholesale; only this wrapper reaches them. Extraction health and required-field
+rules apply unchanged to data filled this way, and the author prompt tells the
+agent to prefer a JSON endpoint seen in the page's network traffic over driving
+the UI. See Rate limiting for how the calls are paced. The host still
 runs as the current user, so this limits what a script can reach and for how
 long but is not an operating-system sandbox; run Sanare in a container or as a
 low-privilege account where scripts must be fully contained, and only run
@@ -237,6 +251,20 @@ reported to the browser's limiter with `RecordChallenge` (the same pause as a 42
 the backoff keeps doubling instead of being reset by the 200) and the run ends as
 `ScriptFailure.Throttled`, so it is never mistaken for a changed page. The runner
 uses the limiter of its browser session unless one is passed in.
+
+A script's `Http.GetJsonAsync` calls are paced by the same limiter although they
+bypass `BrowserThrottle`: Playwright's request API is performed by the Playwright
+driver, not by the browser's network stack, so the CDP interception (and the
+Firefox extension) never sees it. The script host therefore asks the Sanare
+process over its standard streams (`ScriptHttpBroker`) before each request, which
+claims a turn on the limiter (counted in `HostStatistics.Requests` like a page
+load), and again with the response, which records the status and runs the
+`IChallengeDetector` on the first characters of the body. A 429, 403, 5xx or a
+challenge pauses the host for every surface and ends the run as
+`ScriptFailure.Throttled` even if the script catches the exception, so it is never
+repaired as a script bug. A host paused for longer than `MaxHold` refuses the call
+without sending it. Without any limiter the calls are not paced, but a throttle
+status or challenge still ends the run.
 
 The browser has two drivers that work differently: Playwright scripts
 (`PlaywrightScriptRunner`, attached over CDP from this process), and the

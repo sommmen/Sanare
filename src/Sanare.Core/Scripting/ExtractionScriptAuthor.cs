@@ -280,6 +280,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
           IPage Page                  - a fresh Microsoft.Playwright page; navigate it yourself
           string Url                  - the URL to extract from
           CancellationToken CancellationToken
+          ScriptHttp Http             - Http.GetJsonAsync(url) sends a GET (http or https only) and returns HttpJson with
+                                        int Status and JsonElement Body; it shares the page's cookies
         Imported namespaces: System, System.Collections.Generic, System.Globalization, System.Linq, System.Text.Json,
         System.Text.RegularExpressions, System.Threading.Tasks, Microsoft.Playwright.
         The script must end by returning the result as a JSON string matching the schema, for example:
@@ -300,9 +302,13 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         - Prefer stable selectors: semantic tags, ids, labels and visible text patterns, not long CSS chains.
         - Parse numbers and booleans in the script (CultureInfo.InvariantCulture) so the JSON types match the schema.
         - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
-        - Only use Page and the imported text, JSON, regex, LINQ and collection APIs. Anything else (files, processes,
-          network, reflection, Environment, Type, Console, dynamic, unsafe code, #r/#load) is rejected when the script
-          is compiled.
+        - If the page's own network traffic shows a JSON endpoint that returns the data (watch the requests the page makes
+          while it loads), prefer Http.GetJsonAsync on it over driving the UI. Load the page first when the endpoint needs
+          the cookies it sets. Http is GET and JSON only, answers over 2 MB fail, and its calls are rate limited like page
+          loads, so call it sparingly. The result must still fill every required field.
+        - Only use Page, Http and the imported text, JSON, regex, LINQ and collection APIs. Anything else (files, processes,
+          other network access such as HttpClient or Page.APIRequest, reflection, Environment, Type, Console, dynamic,
+          unsafe code, #r/#load) is rejected when the script is compiled.
         - Page loads are rate limited per site. If a page or run_script reports 429 Too Many Requests, 403 Forbidden or
           a 5xx error, do not reload at once: wait the seconds the page advises (otherwise 10) with the agent-browser
           wait tool, then try again, at most three times. Such an error says nothing about whether your script works.

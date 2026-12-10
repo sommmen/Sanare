@@ -26,14 +26,14 @@ internal static class ScriptProcess
         "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "DOTNET_ROOT", "DOTNET_ROOT(x86)", "DOTNET_HOST_PATH", "LANG", "LC_ALL",
     ];
 
-    public static async Task<ScriptResponse> RunAsync(ScriptRequest request, TimeSpan timeout, CancellationToken cancellationToken)
+    public static async Task<ScriptResponse> RunAsync(ScriptRequest request, ScriptHttpBroker broker, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var workingDirectory = Path.Combine(Path.GetTempPath(), $"sanare-script-{Guid.NewGuid():N}");
         Directory.CreateDirectory(workingDirectory);
         try
         {
             using var process = Start(workingDirectory);
-            return await RunAsync(process, request, timeout, cancellationToken).ConfigureAwait(false);
+            return await RunAsync(process, request, broker, timeout, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -41,14 +41,26 @@ internal static class ScriptProcess
         }
     }
 
-    private static async Task<ScriptResponse> RunAsync(Process process, ScriptRequest request, TimeSpan timeout, CancellationToken cancellationToken)
+    private static async Task<ScriptResponse> RunAsync(Process process, ScriptRequest request, ScriptHttpBroker broker, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var output = new StringBuilder();
         var errors = new StringBuilder();
-        process.OutputDataReceived += (_, args) => Append(output, args.Data);
+        var replies = new SemaphoreSlim(1);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var runToken = deadline.Token;
+        process.OutputDataReceived += (_, args) =>
+        {
+            if (args.Data is { } line && line.StartsWith(ScriptProtocol.HttpMarker, StringComparison.Ordinal))
+            {
+                _ = AnswerHttpAsync(process, broker, line[ScriptProtocol.HttpMarker.Length..], replies, runToken);
+            }
+            else
+            {
+                Append(output, args.Data);
+            }
+        };
         process.ErrorDataReceived += (_, args) => Append(errors, args.Data);
 
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout == Timeout.InfiniteTimeSpan || timeout > MaxTimeout ? Timeout.InfiniteTimeSpan : timeout + Grace);
         try
         {
@@ -58,8 +70,7 @@ internal static class ScriptProcess
                 process.BeginErrorReadLine();
                 try
                 {
-                    await process.StandardInput.WriteAsync(JsonSerializer.Serialize(request).AsMemory(), deadline.Token).ConfigureAwait(false);
-                    process.StandardInput.Close();
+                    await WriteLineAsync(process, replies, JsonSerializer.Serialize(request), deadline.Token).ConfigureAwait(false);
                 }
                 catch (IOException)
                 {
@@ -89,6 +100,62 @@ internal static class ScriptProcess
             {
                 await KillAsync(process).ConfigureAwait(false);
             }
+        }
+    }
+
+    // The host waits for these answers while the script runs, so they are written as they arrive and never after it exits.
+    private static async Task AnswerHttpAsync(Process process, ScriptHttpBroker broker, string json, SemaphoreSlim writer, CancellationToken cancellationToken)
+    {
+        HttpMessage? message;
+        try
+        {
+            message = JsonSerializer.Deserialize<HttpMessage>(json);
+        }
+        catch (JsonException)
+        {
+            return;
+        }
+
+        if (message is null)
+        {
+            return;
+        }
+
+        string? blocked;
+        try
+        {
+            blocked = await broker.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            blocked = $"The script HTTP call could not be checked: {exception.GetType().Name}: {exception.Message}";
+        }
+
+        try
+        {
+            await WriteLineAsync(process, writer, JsonSerializer.Serialize(new HttpReply(message.Id, blocked)), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is OperationCanceledException or IOException or ObjectDisposedException or InvalidOperationException)
+        {
+            // The host ended or was killed before it read the answer.
+        }
+    }
+
+    private static async Task WriteLineAsync(Process process, SemaphoreSlim writer, string line, CancellationToken cancellationToken)
+    {
+        await writer.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await process.StandardInput.WriteLineAsync(line.AsMemory(), cancellationToken).ConfigureAwait(false);
+            await process.StandardInput.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            writer.Release();
         }
     }
 

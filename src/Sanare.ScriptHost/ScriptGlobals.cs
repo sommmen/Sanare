@@ -5,12 +5,16 @@ namespace Sanare.ScriptHost;
 /// <summary>The globals an extraction script sees. Members are referenced directly, for example <c>Page.GotoAsync(Url)</c>.</summary>
 public sealed class ScriptGlobals
 {
-    internal ScriptGlobals(IPage page, string url, CancellationToken cancellationToken)
+    internal ScriptGlobals(IPage page, string url, CancellationToken cancellationToken, ScriptHttp http)
     {
         Page = page;
         Url = url;
         CancellationToken = cancellationToken;
+        Http = http;
     }
+
+    /// <summary>Gets the GET-JSON client: calls share the page's cookies and are paced like page loads.</summary>
+    public ScriptHttp Http { get; }
 
     /// <summary>Gets a fresh Playwright page in the stealth browser. The script navigates it itself.</summary>
     public IPage Page { get; }

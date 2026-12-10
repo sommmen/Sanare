@@ -58,9 +58,39 @@ internal sealed record ScriptResponse(
     string? PageTitle = null,
     string? PageText = null);
 
+/// <summary>
+/// A script's HTTP call asking the host application for a decision, written as one JSON line after
+/// <see cref="ScriptProtocol.HttpMarker"/> on the host's standard output; the application answers with an <see cref="HttpReply"/> line on standard input.
+/// </summary>
+/// <param name="Id">Matches the reply to the message.</param>
+/// <param name="Kind"><see cref="Admit"/> before the request is sent, <see cref="Report"/> once the response is in.</param>
+/// <param name="Url">The URL requested.</param>
+/// <param name="Status">The response status of a report.</param>
+/// <param name="Headers">The response headers of a report.</param>
+/// <param name="Text">The first <see cref="ScriptProtocol.PageTextLimit"/> characters of the response body of a report.</param>
+internal sealed record HttpMessage(
+    int Id,
+    string Kind,
+    string Url,
+    int? Status = null,
+    IReadOnlyDictionary<string, string>? Headers = null,
+    string? Text = null)
+{
+    public const string Admit = "admit";
+
+    public const string Report = "report";
+}
+
+/// <summary>The application's decision on an <see cref="HttpMessage"/>.</summary>
+/// <param name="Id">The <see cref="HttpMessage.Id"/> answered.</param>
+/// <param name="Blocked">Why the call must stop, or <see langword="null"/> to go on.</param>
+internal sealed record HttpReply(int Id, string? Blocked);
+
 internal static class ScriptProtocol
 {
     public const string ResultMarker = "SANARE-SCRIPT-RESULT:";
+
+    public const string HttpMarker = "SANARE-HTTP:";
 
     public const int PageTextLimit = 4000;
 }
