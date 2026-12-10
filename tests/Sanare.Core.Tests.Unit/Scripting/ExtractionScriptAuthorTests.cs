@@ -28,6 +28,14 @@ public class ExtractionScriptAuthorTests
     }
 
     [Fact]
+    public void Instructions_DescribeTheHttpGlobalAndPreferAJsonEndpointOverTheUi()
+    {
+        Assert.Contains("Http.GetJsonAsync(url)", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.Contains("prefer Http.GetJsonAsync on it over driving the UI", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.DoesNotContain("network, reflection", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildPrompt_ForANewScriptMentionsNoPreviousScript()
     {
         var prompt = ExtractionScriptAuthor.BuildPrompt(Url, SchemaJson.Create<Product>(), previousFailure: null);

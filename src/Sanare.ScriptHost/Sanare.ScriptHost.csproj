@@ -12,6 +12,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="Sanare.Core" />
+    <InternalsVisibleTo Include="Sanare.Core.Tests.Unit" />
   </ItemGroup>
 
 </Project>

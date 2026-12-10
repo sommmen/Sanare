@@ -4,7 +4,7 @@ namespace Sanare.Core.Throttling;
 /// <param name="Requests">
 /// The page loads admitted: every document request (top-level pages and frames) that claimed a turn, whoever made it, so
 /// the loads an agent makes while it writes or repairs a script count as well. A load answered locally with a 429 because
-/// the host was paused is not admitted and not counted.
+/// the host was paused is not admitted and not counted. A script's <c>Http.GetJsonAsync</c> call claims a turn too and counts as one.
 /// </param>
 /// <param name="ThrottleResponses">How often each throttle status (429, 403 or a 5xx) was answered, by status code.</param>
 /// <param name="Challenges">

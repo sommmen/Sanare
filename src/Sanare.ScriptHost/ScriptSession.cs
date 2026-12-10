@@ -14,7 +14,7 @@ internal static class ScriptSession
 
     private static readonly TimeSpan ExtensionStartLimit = TimeSpan.FromSeconds(30);
 
-    public static async Task<ScriptResponse> RunAsync(ScriptRequest request)
+    public static async Task<ScriptResponse> RunAsync(ScriptRequest request, IHttpGate gate)
     {
         var errors = ScriptCompiler.Prepare(request.Script, out var prepared);
         if (errors.Count > 0)
@@ -45,7 +45,7 @@ internal static class ScriptSession
                 return Failed(HostFailure.Runtime, $"The browser could not open a page: {exception.Message}");
             }
 
-            return await RunScriptAsync(context, prepared, request, timeout, deadline.Token).ConfigureAwait(false);
+            return await RunScriptAsync(context, prepared, request, gate, timeout, deadline.Token).ConfigureAwait(false);
         }
         finally
         {
@@ -120,7 +120,7 @@ internal static class ScriptSession
         _ => throw new InvalidOperationException($"A Firefox pref value of kind {value.ValueKind} is not supported; use a boolean, number or string."),
     };
 
-    private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, TimeSpan timeout, CancellationToken deadline)
+    private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, IHttpGate gate, TimeSpan timeout, CancellationToken deadline)
     {
         IResponse? navigation = null;
         IPage? page = null;
@@ -140,7 +140,9 @@ internal static class ScriptSession
                     navigation = response;
                 }
             };
-            var globals = new ScriptGlobals(page, request.Url, deadline);
+            var requestTimeout = (float)Math.Min(timeout.TotalMilliseconds, 15_000);
+            var http = new ScriptHttp((url, token) => FetchAsync(context, url, requestTimeout, token), gate, deadline);
+            var globals = new ScriptGlobals(page, request.Url, deadline, http);
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)
                 .WaitAsync(deadline).ConfigureAwait(false);
@@ -153,6 +155,24 @@ internal static class ScriptSession
         catch (Exception exception)
         {
             return await WithNavigationAsync(Failed(HostFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}"), request, page, navigation).ConfigureAwait(false);
+        }
+    }
+
+    // Redirects are followed by ScriptHttp itself so every hop is paced on its own host; the context shares the page's cookies.
+    private static async Task<HttpFetch> FetchAsync(IBrowserContext context, Uri url, float timeout, CancellationToken cancellationToken)
+    {
+        var response = await context.APIRequest.GetAsync(url.AbsoluteUri, new APIRequestContextOptions { MaxRedirects = 0, FailOnStatusCode = false, Timeout = timeout })
+            .WaitAsync(cancellationToken).ConfigureAwait(false);
+        await using (response.ConfigureAwait(false))
+        {
+            var headers = new Dictionary<string, string>(response.Headers, StringComparer.OrdinalIgnoreCase);
+            if (headers.TryGetValue("content-length", out var length) && long.TryParse(length, out var size) && size > ScriptHttp.MaxBodyBytes)
+            {
+                throw new InvalidOperationException($"The response from {url} is larger than {ScriptHttp.MaxBodyBytes} bytes.");
+            }
+
+            var body = await response.BodyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
+            return new HttpFetch(response.Status, headers, body);
         }
     }
 
