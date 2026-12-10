@@ -12,7 +12,7 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, PlaywrightScriptRunner runner)
+public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, IScriptRunner runner)
 {
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";
@@ -69,7 +69,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                var data = (await runner.RunScriptAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false)).Data;
                 blocked = null;
                 return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
@@ -101,14 +101,15 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = await runner.RunAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                var run = await runner.RunScriptAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                var data = run.Data;
                 blocked = null;
                 if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
                 }
 
-                accepted = new AuthoredScript(script, data);
+                accepted = new AuthoredScript(script, data, Backend: run.Backend);
                 return "accepted";
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
@@ -190,7 +191,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
                 try
                 {
-                    data = await runner.RunAsync(script, referenceUri, schema, timeout: null, cancellationToken).ConfigureAwait(false);
+                    data = (await runner.RunScriptAsync(script, referenceUri, schema, timeout: null, cancellationToken).ConfigureAwait(false)).Data;
                 }
                 catch (ScriptBrokenException)
                 {
@@ -324,7 +325,8 @@ internal sealed record DecayedPath(string Path, string? ReferenceUrl);
 /// <param name="Script">The script source.</param>
 /// <param name="SampleData">The data the script extracted when it was accepted.</param>
 /// <param name="Usage">The model usage of the authoring run, when the harness reports it.</param>
-public sealed record AuthoredScript(string Script, JsonElement SampleData, UsageDetails? Usage = null);
+/// <param name="Backend">The browser backend that served the page when the script was accepted.</param>
+public sealed record AuthoredScript(string Script, JsonElement SampleData, UsageDetails? Usage = null, BrowserBackend? Backend = null);
 
 /// <summary>Thrown when the agent finishes without submitting a script that works.</summary>
 public sealed class ScriptAuthoringException : InvalidOperationException

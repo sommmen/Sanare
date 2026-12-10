@@ -12,10 +12,46 @@ namespace Sanare.Core.Scripting;
 /// </summary>
 internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetector? detector)
 {
+    private readonly Lock _gate = new();
     private string? _blocked;
+    private Uri? _challengeUrl;
+    private long? _challengeToken;
 
     /// <summary>Gets why a call was refused or answered with a block, or <see langword="null"/> when none was.</summary>
-    public string? Blocked => Volatile.Read(ref _blocked);
+    public string? Blocked
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _blocked;
+            }
+        }
+    }
+
+    /// <summary>Gets the URL of the challenge page when the first block was a challenge, or <see langword="null"/> otherwise.</summary>
+    public Uri? ChallengeUrl
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _challengeUrl;
+            }
+        }
+    }
+
+    /// <summary>Gets the token the limiter issued for the challenge behind <see cref="ChallengeUrl"/>, or <see langword="null"/> when there is none.</summary>
+    public long? ChallengeToken
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _challengeToken;
+            }
+        }
+    }
 
     public async Task<string?> HandleAsync(HttpMessage message, CancellationToken cancellationToken)
     {
@@ -61,16 +97,31 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
 
         if (detector?.Detect(new NavigationSnapshot(url, status, responseHeaders, null, text)) is { } reason)
         {
-            limiter?.RecordChallenge(url, retryAfter);
-            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.");
+            long? challengeToken = null;
+            if (limiter is not null)
+            {
+                limiter.RecordChallengeWithToken(url, retryAfter, out var token);
+                challengeToken = token;
+            }
+
+            return Block($"The site answered {status} for {url} but served a challenge page instead of content ({reason}); it is blocking requests, so try again later.", url, challengeToken);
         }
 
         return null;
     }
 
-    private string Block(string reason)
+    private string Block(string reason, Uri? challengeUrl = null, long? challengeToken = null)
     {
-        Interlocked.CompareExchange(ref _blocked, reason, null);
+        lock (_gate)
+        {
+            if (_blocked is null)
+            {
+                _blocked = reason;
+                _challengeUrl = challengeUrl;
+                _challengeToken = challengeToken;
+            }
+        }
+
         return reason;
     }
 }

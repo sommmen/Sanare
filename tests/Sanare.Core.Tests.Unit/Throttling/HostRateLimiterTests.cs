@@ -454,6 +454,69 @@ public class HostRateLimiterTests
         Assert.Throws<ArgumentOutOfRangeException>(() => new HostRateLimiter(Options with { MaxBackoff = TimeSpan.FromSeconds(1) }));
     }
 
+    [Fact]
+    public void RecordEscalation_CountsTheEscalationAndTakesBackThePauseTheChallengeApplied()
+    {
+        var limiter = new HostRateLimiter(Options with { Jitter = TimeSpan.Zero }, _time);
+        limiter.RecordChallenge(Shop);
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Shop));
+
+        limiter.RecordEscalation(Shop);
+
+        var statistics = limiter.GetStatistics(Shop);
+        Assert.Equal(TimeSpan.Zero, limiter.Cooldown(Shop));
+        Assert.Equal(1, statistics.Escalations);
+        Assert.Equal(1, statistics.Challenges);
+        Assert.Equal(1, statistics.Pauses);
+        Assert.Equal(1, limiter.GetTotalStatistics().Escalations);
+    }
+
+    [Fact]
+    public void RecordEscalation_TakesBackTheBackoffStepSoTheNextChallengeStartsOverAtTheBase()
+    {
+        var limiter = new HostRateLimiter(Options with { Jitter = TimeSpan.Zero }, _time);
+        limiter.RecordChallenge(Shop);
+        limiter.RecordEscalation(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.RecordChallenge(Shop));
+    }
+
+    [Fact]
+    public void RecordEscalation_KeepsAPauseThatWasAlreadyRunning()
+    {
+        var limiter = new HostRateLimiter(Options with { Jitter = TimeSpan.Zero }, _time);
+        limiter.RecordResponse(Shop, 429, "30");
+        limiter.RecordChallenge(Shop);
+
+        limiter.RecordEscalation(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(30), limiter.Cooldown(Shop));
+    }
+
+    [Fact]
+    public void RecordEscalation_LeavesAPauseRecordedAfterTheChallengeAlone()
+    {
+        var limiter = new HostRateLimiter(Options with { Jitter = TimeSpan.Zero }, _time);
+        limiter.RecordChallenge(Shop);
+        limiter.RecordResponse(Shop, 429, "30");
+
+        limiter.RecordEscalation(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(30), limiter.Cooldown(Shop));
+    }
+
+    [Fact]
+    public void RecordEscalation_OnlyAffectsTheChallengedHost()
+    {
+        var limiter = new HostRateLimiter(Options with { Jitter = TimeSpan.Zero }, _time);
+        limiter.RecordChallenge(Blog);
+        limiter.RecordChallenge(Shop);
+
+        limiter.RecordEscalation(Shop);
+
+        Assert.Equal(TimeSpan.FromSeconds(5), limiter.Cooldown(Blog));
+        Assert.Equal(0, limiter.GetStatistics(Blog).Escalations);
+    }
     private sealed class FixedRandom(double value) : Random
     {
         public override double NextDouble() => value;

@@ -11,7 +11,7 @@ internal sealed class SampleRuntime : IAsyncDisposable
 {
     private readonly IBrowserSession _browser;
     private readonly CopilotAgentFactory _agents;
-    private readonly PlaywrightScriptRunner _runner;
+    private readonly IScriptRunner _runner;
     private readonly ExtractionScriptAuthor _author;
     private readonly CommandLine _command;
 
@@ -20,7 +20,9 @@ internal sealed class SampleRuntime : IAsyncDisposable
         _browser = browser;
         Options = OmniRouteOptions.FromEnvironment();
         _agents = new CopilotAgentFactory(Options);
-        _runner = new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter);
+        _runner = BrowserChoice.IsExplicit(command)
+            ? new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter)
+            : EscalatingScriptRunner.For(browser, BrowserChoice.Order(command), !command.Flag("--headed"), limiter, TextChallengeDetector.Default);
         _command = command;
         _author = new ExtractionScriptAuthor(_agents, browser, _runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
@@ -85,7 +87,8 @@ internal sealed class SampleRuntime : IAsyncDisposable
         var commit = extraction.Script.Commit[..8];
         var time = elapsed is { } span ? $"{span.TotalSeconds:0.0}s" : null;
         var tokens = extraction.Usage?.TotalTokenCount is { } total ? $"{total} tokens" : null;
-        var details = string.Join(", ", new[] { time, tokens }.Where(part => part is not null));
+        var served = extraction.Backend is { } backend ? $"served by {backend}" : null;
+        var details = string.Join(", ", new[] { time, tokens, served }.Where(part => part is not null));
         details = details.Length > 0 ? $" ({details})" : string.Empty;
         return extraction.Source switch
         {
@@ -107,8 +110,20 @@ internal sealed class SampleRuntime : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        await _runner.DisposeAsync().ConfigureAwait(false);
-        await _agents.DisposeAsync().ConfigureAwait(false);
-        await _browser.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await _runner.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            try
+            {
+                await _agents.DisposeAsync().ConfigureAwait(false);
+            }
+            finally
+            {
+                await _browser.DisposeAsync().ConfigureAwait(false);
+            }
+        }
     }
 }

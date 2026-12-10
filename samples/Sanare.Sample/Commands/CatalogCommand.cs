@@ -362,6 +362,7 @@ internal sealed class CatalogRun(SampleRuntime runtime, HostRateLimiter limiter,
         {
             Quality = extraction.Quality,
             Health = extraction.Health,
+            Backend = extraction.Backend,
         };
 
     private void Count(ExtractionSource source)

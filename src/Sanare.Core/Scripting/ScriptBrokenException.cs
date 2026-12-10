@@ -38,12 +38,30 @@ public enum ScriptFailure
 public sealed class ScriptBrokenException : Exception
 {
     /// <summary>Initializes a new instance of the <see cref="ScriptBrokenException"/> class.</summary>
-    public ScriptBrokenException(ScriptFailure failure, string message, Exception? innerException = null)
+    public ScriptBrokenException(ScriptFailure failure, string message, Exception? innerException = null, Uri? challengeUrl = null, long? challengeToken = null)
         : base(message, innerException)
     {
         Failure = failure;
+        ChallengeUrl = challengeUrl;
+        ChallengeToken = challengeToken;
     }
 
     /// <summary>Gets why the script stopped producing data.</summary>
     public ScriptFailure Failure { get; }
+
+    /// <summary>
+    /// Gets the URL of the challenge or interstitial page an <see cref="Throttling.IChallengeDetector"/> recognised behind a
+    /// <see cref="ScriptFailure.Throttled"/> failure, which a stealthier browser backend may get past; <see langword="null"/> for
+    /// any other failure, including a plain 429 or 5xx status, which another browser would meet as well.
+    /// </summary>
+    public Uri? ChallengeUrl { get; }
+
+    /// <summary>
+    /// Gets the token <see cref="Throttling.HostRateLimiter.RecordChallengeWithToken"/> returned for the challenge behind
+    /// <see cref="ChallengeUrl"/>, which ties an escalation to that challenge; <see langword="null"/> when no limiter recorded it.
+    /// </summary>
+    public long? ChallengeToken { get; }
+
+    /// <summary>Gets a value indicating whether the failure was a challenge page; see <see cref="ChallengeUrl"/>.</summary>
+    public bool Challenged => ChallengeUrl is not null;
 }
