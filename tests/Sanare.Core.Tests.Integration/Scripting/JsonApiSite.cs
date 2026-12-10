@@ -71,7 +71,22 @@ internal sealed class JsonApiSite : IAsyncDisposable
             {
                 var stream = client.GetStream();
                 var buffer = new byte[8192];
-                var read = await stream.ReadAsync(buffer, timeout.Token);
+                var read = 0;
+                while (read < buffer.Length)
+                {
+                    var count = await stream.ReadAsync(buffer.AsMemory(read), timeout.Token);
+                    if (count == 0)
+                    {
+                        break;
+                    }
+
+                    read += count;
+                    if (Encoding.ASCII.GetString(buffer, 0, read).Contains("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        break;
+                    }
+                }
+
                 if (read > 0)
                 {
                     var lines = Encoding.ASCII.GetString(buffer, 0, read).Split("\r\n");

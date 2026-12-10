@@ -132,7 +132,8 @@ internal static class ScriptSession
                 await WaitForThrottleExtensionAsync(page, firefox.GateUrl, deadline).ConfigureAwait(false);
             }
 
-            page.SetDefaultTimeout((float)Math.Min(timeout.TotalMilliseconds, 15_000));
+            var requestTimeout = timeout.TotalMilliseconds is > 0 and < 15_000 ? (float)timeout.TotalMilliseconds : 15_000f;
+            page.SetDefaultTimeout(requestTimeout);
             page.Response += (_, response) =>
             {
                 if (response.Frame == page.MainFrame && response.Request.IsNavigationRequest)
@@ -140,7 +141,6 @@ internal static class ScriptSession
                     navigation = response;
                 }
             };
-            var requestTimeout = (float)Math.Min(timeout.TotalMilliseconds, 15_000);
             var http = new ScriptHttp((url, token) => FetchAsync(context, url, requestTimeout, token), gate, deadline);
             var globals = new ScriptGlobals(page, request.Url, deadline, http);
 
