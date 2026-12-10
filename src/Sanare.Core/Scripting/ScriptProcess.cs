@@ -106,25 +106,33 @@ internal static class ScriptProcess
     // The host waits for these answers while the script runs, so they are written as they arrive and never after it exits.
     private static async Task AnswerHttpAsync(Process process, ScriptHttpBroker broker, string json, SemaphoreSlim writer, CancellationToken cancellationToken)
     {
-        HttpMessage? message = null;
-        string? blocked;
+        HttpMessage? message;
         try
         {
             message = JsonSerializer.Deserialize<HttpMessage>(json);
-            blocked = message is null ? "The script host sent an unreadable HTTP message." : await broker.HandleAsync(message, cancellationToken).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
         }
         catch (JsonException)
         {
-            blocked = "The script host sent an unreadable HTTP message.";
+            return;
         }
 
         if (message is null)
         {
             return;
+        }
+
+        string? blocked;
+        try
+        {
+            blocked = await broker.HandleAsync(message, cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (Exception exception)
+        {
+            blocked = $"The script HTTP call could not be checked: {exception.GetType().Name}: {exception.Message}";
         }
 
         try

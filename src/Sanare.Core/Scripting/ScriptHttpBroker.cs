@@ -46,7 +46,12 @@ internal sealed class ScriptHttpBroker(HostRateLimiter? limiter, IChallengeDetec
 
     private string? Report(Uri url, int status, IReadOnlyDictionary<string, string>? headers, string? text)
     {
-        var responseHeaders = new Dictionary<string, string>(headers ?? new Dictionary<string, string>(), StringComparer.OrdinalIgnoreCase);
+        var responseHeaders = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in headers ?? new Dictionary<string, string>())
+        {
+            responseHeaders[name] = value;
+        }
+
         responseHeaders.TryGetValue("retry-after", out var retryAfter);
         limiter?.RecordResponse(url, status, retryAfter);
         if (HostRateLimiter.IsThrottleStatus(status))

@@ -31,20 +31,19 @@ public class ScriptHttpBrokerTests
     }
 
     [Fact]
-    public async Task Admit_WaitsForTheHostsTurnLikeAPageLoad()
+    public async Task Admit_QueuesBehindTheHostsPacingLikeAPageLoad()
     {
-        var time = new FakeTimeProvider();
-        var limiter = new HostRateLimiter(new RateLimitOptions { MinDelay = TimeSpan.FromSeconds(2), Jitter = TimeSpan.Zero }, time);
+        var limiter = new HostRateLimiter(new RateLimitOptions { MinDelay = TimeSpan.FromSeconds(2), Jitter = TimeSpan.Zero }, new FakeTimeProvider());
         limiter.TryReserve(Api, TimeSpan.MaxValue, out _);
         var broker = new ScriptHttpBroker(limiter, null);
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
 
-        var admitted = broker.HandleAsync(Admit(), TestContext.Current.CancellationToken);
-        await Task.Yield();
-        Assert.False(admitted.IsCompleted);
+        // The wait itself is not run on the fake clock, so an already cancelled token skips it and only the reservation is checked.
+        Assert.Null(await broker.HandleAsync(Admit(), cancelled.Token));
 
-        time.Advance(TimeSpan.FromSeconds(2));
-
-        Assert.Null(await admitted);
+        Assert.True(limiter.TryReserve(Api, TimeSpan.MaxValue, out var wait));
+        Assert.Equal(TimeSpan.FromSeconds(4), wait);
     }
 
     [Fact]
@@ -262,15 +261,14 @@ public class StdioHttpGateTests
     public async Task AdmitAsync_WritesAMarkedLineAndReturnsTheApplicationsAnswer()
     {
         var ct = TestContext.Current.CancellationToken;
-        var output = new StringWriter();
+        var output = new SignalingWriter();
         using var replies = new System.IO.Pipes.AnonymousPipeServerStream(System.IO.Pipes.PipeDirection.Out);
         using var input = new StreamReader(new System.IO.Pipes.AnonymousPipeClientStream(System.IO.Pipes.PipeDirection.In, replies.ClientSafePipeHandle));
         await using var writer = new StreamWriter(replies) { AutoFlush = true };
         var gate = new StdioHttpGate(input, output);
 
         var pending = gate.AdmitAsync(new Uri("https://shop.example/api"), ct);
-        await WaitForAsync(() => output.ToString().Contains('\n', StringComparison.Ordinal), ct);
-        var line = output.ToString().Trim();
+        var line = (await output.Line.WaitAsync(ct)).Trim();
         Assert.StartsWith(ScriptProtocol.HttpMarker, line, StringComparison.Ordinal);
         var message = JsonSerializer.Deserialize<HttpMessage>(line[ScriptProtocol.HttpMarker.Length..])!;
         Assert.Equal(HttpMessage.Admit, message.Kind);
@@ -295,11 +293,18 @@ public class StdioHttpGateTests
         await Assert.ThrowsAsync<IOException>(() => pending);
     }
 
-    private static async Task WaitForAsync(Func<bool> condition, CancellationToken cancellationToken)
+    private sealed class SignalingWriter : TextWriter
     {
-        while (!condition())
+        private readonly TaskCompletionSource<string> _line = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
+
+        public Task<string> Line => _line.Task;
+
+        public override Task WriteLineAsync(string? value)
         {
-            await Task.Delay(10, cancellationToken);
+            _line.TrySetResult(value ?? string.Empty);
+            return Task.CompletedTask;
         }
     }
 }

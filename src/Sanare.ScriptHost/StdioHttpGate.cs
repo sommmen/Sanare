@@ -50,13 +50,23 @@ internal sealed class StdioHttpGate(TextReader input, TextWriter output) : IHttp
         {
             while (await input.ReadLineAsync().ConfigureAwait(false) is { } line)
             {
-                if (JsonSerializer.Deserialize<HttpReply>(line) is { } reply && _pending.TryRemove(reply.Id, out var waiting))
+                HttpReply? reply;
+                try
+                {
+                    reply = JsonSerializer.Deserialize<HttpReply>(line);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+
+                if (reply is not null && _pending.TryRemove(reply.Id, out var waiting))
                 {
                     waiting.TrySetResult(reply.Blocked);
                 }
             }
         }
-        catch (Exception exception) when (exception is IOException or JsonException or ObjectDisposedException)
+        catch (Exception exception) when (exception is IOException or ObjectDisposedException)
         {
         }
         finally

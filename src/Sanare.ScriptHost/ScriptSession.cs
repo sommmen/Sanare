@@ -166,6 +166,7 @@ internal static class ScriptSession
         await using (response.ConfigureAwait(false))
         {
             var headers = new Dictionary<string, string>(response.Headers, StringComparer.OrdinalIgnoreCase);
+            // Best effort: a chunked or compressed response has no usable length, and Playwright buffers the whole body before it can be measured.
             if (headers.TryGetValue("content-length", out var length) && long.TryParse(length, out var size) && size > ScriptHttp.MaxBodyBytes)
             {
                 throw new InvalidOperationException($"The response from {url} is larger than {ScriptHttp.MaxBodyBytes} bytes.");
