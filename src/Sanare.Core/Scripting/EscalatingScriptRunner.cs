@@ -106,7 +106,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             {
                 runner = await RunnerAsync(backend, cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (!Volatile.Read(ref _disposed) && (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
             {
                 failures.Add(new InvalidOperationException($"{backend} failed: {exception.Message}", exception));
                 continue;
@@ -159,9 +159,22 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             _gate.Release();
         }
 
+        List<Exception>? failures = null;
         foreach (var runner in runners)
         {
-            await runner.DisposeAsync().ConfigureAwait(false);
+            try
+            {
+                await runner.DisposeAsync().ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                (failures ??= []).Add(exception);
+            }
+        }
+
+        if (failures is not null)
+        {
+            throw new AggregateException(failures);
         }
     }
 

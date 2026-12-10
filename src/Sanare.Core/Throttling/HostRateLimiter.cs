@@ -119,12 +119,14 @@ public sealed class HostRateLimiter
                 {
                     host.FailuresBeforeReset = host.Failures;
                     host.FailuresResetAt = _time.GetUtcNow();
+                    host.Version++;
                 }
 
                 host.Failures = 0;
                 return null;
             }
 
+            host.Version++;
             host.FailuresBeforeReset = 0;
             host.ThrottleResponses[statusCode] = host.ThrottleResponses.GetValueOrDefault(statusCode) + 1;
             host.Failures++;
@@ -146,14 +148,20 @@ public sealed class HostRateLimiter
         lock (_gate)
         {
             var host = State(key);
+            var now = _time.GetUtcNow();
             var pausedBefore = host.PausedUntil;
-            host.Challenges++;
-            var undoable = _time.GetUtcNow() - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
             var failuresBefore = host.Failures;
+            var resetCountBefore = host.FailuresBeforeReset;
+            var resetAtBefore = host.FailuresResetAt;
+            host.Challenges++;
+            var undoable = now - host.FailuresResetAt <= Options.MaxBackoff ? host.FailuresBeforeReset : 0;
             host.Failures = Math.Max(host.Failures, undoable) + 1;
             host.FailuresBeforeReset = 0;
             var pause = Pause(host, retryAfter);
-            host.LastChallenge = new ChallengeUndo(pausedBefore, host.PausedUntil, failuresBefore);
+            host.Version++;
+            host.LastChallenge = host.LastChallenge is { } pending && pending.AppliedUntil > now
+                ? pending with { AppliedUntil = host.PausedUntil, Contested = true }
+                : new ChallengeUndo(pausedBefore, host.PausedUntil, failuresBefore, resetCountBefore, resetAtBefore, host.Version, false);
             return pause;
         }
     }
@@ -174,11 +182,14 @@ public sealed class HostRateLimiter
             host.Escalations++;
             if (host.LastChallenge is { } challenge)
             {
-                // Anything recorded since the challenge belongs to someone else and stays.
-                if (host.PausedUntil == challenge.AppliedUntil)
+                // Anything recorded since the challenge, including another run's challenge, belongs to someone else and stays.
+                if (!challenge.Contested && host.Version == challenge.Version)
                 {
                     host.PausedUntil = challenge.PausedBefore;
                     host.Failures = challenge.FailuresBefore;
+                    host.FailuresBeforeReset = challenge.FailuresBeforeReset;
+                    host.FailuresResetAt = challenge.FailuresResetAt;
+                    host.Version++;
                 }
 
                 host.LastChallenge = null;
@@ -361,7 +372,14 @@ public sealed class HostRateLimiter
         }
     }
 
-    private readonly record struct ChallengeUndo(DateTimeOffset PausedBefore, DateTimeOffset AppliedUntil, int FailuresBefore);
+    private readonly record struct ChallengeUndo(
+        DateTimeOffset PausedBefore,
+        DateTimeOffset AppliedUntil,
+        int FailuresBefore,
+        int FailuresBeforeReset,
+        DateTimeOffset FailuresResetAt,
+        long Version,
+        bool Contested);
 
     private sealed record Reservation(HostState Host, DateTimeOffset Previous, DateTimeOffset Next);
 
@@ -388,6 +406,8 @@ public sealed class HostRateLimiter
         public int Retries { get; set; }
 
         public int Escalations { get; set; }
+
+        public long Version { get; set; }
 
         public ChallengeUndo? LastChallenge { get; set; }
     }
