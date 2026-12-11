@@ -38,17 +38,23 @@ public sealed class LightpandaBrowserSessionTests : IDisposable
         using var server = Serve(port, """{"Browser": "Lightpanda/1.0", "Lightpanda-Version": "1.0.7"}""");
         var limiter = new HostRateLimiter();
 
-        await using var session = await LightpandaBrowserSession.LaunchAsync(binary, port, limiter, ct);
+        var session = await LightpandaBrowserSession.LaunchAsync(binary, port, limiter, ct);
+        try
+        {
+            Assert.True(session.IsAlive);
+            Assert.Same(limiter, session.RateLimiter);
+            Assert.Equal(BrowserProtocol.Cdp, session.Protocol);
+            Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.Endpoint);
+            Assert.Equal(BrowserBackend.Lightpanda, BrowserLauncher.BackendOf(session));
+            Assert.Contains($"serve --host 127.0.0.1 --port {port}", await File.ReadAllTextAsync(argumentsFile, ct), StringComparison.Ordinal);
 
-        Assert.True(session.IsAlive);
-        Assert.Same(limiter, session.RateLimiter);
-        Assert.Equal(BrowserProtocol.Cdp, session.Protocol);
-        Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.Endpoint);
-        Assert.Equal(BrowserBackend.Lightpanda, BrowserLauncher.BackendOf(session));
-        Assert.Contains($"serve --host 127.0.0.1 --port {port}", await File.ReadAllTextAsync(argumentsFile, ct), StringComparison.Ordinal);
-
-        await session.DisposeAsync();
-        Assert.False(session.IsAlive);
+            await session.DisposeAsync();
+            Assert.False(session.IsAlive);
+        }
+        finally
+        {
+            await session.DisposeAsync();
+        }
     }
 
     [Fact]
