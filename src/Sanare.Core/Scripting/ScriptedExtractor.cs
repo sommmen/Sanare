@@ -38,6 +38,10 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
     /// <summary>Gets the browser backend that finally served the page: the one the script ran on, or the one the authored script was accepted on. After an escalation (see <see cref="EscalatingScriptRunner"/>) it is not the first backend tried.</summary>
     /// <remarks><see langword="null"/> when built elsewhere.</remarks>
     public BrowserBackend? Backend { get; init; }
+
+    /// <summary>Gets the id of the agent run that authored or repaired the script, which names its transcript and is in the script's commit as <c>Sanare-Session</c>; see <see cref="SessionLog"/>.</summary>
+    /// <remarks><see langword="null"/> when a stored script ran or when built elsewhere.</remarks>
+    public string? SessionId { get; init; }
 }
 
 /// <summary>
@@ -53,6 +57,7 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
 {
     private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
+    private readonly SessionLog _sessions = new(store.DefaultSessionDirectory);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
     private readonly ConcurrentDictionary<string, byte> _decayRepairsInFlight = [];
 
@@ -89,7 +94,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
             ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
-        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend };
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend, SessionId = result.SessionId };
     }
 
     /// <summary>Extracts data matching an arbitrary JSON <paramref name="schema"/> from <paramref name="url"/>.</summary>
@@ -374,13 +379,14 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     {
         var decayed = breakage?.Failure == ScriptFailure.Decayed;
         var failure = breakage is null ? null : decayed ? breakage.Message : $"{breakage.Failure}: {breakage.Message}";
-        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken).ConfigureAwait(false);
+        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,
             authored.Script,
             failure is null ? null : $"The previous script {(decayed ? "decayed" : "broke")} on {url}: {failure}",
-            template);
+            template,
+            authored.SessionId);
         var quality = JsonSchemaChecker.Observe(authored.SampleData, schema, _health.Rules);
         if (source == ExtractionSource.Repaired)
         {
@@ -392,6 +398,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
             Quality = quality,
             Health = RecordHealth(saved, quality, url),
             Backend = authored.Backend,
+            SessionId = authored.SessionId,
         };
     }
 }

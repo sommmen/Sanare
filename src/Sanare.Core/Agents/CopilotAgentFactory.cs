@@ -29,6 +29,9 @@ public sealed class CopilotAgentFactory : IAgentFactory, IAsyncDisposable
     /// <inheritdoc />
     public bool SupportsMcpServers => true;
 
+    /// <inheritdoc />
+    public string? Model => _options.Model;
+
     /// <summary>Creates an agent whose instructions are appended to the harness's own system message.</summary>
     /// <param name="instructions">Instructions appended to the harness's system message.</param>
     /// <param name="mcpServers">
