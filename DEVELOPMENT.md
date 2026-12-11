@@ -20,6 +20,8 @@ repository's GitHub issues, not in this file.
   - Any browser already serving CDP or WebDriver BiDi, such as
     [Lightpanda](https://lightpanda.io) in WSL
     (`lightpanda serve --port 9260`), set in `SANARE_BROWSER_ENDPOINT`.
+  - [Lightpanda](https://lightpanda.io) on Linux or macOS: the opt-in `lightpanda`
+    backend downloads it itself (see [Lightpanda](#lightpanda)); there is no Windows build.
 
   The sample's build downloads the GitHub Copilot CLI.
 
@@ -63,8 +65,10 @@ through environment variables:
 | `SANARE_MODEL` | `daily-coding` | OmniRoute model alias to request. |
 | `OMNIROUTE_API_KEY` | unset | Gateway credential, if the gateway requires one. |
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
-| `SANARE_BROWSER` | `auto` | Backends the sample and `BrowserLauncher.OrderFromEnvironment` try in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
+| `SANARE_BROWSER` | `auto` | Backends the sample and `BrowserLauncher.OrderFromEnvironment` try in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox`, `lightpanda` and `external`; `auto` is `cloakbrowser,scrapling,camoufox` (`lightpanda` is opt-in and never part of it). |
 | `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
+| `SANARE_LIGHTPANDA_PATH` | unset | A Lightpanda executable, or a wrapper that starts one, for the `lightpanda` backend instead of the pinned download (see [Lightpanda](#lightpanda)). |
+| `SANARE_LIGHTPANDA_MIRROR` | `https://github.com/lightpanda-io/browser/releases/download` | Base URL the pinned Lightpanda binary is downloaded from, as `<base>/<version>/lightpanda-<arch>-<os>`; the pinned SHA-256 still applies. |
 | `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments; when unset, a `python` or `python3` on `PATH` is used if it reports 3.10 or newer, else uv creates them (see [Python without a system Python](#python-without-a-system-python)). |
 | `SANARE_UV` | unset | An existing `uv` executable used instead of the pinned download when no suitable Python is found. |
 | `SANARE_UV_MIRROR` | `https://github.com/astral-sh/uv/releases/download` | Base URL the pinned uv archive is downloaded from, as `<base>/<version>/uv-<target>.<zip\|tar.gz>`; the pinned SHA-256 still applies. |
@@ -84,7 +88,8 @@ WebDriver BiDi):
 | `CloakBrowserSession` | [CloakBrowser](https://cloakbrowser.dev) stealth Chromium | CDP | License key; free tier one session at a time |
 | `ScraplingBrowserSession` | Scrapling's Patchright Chromium with its stealth flags | CDP | None |
 | `CamoufoxBrowserSession` | Camoufox stealth Firefox, fresh fingerprint per launch | WebDriver BiDi | None |
-| `ExternalBrowserSession` | Whatever runs at `SANARE_BROWSER_ENDPOINT`, for example Lightpanda (fast, not stealthy) | CDP or BiDi | Not started or stopped by Sanare |
+| `LightpandaBrowserSession` | [Lightpanda](https://lightpanda.io) `serve`, a fast headless browser without a rendering engine (opt-in, not stealthy) | CDP | No Windows build; see [Lightpanda](#lightpanda) |
+| `ExternalBrowserSession` | Whatever runs at `SANARE_BROWSER_ENDPOINT`, for example Lightpanda in WSL (fast, not stealthy) | CDP or BiDi | Not started or stopped by Sanare |
 
 `BrowserLauncher.LaunchAsync` tries backends in order and returns the first
 that starts. The default order is CloakBrowser, then Scrapling, then Camoufox:
@@ -374,10 +379,14 @@ them until the runner is disposed. The sample does this unless a backend is chos
   nothing escalates.
 - **Order.** `BrowserLauncher.DefaultOrder` (CloakBrowser, Scrapling, Camoufox), starting at the
   backend that launched, so a skipped or missing CloakBrowser starts the order at Scrapling.
-  A backend that cannot start is skipped at escalation time.
+  A backend that cannot start is skipped at escalation time. An order that starts with
+  `lightpanda` (see [Lightpanda](#lightpanda)) escalates from it, and from it only, on more than a challenge.
 - **An explicit choice is never escalated away from.** `SANARE_BROWSER` (or the sample's
   `--browser`) set to anything but `auto` is a choice: the sample then uses a plain
-  `PlaywrightScriptRunner`. Library callers choose by what they construct.
+  `PlaywrightScriptRunner`. The one exception is an order that starts with `lightpanda` and
+  names another backend after it, such as `lightpanda,cloakbrowser,scrapling,camoufox`: naming
+  fallbacks after the cheap, rendering-free browser is the opt-in to escalate. Library callers
+  choose by what they construct.
 - **Bounded cost.** Each backend runs the script at most once per run, in order, so a
   run takes at most one escalation step per backend and never loops. When the last
   backend is challenged too, the run ends as `ScriptFailure.Throttled`, naming the
@@ -401,6 +410,55 @@ browsing while it writes a script, through agent-browser, stays on the backend t
 launched and has no challenge detection; only the script runs escalate. A script
 written while escalated runs on the first backend again later. Camoufox, last in the default
 order, launches a fresh browser per run, as in any scripted run.
+
+### Lightpanda
+
+[Lightpanda](https://lightpanda.io) is a headless browser written for automation, without a rendering engine: pages
+load in milliseconds and use little memory, but it is not stealthy and some pages need features it lacks. The `lightpanda`
+backend (`BrowserBackend.Lightpanda`, `LightpandaBrowserSession`) runs `lightpanda serve --host 127.0.0.1 --port <free port>` and
+attaches over CDP like the other Chromium backends, so scripted extraction, `agent-browser connect` and per-host rate limiting work
+as they do for them. It is **opt-in**: it is never part of the `auto` order, and `BrowserLauncher.DefaultOrder` is unchanged.
+
+```powershell
+$env:SANARE_BROWSER = "lightpanda,cloakbrowser,scrapling,camoufox"
+dotnet run --project samples/Sanare.Sample -- single https://example.com
+```
+
+- **Install.** `BrowserTooling.EnsureLightpandaAsync` downloads the release pinned in
+  `src/Sanare.Core/Browser/Tooling/lightpanda/lightpanda.json` (one version and SHA-256 per platform asset) into
+  `SANARE_TOOLS_DIR/lightpanda/<hash of the pin>`, checks the checksum before the file is made executable, and reuses it afterwards, so a
+  later launch works offline. A mismatch or failed download fails with the URL and the expected checksum and removes the partial file; a
+  failed update keeps the working version, like the other tools. `SANARE_LIGHTPANDA_MIRROR` replaces the download's base URL (the
+  checksum still applies) and `SANARE_LIGHTPANDA_PATH` uses an executable you already have, with no download. It is not part of
+  `EnsureAllAsync`, since it is opt-in and has no Windows build. Renovate keeps the pin current through a regex manager on
+  `github-release-attachments`, like uv, and automerges it on the same terms as the other `Browser/Tooling` pins; a unit test requires one
+  version and a 64-hex digest for every platform.
+- **Platforms.** Lightpanda publishes `lightpanda-x86_64-linux`, `-aarch64-linux`, `-x86_64-macos` and `-aarch64-macos`. Windows (and 32-bit
+  systems) has no build, so `BrowserLauncher` skips the backend there with a reason that says so and points at the way out; a launch that names
+  only `lightpanda` fails with that reason. The Windows route is to run the Linux binary in WSL and either attach with the `external` backend
+  (`wsl lightpanda serve --port 9260`, `SANARE_BROWSER_ENDPOINT=9260`) or point `SANARE_LIGHTPANDA_PATH` at a `.cmd` wrapper that runs
+  `wsl.exe -d <distro> -- <path to the binary> %*`. Sanare ships no WSL launcher of its own: a wrapper has to translate paths, ports and the
+  process lifetime, which is more than a thin shim, and disposing the session ends only the wrapper's process, not the Linux one behind it.
+- **Rate limiting.** Navigations are paced per host with the shared `HostRateLimiter`, and a 429, 403, 5xx or challenge pauses the host as it
+  does for the other backends. `BrowserThrottle` cannot do it from outside here, because Lightpanda keeps each page on the CDP connection
+  that opened it (a second connection sees no pages, and browser-level `Fetch.enable` is refused). The script host that runs a script
+  therefore routes its own context's document requests through the same gate as `Http.GetJsonAsync` (`NavigationPacing`): it admits each
+  navigation, answers a paused host locally with a 429, and reports each response to the limiter. Navigations made through
+  `agent-browser` on a Lightpanda session are not paced.
+- **Escalation.** Put `lightpanda` first and name the stealthier backends after it. On top of the challenge rule above, a script that
+  fails on Lightpanda with a script error (`Runtime`), a `Timeout`, `InvalidOutput`, `NoData` or `RequiredFieldEmpty` is retried once on the
+  next backend, because the page may need rendering that Lightpanda lacks. A compile error, a 429, 403 or 5xx (another browser would meet the
+  same) and every failure on any other backend end the run as before. When no later backend can run, the Lightpanda failure is what is
+  reported, and a failure on the last backend of the order is not retried. A page whose script finds nothing on Lightpanda (`NoData`,
+  `RequiredFieldEmpty`) is therefore tried on a rendering browser before the extractor considers the script broken. The sample treats `lightpanda,...` with at least one more backend as automatic, so it escalates; `--browser lightpanda` alone is a plain choice.
+- **Pooling.** A `BrowserPool` never caches Lightpanda: each lease starts its own `lightpanda serve` (it starts in milliseconds) and
+  disposing the lease stops it, so runs never share cookies or storage. It is treated like `external` in the isolation table below.
+- **Tests.** Unit tests use a fake binary and a fake release feed (`LightpandaBootstrapTests`, `LightpandaBrowserSessionTests`,
+  `LightpandaLauncherTests`), so nothing is downloaded in tests or CI. `LightpandaBrowserSessionTests` in the integration project skip unless
+  `SANARE_LIGHTPANDA_PATH` names an executable; CI never sets it. To run them against the real binary on Linux or macOS, download the pinned
+  asset from the release page, `chmod +x` it, set `SANARE_LIGHTPANDA_PATH` and run
+  `dotnet test --solution Sanare.Tests.Integration.slnf --filter-class "*LightpandaBrowserSessionTests"`. Only the checks that need a page
+  server on this machine are skipped when the path is a Windows wrapper.
 
 ### Reusing a browser (BrowserPool)
 
@@ -451,6 +509,7 @@ Isolation between runs does not depend on pooling:
 | Scrapling (CDP) | yes | same as CloakBrowser | same |
 | Camoufox (BiDi) | yes | the script host starts its own Firefox from the session's cached launch options (same fingerprint, throttle extension and gate on the shared limiter) | a separate browser per run; nothing persists in the pooled one |
 | External | no | a lease attaches to `SANARE_BROWSER_ENDPOINT` anew and disposing it leaves the browser running | as without a pool |
+| Lightpanda (CDP) | no | every lease starts its own `lightpanda serve` and disposing the lease stops it | a separate process per lease; nothing persists |
 
 For Camoufox the pool saves the launch-options worker, the throttle extension install and
 the gate server, not the Firefox the script launches; CDP backends save the whole browser
@@ -555,6 +614,7 @@ up to date by Renovate:
 | Camoufox | `camoufox/requirements.txt` (pip lock file) | A Python venv plus `camoufox fetch` |
 | agent-browser | `agent-browser/package.json` (npm registry) | `pnpm install` of its native binary |
 | uv | `uv/uv.json` (release version and per-platform SHA-256) | A download into `SANARE_TOOLS_DIR/uv/<version>`, only when no suitable Python is found |
+| Lightpanda | `lightpanda/lightpanda.json` (release version and per-platform SHA-256) | A checksum-verified download of the release binary into `SANARE_TOOLS_DIR/lightpanda`, only for the opt-in `lightpanda` backend (no Windows build; see [Lightpanda](#lightpanda)) |
 | CloakBrowser | `Directory.Packages.props` (NuGet) | The NuGet package, which downloads the latest browser build on launch |
 
 Renovate automerges every update to these without the usual seven-day
@@ -639,6 +699,7 @@ pre-seeded cache; Sanare adds no settings of its own:
 | --- | --- |
 | Python packages (pip) | `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, or `PIP_NO_INDEX=1` with `PIP_FIND_LINKS=<folder of wheels>` (uv honours `UV_INDEX_URL`, `UV_EXTRA_INDEX_URL` and `UV_FIND_LINKS`, and `UV_NO_INDEX=1`) |
 | uv itself | `SANARE_UV_MIRROR` (base URL of the pinned release download), or `SANARE_UV` (an existing executable, no download) |
+| Lightpanda | `SANARE_LIGHTPANDA_MIRROR` (base URL of the pinned release download), or `SANARE_LIGHTPANDA_PATH` (an existing executable, no download) |
 | agent-browser (pnpm) | `npm_config_registry`, or a pre-filled pnpm store with `npm_config_offline=true` |
 | Scrapling's Chromium (`patchright install chromium`) | `PLAYWRIGHT_DOWNLOAD_HOST` (or `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST`): a host mirroring Playwright's CDN layout |
 | Camoufox (`camoufox fetch`) | `CAMOUFOX_EXECUTABLE_PATH`: the executable of an unpacked Camoufox build; Sanare then skips `camoufox fetch` and Camoufox launches that build |

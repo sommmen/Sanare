@@ -124,8 +124,16 @@ internal static class ScriptSession
     {
         IResponse? navigation = null;
         IPage? page = null;
+        NavigationPacing? pacing = null;
         try
         {
+            if (request.PaceNavigations)
+            {
+                pacing = new NavigationPacing(gate, deadline);
+                await context.RouteAsync("**/*", pacing.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
+                context.Response += (_, response) => pacing.Report(response);
+            }
+
             page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
             if (request.Firefox is { } firefox)
             {
@@ -146,14 +154,17 @@ internal static class ScriptSession
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)
                 .WaitAsync(deadline).ConfigureAwait(false);
+            await CompleteAsync(pacing).ConfigureAwait(false);
             return await WithNavigationAsync(new ScriptResponse(state.ReturnValue, null, null, null, null), request, page, navigation).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
+            await CompleteAsync(pacing).ConfigureAwait(false);
             return await WithNavigationAsync(Failed(HostFailure.Timeout, $"The script did not finish within {timeout.TotalSeconds:0} seconds."), request, page, navigation).ConfigureAwait(false);
         }
         catch (Exception exception)
         {
+            await CompleteAsync(pacing).ConfigureAwait(false);
             return await WithNavigationAsync(Failed(HostFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}"), request, page, navigation).ConfigureAwait(false);
         }
     }
@@ -174,6 +185,19 @@ internal static class ScriptSession
 
             var body = await response.BodyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
             return new HttpFetch(response.Status, headers, body);
+        }
+    }
+
+    // The application must have heard of every navigation's response before the run's outcome is judged.
+    private static async Task CompleteAsync(NavigationPacing? pacing)
+    {
+        if (pacing is not null)
+        {
+            await TryAsync(async () =>
+            {
+                await pacing.CompleteAsync().WaitAsync(CleanupLimit).ConfigureAwait(false);
+                return true;
+            }).ConfigureAwait(false);
         }
     }
 

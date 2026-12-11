@@ -43,6 +43,19 @@
       "datasourceTemplate": "github-release-attachments",
       "packageNameTemplate": "astral-sh/uv",
       "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "The Lightpanda release and per-platform SHA-256 digests Sanare downloads for the opt-in lightpanda backend (src/Sanare.Core/Browser/Tooling/lightpanda/lightpanda.json).",
+      "managerFilePatterns": [
+        "/^src/Sanare\\.Core/Browser/Tooling/lightpanda/lightpanda\\.json$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>[a-z0-9_-]+)\": \\{ \"version\": \"(?<currentValue>[^\"]+)\", \"sha256\": \"(?<currentDigest>[0-9a-f]{64})\" \\}"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "packageNameTemplate": "lightpanda-io/browser",
+      "versioningTemplate": "semver"
     }
   ],
   "packageRules": [
@@ -62,6 +75,16 @@
         "src/Sanare.Core/Browser/Tooling/uv/uv.json"
       ],
       "groupName": "uv",
+      "versioning": "semver",
+      "minimumReleaseAge": null,
+      "automerge": true
+    },
+    {
+      "description": "Lightpanda, the opt-in backend whose release binary Sanare downloads into the tools directory. Each per-platform line of lightpanda.json is one dependency whose sha256 Renovate refreshes from the release assets (github-release-attachments), so one release bump rewrites every digest in a single PR; Sanare checks the download against these digests. Same terms as the other Browser/Tooling pins: automerged with no release-age wait, gated by the digest check and the required CI check. Pre-releases (1.0.8-rc2) are not semver-stable and are skipped.",
+      "matchFileNames": [
+        "src/Sanare.Core/Browser/Tooling/lightpanda/lightpanda.json"
+      ],
+      "groupName": "lightpanda",
       "versioning": "semver",
       "minimumReleaseAge": null,
       "automerge": true

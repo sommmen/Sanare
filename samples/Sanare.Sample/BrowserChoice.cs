@@ -7,11 +7,13 @@ namespace Sanare.Sample;
 internal static class BrowserChoice
 {
     /// <summary>
-    /// Returns whether <c>--browser</c>, or without it <c>SANARE_BROWSER</c>, names a backend or an order. A challenged page is
-    /// only retried on the next backend when the choice is left to <c>auto</c>.
+    /// Returns whether <c>--browser</c>, or without it <c>SANARE_BROWSER</c>, names a backend or an order that a failing page must
+    /// stay on. A challenged page is only retried on the next backend when the choice is left to <c>auto</c>, or is an order that
+    /// starts with <c>lightpanda</c> and names a backend to escalate to (such as <c>lightpanda,cloakbrowser,scrapling,camoufox</c>).
     /// </summary>
     public static bool IsExplicit(CommandLine command) =>
-        !BrowserLauncher.IsAutomatic(command.Value("--browser") ?? Environment.GetEnvironmentVariable(BrowserLauncher.BackendVariable));
+        !BrowserLauncher.IsAutomatic(command.Value("--browser") ?? Environment.GetEnvironmentVariable(BrowserLauncher.BackendVariable))
+        && !(Order(command) is [BrowserBackend.Lightpanda, _, ..]);
 
     public static IReadOnlyList<BrowserBackend> Order(CommandLine command)
     {
@@ -34,7 +36,8 @@ internal static class BrowserChoice
                 "SCRAPLING" => BrowserBackend.Scrapling,
                 "CAMOUFOX" => BrowserBackend.Camoufox,
                 "EXTERNAL" => BrowserBackend.External,
-                _ => throw new UsageException($"Unknown browser '{name}'; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external."),
+                "LIGHTPANDA" => BrowserBackend.Lightpanda,
+                _ => throw new UsageException($"Unknown browser '{name}'; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox, lightpanda and external."),
             };
             if (!order.Contains(backend))
             {

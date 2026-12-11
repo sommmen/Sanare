@@ -10,7 +10,8 @@ namespace Sanare.ScriptHost;
 /// <param name="TimeoutMilliseconds">How long the whole run, including attaching to or launching the browser, may take.</param>
 /// <param name="Firefox">A Firefox to launch for this run, for browsers Playwright cannot attach to.</param>
 /// <param name="InspectNavigation">Whether to read the last navigation's response headers and the page's title and text once the run ends.</param>
-internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null, bool InspectNavigation = false);
+/// <param name="PaceNavigations">Whether the host paces every page navigation through the application's gate, for a browser that cannot be throttled from outside.</param>
+internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null, bool InspectNavigation = false, bool PaceNavigations = false);
 
 /// <summary>How to start a Firefox-based browser through Playwright's Firefox launcher.</summary>
 /// <param name="ExecutablePath">The browser executable.</param>
