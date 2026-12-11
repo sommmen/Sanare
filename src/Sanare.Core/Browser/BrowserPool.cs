@@ -20,7 +20,7 @@ namespace Sanare.Core.Browser;
 /// <para>
 /// A released browser stays open for <see cref="IdleTimeout"/> and is then closed. A browser that was disposed or has
 /// crashed is closed and replaced on the next lease. <see cref="BrowserBackend.External"/> browsers are not launched by Sanare and are never
-/// cached: every lease attaches anew. A pool holds CloakBrowser's only seat for up to <see cref="IdleTimeout"/> after the
+/// cached: every lease attaches anew; <see cref="BrowserBackend.Lightpanda"/> starts in milliseconds and is never cached either, so every lease starts its own process. A pool holds CloakBrowser's only seat for up to <see cref="IdleTimeout"/> after the
 /// last use; <see cref="DisposeAsync"/> frees it at once.
 /// </para>
 /// <para>
@@ -70,7 +70,7 @@ public sealed class BrowserPool : IAsyncDisposable
         _isAlive = isAlive;
         _time = timeProvider;
         _backendOf = backendOf;
-        _slots = Enum.GetValues<BrowserBackend>().Where(backend => backend != BrowserBackend.External).ToDictionary(backend => backend, _ => new Slot());
+        _slots = Enum.GetValues<BrowserBackend>().Where(backend => backend is not (BrowserBackend.External or BrowserBackend.Lightpanda)).ToDictionary(backend => backend, _ => new Slot());
     }
 
     /// <summary>Gets the limiter every pooled browser is paced with.</summary>

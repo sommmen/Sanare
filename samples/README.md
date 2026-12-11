@@ -40,7 +40,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
 | Requirement | Needed by |
 | --- | --- |
 | .NET SDK 11.0, pinned in [global.json](../global.json) (rolls forward to the latest feature band) | every command |
-| A browser: Python 3.10+ on `PATH` for the Scrapling and Camoufox backends (or uv, which Sanare downloads, see `SANARE_UV` and `SANARE_UV_MIRROR` in DEVELOPMENT.md), a CloakBrowser license key in `CLOAKBROWSER_LICENSE_KEY`, or an already running CDP or WebDriver BiDi browser in `SANARE_BROWSER_ENDPOINT` | every command except `store` and `tools` |
+| A browser: Python 3.10+ on `PATH` for the Scrapling and Camoufox backends (or uv, which Sanare downloads, see `SANARE_UV` and `SANARE_UV_MIRROR` in DEVELOPMENT.md), a CloakBrowser license key in `CLOAKBROWSER_LICENSE_KEY`, an already running CDP or WebDriver BiDi browser in `SANARE_BROWSER_ENDPOINT`, or (opt-in, Linux and macOS) `--browser lightpanda`, which downloads a pinned Lightpanda | every command except `store` and `tools` |
 | A running OmniRoute gateway (default `http://127.0.0.1:20128/v1`) | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
 | Node.js with `pnpm` on `PATH`, for agent-browser | `single`, `pages`, `batch`, `schedule`, `template`, `agent` |
 
@@ -144,7 +144,7 @@ Options shared by the commands that write scripts (`single`, `pages`, `batch`,
 
 | Option | Maps to | Default |
 | --- | --- | --- |
-| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `external` | `SANARE_BROWSER`, else `auto`; only `auto` lets a challenged page be retried on the next backend (`served by <backend>` shows which backend served it) |
+| `--browser <list>` | the order passed to `BrowserLauncher.LaunchAsync`: `auto` or a comma-separated list of `cloakbrowser`, `scrapling`, `camoufox`, `lightpanda`, `external` | `SANARE_BROWSER`, else `auto`; only `auto`, or a `lightpanda,...` order that names a backend after it (such as `lightpanda,cloakbrowser,scrapling,camoufox`), lets a failing page be retried on the next backend (`served by <backend>` shows which backend served it). `lightpanda` is opt-in, downloads a pinned binary on Linux and macOS and is unavailable on Windows (see [DEVELOPMENT.md](../DEVELOPMENT.md#lightpanda)) |
 | `--headed` | `headless: false` (ignored by `external`) | headless |
 | `--store <dir>`, `--remote <url\|path>` | `new ScriptStore(directory, remote)`, which merges and pushes the remote on every write | `.sanare/scripts`, no remote |
 | `--no-repair` | `ScriptedExtractor.RepairBrokenScripts = false`: a broken script throws instead of being rewritten | repair on |

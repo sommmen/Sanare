@@ -23,6 +23,7 @@
     <EmbeddedResource Include="Browser\Tooling\scrapling\requirements.txt" LogicalName="Sanare.Tooling.scrapling.requirements.txt" />
     <EmbeddedResource Include="Browser\Tooling\camoufox\requirements.txt" LogicalName="Sanare.Tooling.camoufox.requirements.txt" />
     <EmbeddedResource Include="Browser\Tooling\uv\uv.json" LogicalName="Sanare.Tooling.uv.uv.json" />
+    <EmbeddedResource Include="Browser\Tooling\lightpanda\lightpanda.json" LogicalName="Sanare.Tooling.lightpanda.lightpanda.json" />
     <EmbeddedResource Include="Browser\Tooling\agent-browser\package.json" LogicalName="Sanare.Tooling.agent-browser.package.json" />
   </ItemGroup>
 
