@@ -1,6 +1,7 @@
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
+using Sanare.Core.Tests.Integration.Throttling;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Browser;
@@ -81,6 +82,43 @@ public class LightpandaBrowserSessionTests
         Assert.Equal(BrowserBackend.Scrapling, run.Backend);
         Assert.Equal(title, run.Data.GetProperty("title").GetString());
         Assert.Equal(1, limiter.GetStatistics(site.Url).Escalations);
+    }
+
+    [Fact]
+    public async Task AgentBrowser_NavigationsArePacedPerHostAndAThrottleResponsePausesTheHost()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        SkipUnlessAvailable();
+        SkipWhenBrowserCannotReachThisMachine();
+        var agentBrowser = await BrowserAvailability.AgentBrowserOrSkipAsync(ct);
+        await using var site = ScriptedSite.Start();
+        site.Then(200).Then(200).Then(429, "1");
+        var options = new RateLimitOptions { MinDelay = TimeSpan.FromSeconds(1), Jitter = TimeSpan.Zero, BackoffBase = TimeSpan.FromSeconds(4), MaxBackoff = TimeSpan.FromSeconds(30), MaxHold = TimeSpan.FromSeconds(10) };
+        var limiter = new HostRateLimiter(options);
+        await using var browser = await LightpandaBrowserSession.LaunchAsync(limiter, cancellationToken: ct);
+        var session = $"sanare-test-{Guid.NewGuid():N}";
+        string[] Args(params string[] command) => ["--session", session, "--cdp", browser.Endpoint.ToString(), .. command];
+
+        try
+        {
+            foreach (var name in new[] { "a", "b", "c", "d" })
+            {
+                var open = await BrowserTools.RunAsync(agentBrowser, Args("open", site.Page(name).ToString()), ct);
+                Assert.True(open?.ExitCode == 0, open?.Output);
+            }
+        }
+        finally
+        {
+            await BrowserTools.RunAsync(agentBrowser, ["--session", session, "close"], CancellationToken.None);
+        }
+
+        var tolerance = TimeSpan.FromMilliseconds(250);
+        Assert.Equal(["/a", "/b", "/c", "/d"], site.Hits.Select(hit => hit.Path));
+        var gaps = site.Gaps();
+        Assert.InRange(gaps[0], options.MinDelay - tolerance, TimeSpan.MaxValue);
+        Assert.InRange(gaps[1], options.MinDelay - tolerance, TimeSpan.MaxValue);
+        Assert.InRange(gaps[2], options.BackoffBase - tolerance, TimeSpan.MaxValue);
+        Assert.Equal(1, limiter.GetStatistics(site.Url).ThrottleResponses[429]);
     }
 
     private static void SkipUnlessAvailable() =>

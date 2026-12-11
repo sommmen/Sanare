@@ -19,6 +19,10 @@ namespace Sanare.Core.Browser;
 /// Every session owns its process, so nothing is shared between runs and <see cref="BrowserPool"/> does not pool it. Page navigations
 /// are paced per host through <see cref="RateLimiter"/> (see there for how).
 /// </para>
+/// <para>
+/// <see cref="Endpoint"/> is not Lightpanda's own: it is a Sanare-owned CDP proxy in front of it (<see cref="LightpandaProxy"/>) that
+/// paces what agent-browser and other external clients navigate. Lightpanda's own endpoint stays available as <see cref="DirectEndpoint"/>.
+/// </para>
 /// </remarks>
 public sealed class LightpandaBrowserSession : IBrowserSession
 {
@@ -28,32 +32,41 @@ public sealed class LightpandaBrowserSession : IBrowserSession
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(2) };
 
     private readonly Process _process;
+    private readonly LightpandaProxy _proxy;
     private readonly string _profileDir;
     private volatile bool _disposed;
 
-    private LightpandaBrowserSession(Process process, string profileDir, int cdpPort, HostRateLimiter rateLimiter)
+    private LightpandaBrowserSession(Process process, LightpandaProxy proxy, string profileDir, int directPort, HostRateLimiter rateLimiter)
     {
         _process = process;
+        _proxy = proxy;
         _profileDir = profileDir;
-        CdpPort = cdpPort;
+        DirectEndpoint = DevTools.Endpoint(directPort);
         RateLimiter = rateLimiter;
     }
 
     /// <summary>
     /// Gets the limiter pacing this browser's page navigations per host. Lightpanda keeps each page on the connection that opened
-    /// it, so <see cref="BrowserThrottle"/> cannot intercept them from outside; <see cref="Scripting.PlaywrightScriptRunner"/> has its
-    /// script host pace them through this limiter instead.
+    /// it, so <see cref="BrowserThrottle"/> cannot intercept them from outside. Navigations made through <see cref="Endpoint"/>, such as
+    /// agent-browser's, are paced by the proxy there; <see cref="Scripting.PlaywrightScriptRunner"/> attaches to <see cref="DirectEndpoint"/>
+    /// and has its script host pace them through this limiter instead.
     /// </summary>
     public HostRateLimiter RateLimiter { get; }
 
-    /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
-    public int CdpPort { get; }
+    /// <summary>Gets the loopback port of <see cref="Endpoint"/>, the paced proxy clients attach to.</summary>
+    public int CdpPort => Endpoint.Port;
+
+    /// <summary>
+    /// Gets Lightpanda's own DevTools endpoint, which paces nothing. A client that paces its navigations itself, as the script host does,
+    /// attaches here; everything else attaches to <see cref="Endpoint"/>.
+    /// </summary>
+    public Uri DirectEndpoint { get; }
 
     /// <inheritdoc />
     public BrowserProtocol Protocol => BrowserProtocol.Cdp;
 
     /// <inheritdoc />
-    public Uri Endpoint => DevTools.Endpoint(CdpPort);
+    public Uri Endpoint => _proxy.Endpoint;
 
     internal bool IsAlive => !_disposed && BrowserProcess.IsRunning(_process);
 
@@ -95,7 +108,14 @@ public sealed class LightpandaBrowserSession : IBrowserSession
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
-        await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        try
+        {
+            await _proxy.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        }
     }
 
     internal static IReadOnlyList<string> BuildArguments(int port) =>
@@ -123,7 +143,8 @@ public sealed class LightpandaBrowserSession : IBrowserSession
                 "Lightpanda's DevTools endpoint answered",
                 TimeSpan.FromSeconds(15),
                 cancellationToken).ConfigureAwait(false);
-            return new LightpandaBrowserSession(process, profileDir, port, rateLimiter);
+            var proxy = LightpandaProxy.Start(DevTools.Endpoint(port), rateLimiter);
+            return new LightpandaBrowserSession(process, proxy, profileDir, port, rateLimiter);
         }
         catch
         {
