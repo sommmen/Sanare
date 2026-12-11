@@ -18,6 +18,11 @@
   <ItemGroup>
     <Compile Include="..\..\samples\Sanare.Sample\TabletCatalog.cs" Link="Samples\TabletCatalog.cs" />
     <Compile Include="..\..\samples\Sanare.Sample\TabletVendor.cs" Link="Samples\TabletVendor.cs" />
+    <Compile Include="..\..\samples\Sanare.Sample\TabletPriceMerge.cs" Link="Samples\TabletPriceMerge.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="..\..\samples\Sanare.Sample\Schemas\*.schema.json" Link="Samples\Schemas\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>
