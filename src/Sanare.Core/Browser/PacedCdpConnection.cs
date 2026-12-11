@@ -151,7 +151,11 @@ internal sealed class PacedCdpConnection(WebSocket client, WebSocket upstream, H
             case "Fetch.requestPaused":
                 var holding = HandlePausedAsync(JsonDocument.Parse(message, DeepDocument), cancellationToken);
                 _held[holding] = 0;
-                _ = holding.ContinueWith(done => _held.TryRemove(done, out _), TaskScheduler.Default);
+                _ = holding.ContinueWith(done =>
+        {
+            _held.TryRemove(done, out _);
+            _ = done.Exception;
+        }, TaskScheduler.Default);
                 return false;
             case "Target.attachedToTarget":
                 using (var attached = JsonDocument.Parse(message, DeepDocument))
@@ -253,16 +257,25 @@ internal sealed class PacedCdpConnection(WebSocket client, WebSocket upstream, H
         {
             var root = document.RootElement;
             var sessionId = root.TryGetProperty("sessionId", out var session) ? session.GetString() : null;
-            var paused = root.GetProperty("params");
-            var requestId = paused.GetProperty("requestId").GetString()!;
+            string? requestId = null;
             try
             {
+                var paused = root.GetProperty("params");
+                requestId = paused.GetProperty("requestId").GetString();
+                if (requestId is null)
+                {
+                    return;
+                }
+
                 await DecideAsync(requestId, sessionId, paused, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
                 // A paused request must always be released, or the page hangs until its navigation times out.
-                await SendCommandAsync("Fetch.continueRequest", sessionId, new JsonObject { ["requestId"] = requestId }, CancellationToken.None).ConfigureAwait(false);
+                if (requestId is not null)
+                {
+                    await SendCommandAsync("Fetch.continueRequest", sessionId, new JsonObject { ["requestId"] = requestId }, CancellationToken.None).ConfigureAwait(false);
+                }
             }
         }
     }

@@ -78,9 +78,15 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
                 continue;
             }
 
-            var body = Encoding.UTF8.GetBytes($$"""{"Browser":"Lightpanda/1.0","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/"}""");
-            await context.Response.OutputStream.WriteAsync(body);
-            context.Response.Close();
+            try
+            {
+                var body = Encoding.UTF8.GetBytes($$"""{"Browser":"Lightpanda/1.0","webSocketDebuggerUrl":"ws://127.0.0.1:{{Port}}/"}""");
+                await context.Response.OutputStream.WriteAsync(body, _stop.Token);
+                context.Response.Close();
+            }
+            catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException or OperationCanceledException)
+            {
+            }
         }
     }
 

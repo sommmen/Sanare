@@ -71,7 +71,12 @@ internal sealed class LightpandaCdpProxy : IAsyncDisposable
             }
             catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException or InvalidOperationException)
             {
-                return;
+                if (_stop.IsCancellationRequested || !_listener.IsListening)
+                {
+                    return;
+                }
+
+                continue;
             }
 
             var handling = HandleAsync(context);
