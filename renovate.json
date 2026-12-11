@@ -57,12 +57,14 @@
       "automerge": true
     },
     {
-      "description": "uv, which Sanare downloads to create the Python environments when no suitable Python is on PATH. Each per-platform line of uv.json is one dependency whose sha256 Renovate refreshes from the release assets (github-release-attachments), so one release bump rewrites every digest in a single PR; Sanare checks the download against these digests and reuses the extracted uv.",
+      "description": "uv, which Sanare downloads to create the Python environments when no suitable Python is on PATH. Each per-platform line of uv.json is one dependency whose sha256 Renovate refreshes from the release assets (github-release-attachments), so one release bump rewrites every digest in a single PR; Sanare checks the download against these digests and reuses the extracted uv. Deliberately on the same terms as the other Browser/Tooling pins: automerged with no release-age wait, as uv is a native binary Sanare runs and the digest check plus the provider tests gate each update.",
       "matchFileNames": [
         "src/Sanare.Core/Browser/Tooling/uv/uv.json"
       ],
       "groupName": "uv",
-      "versioning": "semver"
+      "versioning": "semver",
+      "minimumReleaseAge": null,
+      "automerge": true
     },
     {
       "description": "CloakBrowser downloads the latest browser build itself on launch; keep its .NET wrapper current on the same terms as the rest of the browser tooling.",
