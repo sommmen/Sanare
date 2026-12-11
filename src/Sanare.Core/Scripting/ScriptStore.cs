@@ -175,7 +175,14 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     }
 
     /// <summary>Removes and commits the removal of the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, if any.</summary>
-    public void Delete(Uri url, JsonElement schema, string? template = null)
+    public void Delete(Uri url, JsonElement schema, string? template = null) => Delete(url, schema, template, null);
+
+    /// <summary>Removes and commits the removal of the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, if any, and deletes its fixtures.</summary>
+    /// <param name="url">The page the script was verified on.</param>
+    /// <param name="schema">The schema the script returns.</param>
+    /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
+    /// <param name="fixtures">The fixture store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultFixtureDirectory"/>.</param>
+    public void Delete(Uri url, JsonElement schema, string? template, FixtureStore? fixtures)
     {
         var key = ScriptTemplate.KeyFor(url, template);
         var name = FileName(url, schema, key);
@@ -194,6 +201,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             File.Delete(Path.Combine(Directory, name));
             File.Delete(Path.Combine(Directory, MetadataName(name)));
             Commit(repository, [name, MetadataName(name)], $"Remove script for {key ?? url.ToString()}");
+            (fixtures ?? new FixtureStore(DefaultFixtureDirectory)).Remove([name]);
             return true;
         });
     }
@@ -225,7 +233,17 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <param name="unusedFor">How long a script may go unverified.</param>
     /// <param name="health">The health store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultHealthDirectory"/>.</param>
     /// <returns>The number of scripts removed.</returns>
-    public int Prune(TimeSpan unusedFor, ScriptHealthStore? health = null)
+    public int Prune(TimeSpan unusedFor, ScriptHealthStore? health = null) => Prune(unusedFor, health, null);
+
+    /// <summary>
+    /// Removes every script that was last verified, or if it never was, authored, longer than <paramref name="unusedFor"/> ago,
+    /// in one commit. The health file and the fixtures of each removed script go with it.
+    /// </summary>
+    /// <param name="unusedFor">How long a script may go unverified.</param>
+    /// <param name="health">The health store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultHealthDirectory"/>.</param>
+    /// <param name="fixtures">The fixture store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultFixtureDirectory"/>.</param>
+    /// <returns>The number of scripts removed.</returns>
+    public int Prune(TimeSpan unusedFor, ScriptHealthStore? health, FixtureStore? fixtures)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(unusedFor, TimeSpan.Zero);
 
@@ -255,6 +273,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
             Commit(repository, paths, $"Prune {stale.Count} unused script{(stale.Count == 1 ? "" : "s")}");
             (health ?? new ScriptHealthStore(DefaultHealthDirectory)).Remove(stale);
+            (fixtures ?? new FixtureStore(DefaultFixtureDirectory)).Remove(stale);
             return stale.Count;
         });
     }
@@ -316,6 +335,17 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     {
         var match = SessionTrailerLine().Match(message);
         return match.Success ? match.Groups[1].Value : null;
+    }
+
+    /// <summary>Gets the folder holding this store's fixtures by default: next to the script repository and outside it, so capturing a page never dirties or commits to the scripts.</summary>
+    public string DefaultFixtureDirectory
+    {
+        get
+        {
+            var store = Path.TrimEndingDirectorySeparator(Directory);
+            var name = Path.GetFileName(store);
+            return Path.Combine(Path.GetDirectoryName(store) ?? store, name is "scripts" ? "fixtures" : $"{name}.fixtures");
+        }
     }
 
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
@@ -610,7 +640,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 /// <summary>A script kept in a <see cref="ScriptStore"/>.</summary>
 /// <param name="Path">The script file in the repository's working tree.</param>
 /// <param name="Script">The committed script source.</param>
-/// <param name="AuthoredAt">When the agent wrote it; <see cref="ScriptStore.Prune"/> falls back to it for a script never verified since.</param>
+/// <param name="AuthoredAt">When the agent wrote it; <see cref="ScriptStore.Prune(TimeSpan, ScriptHealthStore)"/> falls back to it for a script never verified since.</param>
 /// <param name="Commit">The id of the commit that last changed the script.</param>
 /// <param name="VerifiedUrls">The pages it was seen working on, oldest first, at most 20.</param>
 /// <param name="VerifiedAt">When it was last seen working.</param>
