@@ -19,8 +19,9 @@ other values.
 | Part number | ZAJ00083SE | – (Honor shows none) |
 
 The Lenovo row is the first entry of the Yoga Tab Gen 2 run; the Honor row the first of the six tablets its lister
-shows. Prices are left out on purpose: Honor's Benelux page shows none and Lenovo's discounted price changes with
-promotions, so only specifications both sites state are compared.
+shows. Prices are left out of these tables on purpose: Honor's Benelux product page states none and Lenovo's discounted price changes with
+promotions, so only specifications both sites state are compared. The HONOR MagicPad4 does have a price, in the
+[Honor Benelux shop](https://beneluxshop.honor.com/products/honor-magicpad4); see [Honor price](#honor-price).
 
 ## Specs
 
@@ -72,19 +73,31 @@ promotions, so only specifications both sites state are compared.
 | `charger.recommendedCharger` | Lenovo 68W USB-C Wall Charger | – |
 | `charger.usbPowerDeliverySupported` | yes | – |
 
+## Honor price
+
+The product page has no price, but the shop its "Nu kopen" button opens does: it is a Shopify store whose product JSON
+(`https://beneluxshop.honor.com/products/honor-magicpad4.json`) lists four euro variants (699.9 to 899.9). The `single`
+command takes it as a second, small extraction next to the specs: `--price-url` and `--price-schema`
+([`honor-magicpad-4-shop.schema.json`](../Sanare.Sample/Schemas/honor-magicpad-4-shop.schema.json)) run through the same
+`ScriptedExtractor` path as the specs, which are extracted with `tablet-specs.schema.json` minus its `price` property. The
+two results are merged into one object that validates against `tablet-specs.schema.json`: a value the product page filled
+wins, and `price` is the lowest variant price as a plain euro number. The run prints the variant it came from. On
+2026-12-11 that was 699.9, `Grey/Standaardpakket 8GB+256GB`, and [honor-magicpad-4.json](honor-magicpad-4.json) holds it.
+
 ## How it was made
 
 ```powershell
 dotnet run --project samples/Sanare.Sample -- catalog --vendor honor --out samples/comparison/honor-catalog.json
 dotnet run --project samples/Sanare.Sample -- catalog --vendor lenovo --detail-template "www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/*" --out samples/comparison/lenovo-yoga-tab-gen-2-catalog.json
-dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benelux/tablets/honor-magicpad-4/ --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json
+dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benelux/tablets/honor-magicpad-4/ --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --price-url https://beneluxshop.honor.com/products/honor-magicpad4.json --price-schema samples/Sanare.Sample/Schemas/honor-magicpad-4-shop.schema.json
 dotnet run --project samples/Sanare.Sample -- single https://www.lenovo.com/nl/nl/p/tablets/android-tablets/yoga-tab-series/lenovo-yoga-tab-gen-2/len103y0003 --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --expect samples/Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json
 ```
 
 The commands still collect prices: `catalog` writes `price` and `discountedPrice` for every entry and product page, reports
 price mismatches between them, and `tablet-specs.schema.json` still requests `price`. Those shared schemas stay as they are;
-the committed files are the output with the price fields filtered out, so a rerun differs only when a vendor changes the
-product. After the commands, save the `single` output as the two spec files, then filter all four (price mismatches go too):
+the committed catalog files and the Lenovo specs are the output with the price fields filtered out, so a rerun differs only
+when a vendor changes the product. The Honor specs keep the shop price from the priced `single` run above. After the commands,
+save the `single` outputs as the two spec files, then filter the catalogs and the Lenovo specs (price mismatches go too):
 
 ```powershell
 foreach ($file in 'honor-catalog', 'lenovo-yoga-tab-gen-2-catalog') {
@@ -99,12 +112,10 @@ foreach ($file in 'honor-catalog', 'lenovo-yoga-tab-gen-2-catalog') {
     }
     ConvertTo-Json $items -Depth 10 | Set-Content $path
 }
-foreach ($file in 'honor-magicpad-4', 'lenovo-yoga-tab-gen-2') {
-    $path = "samples/comparison/$file.json"
-    $spec = Get-Content $path -Raw | ConvertFrom-Json
-    $spec.PSObject.Properties.Remove('price')
-    ConvertTo-Json $spec -Depth 10 | Set-Content $path
-}
+$path = 'samples/comparison/lenovo-yoga-tab-gen-2.json'
+$spec = Get-Content $path -Raw | ConvertFrom-Json
+$spec.PSObject.Properties.Remove('price')
+ConvertTo-Json $spec -Depth 10 | Set-Content $path
 ```
 
 Raw output: [honor-catalog.json](honor-catalog.json) (6 tablets), [lenovo-yoga-tab-gen-2-catalog.json](lenovo-yoga-tab-gen-2-catalog.json)

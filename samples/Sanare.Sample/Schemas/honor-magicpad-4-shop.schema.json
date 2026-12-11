@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TabletShopPrice",
+  "description": "The price of a tablet in the shop that sells it. The shop is a Shopify store and the page is its product JSON, such as https://beneluxshop.honor.com/products/honor-magicpad4.json: navigate to that URL (no cookies are needed) and read the JSON text of the page body. Its product has a list of variants, each with a title and a price in euros as a string such as \"699.9\". Report the lowest variant price as a plain number, and the title of the variant it belongs to exactly as the JSON states it. Do not convert, round or invent a price.",
+  "type": "object",
+  "required": ["price", "variant"],
+  "properties": {
+    "price": { "type": "number", "minimum": 50, "maximum": 5000, "description": "The lowest variant price in euros as a plain number with a dot as decimal separator, without currency symbol, for example 699.9." },
+    "variant": { "type": "string", "description": "The title of the variant with that lowest price, exactly as the JSON states it, for example \"Grey/Standaardpakket 8GB+256GB\"." }
+  }
+}
