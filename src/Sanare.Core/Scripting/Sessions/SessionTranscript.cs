@@ -162,7 +162,7 @@ internal sealed class SessionTranscript : IDisposable
                     case FunctionCallContent call when !hostTools.Contains(call.Name):
                         var calledAt = EventTime(call, message);
                         calls[call.CallId] = (call.Name, calledAt);
-                        var arguments = call.Arguments is null ? (JsonElement?)null : JsonSerializer.SerializeToElement(call.Arguments);
+                        var arguments = ArgumentsElement(call.Arguments);
                         ToolCall(call.Name, arguments, SourceHarness, call.CallId, calledAt);
                         break;
                     case FunctionResultContent result when calls.TryGetValue(result.CallId, out var call):
@@ -184,14 +184,40 @@ internal sealed class SessionTranscript : IDisposable
     private static DateTimeOffset? EventTime(AIContent content, ChatMessage message) =>
         content.RawRepresentation is SessionEvent sessionEvent ? sessionEvent.Timestamp : message.CreatedAt;
 
-    private static string? ResultText(FunctionResultContent result) =>
-        result.Result switch
+    private static JsonElement? ArgumentsElement(IDictionary<string, object?>? arguments)
+    {
+        if (arguments is null)
         {
-            null => null,
-            string text => text,
-            JsonElement json => json.GetRawText(),
-            var other => JsonSerializer.Serialize(other),
-        };
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.SerializeToElement(arguments);
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
+
+    private static string? ResultText(FunctionResultContent result)
+    {
+        try
+        {
+            return result.Result switch
+            {
+                null => null,
+                string text => text,
+                JsonElement json => json.GetRawText(),
+                var other => JsonSerializer.Serialize(other),
+            };
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            return null;
+        }
+    }
 
     public double ElapsedMs(long since) => _time.GetElapsedTime(since).TotalMilliseconds;
 
@@ -270,8 +296,9 @@ internal sealed class SessionTranscript : IDisposable
         }
 
         using var buffer = new MemoryStream();
-        using (var writer = new Utf8JsonWriter(buffer, WriterOptions))
+        try
         {
+            using var writer = new Utf8JsonWriter(buffer, WriterOptions);
             writer.WriteStartObject();
             writer.WriteString("type", type);
             if (type != "session")
@@ -281,6 +308,11 @@ internal sealed class SessionTranscript : IDisposable
 
             fields(writer);
             writer.WriteEndObject();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException)
+        {
+            // Unpaired surrogates in page text or a failing field callback must not fail the run: the event is dropped.
+            return;
         }
 
         buffer.WriteByte((byte)'\n');
