@@ -47,7 +47,8 @@ internal sealed class NavigationPacing(IHttpGate gate, CancellationToken cancell
 
     public void Report(IResponse response)
     {
-        if (response.Request.IsNavigationRequest && Uri.TryCreate(response.Url, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
+        // An iframe is paced on the way out but not reported: the broker turns any throttle status into a sticky block that fails the whole run.
+        if (response.Request.IsNavigationRequest && response.Frame.ParentFrame is null && Uri.TryCreate(response.Url, UriKind.Absolute, out var url) && url.Scheme is "http" or "https")
         {
             _reports.Add(ReportAsync(response, url));
         }
