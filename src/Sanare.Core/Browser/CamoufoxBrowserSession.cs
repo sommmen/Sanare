@@ -69,6 +69,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     private readonly bool _headless;
     private readonly SemaphoreSlim _scriptLaunchLock = new(1, 1);
     private LaunchOptions? _scriptLaunch;
+    private volatile bool _disposed;
 
     private CamoufoxBrowserSession(Process process, string profileDir, int bidiPort, int devToolsPort, NavigationGateServer gate, HostRateLimiter rateLimiter, bool headless)
     {
@@ -176,6 +177,8 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     /// <summary>Gets the address of the rate-limit gate a script's own Firefox handshakes with.</summary>
     internal Uri GateUri => _gate.BaseUri;
 
+    internal bool IsAlive => !_disposed && BrowserProcess.IsRunning(_process);
+
     private static string ThrottleExtensionDirectory(string profileDir) => Path.Combine(profileDir, "sanare-throttle");
 
     /// <summary>
@@ -210,6 +213,7 @@ public sealed class CamoufoxBrowserSession : IBrowserSession
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
         await _gate.DisposeAsync().ConfigureAwait(false);
         _scriptLaunchLock.Dispose();

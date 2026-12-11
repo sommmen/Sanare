@@ -56,6 +56,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
     private readonly ConcurrentDictionary<string, byte> _decayRepairsInFlight = [];
 
+    /// <summary>
+    /// Gets the pool whose browsers the script runner uses, when it was made with <see cref="BrowserPool.CreateRunner"/>. Batches and crawls hold it, so its browser stays open from page to page, and a scheduler
+    /// reuses it from pass to pass while the interval is shorter than <see cref="BrowserPool.IdleTimeout"/>. The extractor does not own the pool.
+    /// </summary>
+    public BrowserPool? Pool { get; init; }
+
     /// <summary>Gets or sets whether a broken or decayed script is replaced by a newly authored one. When off, a breakage is thrown and a decay is only reported in <see cref="ScriptedExtraction{T}.Health"/>.</summary>
     public bool RepairBrokenScripts { get; set; } = true;
 
@@ -258,7 +264,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(urls);
-        return ExtractionCrawler.ExtractBatchAsync(urls, (url, token) => ExtractAsync(url, schema, template, token), cancellationToken);
+        return ExtractionCrawler.ExtractBatchAsync(urls, (url, token) => ExtractAsync(url, schema, template, token), cancellationToken, Hold);
     }
 
     /// <summary>Extracts a paginated listing by following its "next page" link from one page to the next.</summary>
@@ -283,8 +289,10 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentNullException.ThrowIfNull(nextPage);
-        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, token), nextPage, maxPages, cancellationToken);
+        return ExtractionCrawler.ExtractPagesAsync(url, (page, token) => ExtractAsync(page, schema, template, token), nextPage, maxPages, cancellationToken, Hold);
     }
+
+    private IAsyncDisposable? Hold() => Pool?.Hold();
 
     private bool RewriteBudgetSpent(Uri url, JsonElement schema, string? template) =>
         RepairPolicy.MaxRewrites is { } limit
