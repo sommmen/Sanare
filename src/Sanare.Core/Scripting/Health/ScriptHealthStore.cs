@@ -120,7 +120,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
                 var file = Load(path);
                 return file.Observations == 0 && file.Paths.Count == 0 ? null : Evaluate(file);
             }
-            catch (IOException)
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
                 return null;
             }
