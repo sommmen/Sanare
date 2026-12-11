@@ -47,8 +47,18 @@ internal sealed class LightpandaProxy : IAsyncDisposable
         _upstream = upstream;
         _limiter = limiter;
         Endpoint = DevTools.Endpoint(port);
-        _listener.Prefixes.Add($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/");
-        _listener.Start();
+        try
+        {
+            _listener.Prefixes.Add($"http://127.0.0.1:{port.ToString(CultureInfo.InvariantCulture)}/");
+            _listener.Start();
+        }
+        catch
+        {
+            _listener.Close();
+            _stop.Dispose();
+            throw;
+        }
+
         _loop = AcceptLoopAsync();
     }
 
@@ -88,9 +98,12 @@ internal sealed class LightpandaProxy : IAsyncDisposable
         {
             await Task.WhenAll(_connections.Keys).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is TimeoutException or OperationCanceledException)
+        catch (Exception exception) when (exception is not OutOfMemoryException)
         {
+            // Teardown must not throw because one connection faulted.
         }
+
+        _stop.Dispose();
     }
 
     private async Task AcceptLoopAsync()
@@ -109,7 +122,13 @@ internal sealed class LightpandaProxy : IAsyncDisposable
 
             var handling = context.Request.IsWebSocketRequest ? ProxySocketAsync(context) : ProxyHttpAsync(context);
             _connections[handling] = 0;
-            _ = handling.ContinueWith(done => _connections.TryRemove(done, out _), TaskScheduler.Default);
+            _ = handling.ContinueWith(
+                done =>
+                {
+                    _connections.TryRemove(done, out _);
+                    _ = done.Exception;
+                },
+                TaskScheduler.Default);
         }
     }
 
@@ -207,9 +226,11 @@ internal sealed class LightpandaProxy : IAsyncDisposable
 
         public async Task RunAsync()
         {
+            var fromClient = FromClientAsync();
+            var fromUpstream = FromUpstreamAsync();
             try
             {
-                var finished = await Task.WhenAny(FromClientAsync(), FromUpstreamAsync()).ConfigureAwait(false);
+                var finished = await Task.WhenAny(fromClient, fromUpstream).ConfigureAwait(false);
                 await _done.CancelAsync().ConfigureAwait(false);
                 await finished.ConfigureAwait(false);
             }
@@ -220,6 +241,23 @@ internal sealed class LightpandaProxy : IAsyncDisposable
             {
                 await CloseAsync(client).ConfigureAwait(false);
                 await CloseAsync(upstream).ConfigureAwait(false);
+                await SettleAsync(fromClient, fromUpstream).ConfigureAwait(false);
+                _done.Dispose();
+                _toClient.Dispose();
+                _toUpstream.Dispose();
+            }
+        }
+
+        // Lets the pump that lost the race end before the token source and gates it uses are disposed, and observes its fault.
+        private async Task SettleAsync(Task fromClient, Task fromUpstream)
+        {
+            await _done.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await Task.WhenAll(fromClient, fromUpstream).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
             }
         }
 
