@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text;
@@ -14,6 +15,7 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
     private readonly TaskCompletionSource<WebSocket> _socket = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
+    private readonly ConcurrentQueue<Task> _readers = new();
 
     public FakeCdpBrowser()
     {
@@ -56,6 +58,7 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
         await _stop.CancelAsync();
         _listener.Close();
         await _loop;
+        await Task.WhenAll(_readers);
     }
 
     private async Task AcceptAsync()
@@ -74,7 +77,7 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
 
             if (context.Request.IsWebSocketRequest)
             {
-                _ = ReadAsync(context);
+                _readers.Enqueue(ReadAsync(context));
                 continue;
             }
 
@@ -92,9 +95,10 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
 
     private async Task ReadAsync(HttpListenerContext context)
     {
+        WebSocket? socket = null;
         try
         {
-            var socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
+            socket = (await context.AcceptWebSocketAsync(null)).WebSocket;
             _socket.TrySetResult(socket);
             var buffer = new byte[16 * 1024];
             while (socket.State == WebSocketState.Open)
@@ -118,6 +122,10 @@ internal sealed class FakeCdpBrowser : IAsyncDisposable
         }
         catch (Exception exception) when (exception is WebSocketException or OperationCanceledException or HttpListenerException or ObjectDisposedException)
         {
+        }
+        finally
+        {
+            socket?.Dispose();
         }
     }
 }

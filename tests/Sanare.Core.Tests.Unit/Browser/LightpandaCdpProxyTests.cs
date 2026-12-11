@@ -209,7 +209,16 @@ public sealed class LightpandaCdpProxyTests
         {
             var browser = new FakeCdpBrowser();
             var rig = new Rig(browser, LightpandaCdpProxy.Start(browser.Port, limiter));
-            await rig._client.ConnectAsync(new Uri($"ws://127.0.0.1:{rig._proxy.Port}/"), TestContext.Current.CancellationToken);
+            try
+            {
+                await rig._client.ConnectAsync(new Uri($"ws://127.0.0.1:{rig._proxy.Port}/"), TestContext.Current.CancellationToken);
+            }
+            catch
+            {
+                await rig.DisposeAsync();
+                throw;
+            }
+
             return rig;
         }
 
