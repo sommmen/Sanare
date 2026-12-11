@@ -30,7 +30,7 @@ Sanare samples: one sub-command per use case. Usage: Sanare.Sample <command> [ar
   catalog   Collect every entry of a tablet lister, visit each product page and cross-check the prices; Lenovo NL or Honor Benelux, one schema.
   browser   Pick a browser backend and see which one launched and why the others were skipped.
   agent     Let an agent browse a page with the agent-browser MCP server and answer a free-form question; no script is written.
-  store     Maintain a script store: sync it with a remote and prune scripts nobody has used for a while.
+  store     Maintain a script store: sync it with a remote, prune scripts nobody has used for a while and report their health.
   tools     Install or update the browser tooling ahead of time, so the first launch does not wait for it.
 ...
 ```
@@ -119,7 +119,7 @@ this repository's git) unless `--store <dir>` says otherwise.
 | `catalog [url] [--vendor lenovo\|honor] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on one of two tablet shops, Lenovo NL (the default) or Honor Benelux (`--vendor honor`, from `https://www.honor.com/benelux/tablets/`), both filled into the same `TabletListing` and `TabletDetail` types: one `ExtractAsync` script reveals every lister entry (Lenovo scrolls and clicks "load more"; Honor has no such button), every product page then runs one shared script, and the lister and product page prices are compared per item. Each vendor adds only its own locale, viewport and page notes ([`TabletVendor.cs`](Sanare.Sample/TabletVendor.cs)) to the shared schema descriptions. Honor's product pages show no price or part number, so those stay null and compare equal; the shop price is `single`'s `--price-url` job, not the catalog's. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
-| `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
+| `store sync\|prune <days>\|health` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote`; `health` prints `ScriptHealthStore.GetReport` per host and with `--fail-on-decay` exits non-zero when a script is `Decayed` | nothing |
 | `tools [install]` | `BrowserTooling.EnsureAllAsync`: installs or updates Scrapling, Camoufox and agent-browser in parallel and prints where each lives; calls no model and launches no browser | Python 3.10+ (or uv, which Sanare downloads), pnpm |
 
 One command line per row:
@@ -136,6 +136,7 @@ dotnet run --project samples/Sanare.Sample -- catalog --vendor honor
 dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
 dotnet run --project samples/Sanare.Sample -- agent https://example.com --question "What does this page say?"
 dotnet run --project samples/Sanare.Sample -- store prune 30
+dotnet run --project samples/Sanare.Sample -- store health --fail-on-decay
 ```
 
 Options shared by the commands that write scripts (`single`, `pages`, `batch`,

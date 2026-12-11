@@ -102,6 +102,76 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
     }
 
+    /// <summary>Returns the health recorded for a script, or <see langword="null"/> when nothing has been recorded for it yet, which includes an unreadable file.</summary>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
+    public ScriptHealth? Find(string scriptFile)
+    {
+        var path = PathFor(scriptFile);
+        lock (_gate)
+        {
+            if (!System.IO.Directory.Exists(Directory))
+            {
+                return null;
+            }
+
+            try
+            {
+                using var fileLock = AcquireFileLock();
+                var file = Load(path);
+                return file.Observations == 0 && file.Paths.Count == 0 ? null : Evaluate(file);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>Joins the scripts of <paramref name="store"/> with their recorded health, grouped by host.</summary>
+    /// <remarks>A script nothing was recorded for is listed without health rather than reported healthy. Reading never fails on a missing, locked or corrupt health file.</remarks>
+    /// <param name="store">The script store to report on.</param>
+    public ScriptHealthReport GetReport(ScriptStore store)
+    {
+        ArgumentNullException.ThrowIfNull(store);
+        var hosts = store.List()
+            .GroupBy(script => script.Host, StringComparer.Ordinal)
+            .OrderBy(group => group.Key, StringComparer.Ordinal)
+            .Select(group => new HostHealthReport(
+                group.Key,
+                [.. group
+                    .Select(script => new ScriptHealthEntry(script, Find(script.File)))
+                    .OrderByDescending(entry => entry.Status ?? ScriptHealthStatus.Healthy)
+                    .ThenBy(entry => entry.Health is null ? 1 : 0)
+                    .ThenBy(entry => entry.Script.Key, StringComparer.Ordinal)
+                    .ThenBy(entry => entry.Script.File, StringComparer.Ordinal)]));
+        return new ScriptHealthReport([.. hosts]);
+    }
+
+    /// <summary>Deletes the health files of scripts that no longer exist, so their history does not outlive them. A file that cannot be deleted stays.</summary>
+    /// <param name="scriptFiles">The scripts' file names in their <see cref="ScriptStore"/>.</param>
+    internal void Remove(IEnumerable<string> scriptFiles)
+    {
+        lock (_gate)
+        {
+            if (!System.IO.Directory.Exists(Directory))
+            {
+                return;
+            }
+
+            try
+            {
+                using var fileLock = AcquireFileLock();
+                foreach (var scriptFile in scriptFiles)
+                {
+                    File.Delete(PathFor(scriptFile));
+                }
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
     internal TimeProvider Clock => _time;
 
     /// <summary>Forgets the recent values of every field of a script that was just rewritten, keeping the baselines, so the new script is judged on its own extractions.</summary>
