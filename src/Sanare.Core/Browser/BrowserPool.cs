@@ -174,24 +174,35 @@ public sealed class BrowserPool : IAsyncDisposable
 
         // A browser that may have to be launched queues behind an automatic lease that is launching, so that one is adopted instead of a duplicate started.
         var ordered = false;
-        if (!SlotExists(slot))
+        while (true)
         {
-            await _orderedLaunch.WaitAsync(cancellationToken).ConfigureAwait(false);
-            ordered = true;
-            if (SlotExists(slot))
+            if (!ordered && !SlotExists(slot))
+            {
+                await _orderedLaunch.WaitAsync(cancellationToken).ConfigureAwait(false);
+                ordered = true;
+                if (SlotExists(slot))
+                {
+                    ReleaseOrdered(ref ordered);
+                }
+            }
+
+            try
+            {
+                await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch
             {
                 ReleaseOrdered(ref ordered);
+                throw;
             }
-        }
 
-        try
-        {
-            await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch
-        {
-            ReleaseOrdered(ref ordered);
-            throw;
+            // The lease ahead may have been discarded while this one waited; the gate cannot be held while waiting for the ordered launch, so release it and retry.
+            if (ordered || SlotExists(slot))
+            {
+                break;
+            }
+
+            slot.Gate.Release();
         }
 
         try
