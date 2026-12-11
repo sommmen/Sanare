@@ -137,12 +137,13 @@ internal static class UvBootstrap
             await ExtractAsync(archive, staging, target.Contains("windows", StringComparison.Ordinal), cancellationToken).ConfigureAwait(false);
             var extracted = Directory.EnumerateFiles(staging, ExecutableName(target), SearchOption.AllDirectories).FirstOrDefault()
                 ?? throw new InvalidOperationException($"Could not install uv: {url} contains no {ExecutableName(target)}.");
-            Directory.CreateDirectory(directory);
-            File.Move(extracted, executable, overwrite: true);
             if (!OperatingSystem.IsWindows())
             {
-                File.SetUnixFileMode(executable, File.GetUnixFileMode(executable) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
+                File.SetUnixFileMode(extracted, File.GetUnixFileMode(extracted) | UnixFileMode.UserExecute | UnixFileMode.GroupExecute | UnixFileMode.OtherExecute);
             }
+
+            Directory.CreateDirectory(directory);
+            File.Move(extracted, executable, overwrite: true);
         }
         catch (Exception exception) when (exception is HttpRequestException or IOException or InvalidDataException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
         {
