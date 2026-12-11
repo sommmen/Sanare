@@ -104,7 +104,7 @@ public sealed class BrowserPool : IAsyncDisposable
             }
 
             await _orderedLaunch.WaitAsync(cancellationToken).ConfigureAwait(false);
-            IBrowserSession session;
+            // Held until the launched browser is adopted, so a queued lease sees the slot as existing instead of launching a second browser.
             try
             {
                 if (ExistingBackend() is not null)
@@ -113,48 +113,48 @@ public sealed class BrowserPool : IAsyncDisposable
                 }
 
                 ThrowIfDisposed();
-                session = await _launch(null, RateLimiter, cancellationToken).ConfigureAwait(false);
+                var session = await _launch(null, RateLimiter, cancellationToken).ConfigureAwait(false);
+
+                var backend = _backendOf(session);
+                if (!_slots.TryGetValue(backend, out var slot))
+                {
+                    return Unpooled(session, backend);
+                }
+
+                try
+                {
+                    await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    await CloseAsync(session).ConfigureAwait(false);
+                    throw;
+                }
+
+                bool adopted;
+                lock (_lock)
+                {
+                    adopted = !_disposed && !slot.Exists;
+                    if (adopted)
+                    {
+                        slot.Exists = true;
+                        slot.Generation++;
+                    }
+                }
+
+                if (adopted)
+                {
+                    return Leased(slot, session, backend, reused: false);
+                }
+
+                await CloseAsync(session).ConfigureAwait(false);
+                slot.Gate.Release();
+                ThrowIfDisposed();
             }
             finally
             {
                 _orderedLaunch.Release();
             }
-
-            var backend = _backendOf(session);
-            if (!_slots.TryGetValue(backend, out var slot))
-            {
-                return Unpooled(session, backend);
-            }
-
-            try
-            {
-                await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch
-            {
-                await CloseAsync(session).ConfigureAwait(false);
-                throw;
-            }
-
-            bool adopted;
-            lock (_lock)
-            {
-                adopted = !_disposed && !slot.Exists;
-                if (adopted)
-                {
-                    slot.Exists = true;
-                    slot.Generation++;
-                }
-            }
-
-            if (adopted)
-            {
-                return Leased(slot, session, backend, reused: false);
-            }
-
-            await CloseAsync(session).ConfigureAwait(false);
-            slot.Gate.Release();
-            ThrowIfDisposed();
         }
     }
 
