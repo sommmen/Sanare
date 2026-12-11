@@ -89,8 +89,14 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         }
         finally
         {
-            transcript.End(outcome, error);
-            transcript.Dispose();
+            try
+            {
+                transcript.End(outcome, error);
+            }
+            finally
+            {
+                transcript.Dispose();
+            }
         }
     }
 

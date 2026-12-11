@@ -291,7 +291,7 @@ internal sealed class SessionTranscript : IDisposable
             try
             {
                 // The end event always fits, so a transcript never lacks its outcome.
-                if (type != "end" && _bytes + line.Length > _options.MaxTranscriptBytes)
+                if (type != "end" && (_capped || _bytes + line.Length > _options.MaxTranscriptBytes))
                 {
                     if (!_capped)
                     {
