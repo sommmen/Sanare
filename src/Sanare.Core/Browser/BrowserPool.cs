@@ -172,7 +172,28 @@ public sealed class BrowserPool : IAsyncDisposable
             return Unpooled(await _launch(backend, RateLimiter, cancellationToken).ConfigureAwait(false), backend);
         }
 
-        await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // A browser that may have to be launched queues behind an automatic lease that is launching, so that one is adopted instead of a duplicate started.
+        var ordered = false;
+        if (!SlotExists(slot))
+        {
+            await _orderedLaunch.WaitAsync(cancellationToken).ConfigureAwait(false);
+            ordered = true;
+            if (SlotExists(slot))
+            {
+                ReleaseOrdered(ref ordered);
+            }
+        }
+
+        try
+        {
+            await slot.Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseOrdered(ref ordered);
+            throw;
+        }
+
         try
         {
             IBrowserSession? idle;
@@ -193,18 +214,29 @@ public sealed class BrowserPool : IAsyncDisposable
                     return Leased(slot, idle, backend, reused: true);
                 }
 
+                await CloseAsync(idle).ConfigureAwait(false);
+            }
+
+            // Reserved before launching, so an automatic lease arriving meanwhile waits for this browser instead of launching a second one.
+            lock (_lock)
+            {
+                slot.Exists = true;
+            }
+
+            ReleaseOrdered(ref ordered);
+            IBrowserSession session;
+            try
+            {
+                session = await _launch(backend, RateLimiter, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
                 lock (_lock)
                 {
                     slot.Exists = false;
                 }
 
-                await CloseAsync(idle).ConfigureAwait(false);
-            }
-
-            var session = await _launch(backend, RateLimiter, cancellationToken).ConfigureAwait(false);
-            lock (_lock)
-            {
-                slot.Exists = true;
+                throw;
             }
 
             return Leased(slot, session, backend, reused: false);
@@ -213,6 +245,27 @@ public sealed class BrowserPool : IAsyncDisposable
         {
             slot.Gate.Release();
             throw;
+        }
+        finally
+        {
+            ReleaseOrdered(ref ordered);
+        }
+    }
+
+    private bool SlotExists(Slot slot)
+    {
+        lock (_lock)
+        {
+            return slot.Exists;
+        }
+    }
+
+    private void ReleaseOrdered(ref bool ordered)
+    {
+        if (ordered)
+        {
+            ordered = false;
+            _orderedLaunch.Release();
         }
     }
 

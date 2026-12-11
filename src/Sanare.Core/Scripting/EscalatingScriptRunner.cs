@@ -33,6 +33,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
     private readonly IReadOnlyList<BrowserBackend> _order;
     private readonly Func<BrowserBackend, CancellationToken, Task<IScriptRunner>> _create;
     private readonly HostRateLimiter? _limiter;
+    private readonly Func<BrowserBackend, CancellationToken, Task>? _ensureAvailable;
     private readonly Dictionary<BrowserBackend, IScriptRunner> _runners = [];
     private readonly SemaphoreSlim _gate = new(1, 1);
     private bool _disposed;
@@ -45,6 +46,15 @@ public sealed class EscalatingScriptRunner : IScriptRunner
         IReadOnlyList<BrowserBackend> order,
         Func<BrowserBackend, CancellationToken, Task<IScriptRunner>> create,
         HostRateLimiter? limiter = null)
+        : this(order, create, limiter, ensureAvailable: null)
+    {
+    }
+
+    private EscalatingScriptRunner(
+        IReadOnlyList<BrowserBackend> order,
+        Func<BrowserBackend, CancellationToken, Task<IScriptRunner>> create,
+        HostRateLimiter? limiter,
+        Func<BrowserBackend, CancellationToken, Task>? ensureAvailable)
     {
         ArgumentNullException.ThrowIfNull(order);
         ArgumentNullException.ThrowIfNull(create);
@@ -56,6 +66,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
 
         _create = create;
         _limiter = limiter;
+        _ensureAvailable = ensureAvailable;
     }
 
     /// <summary>
@@ -92,7 +103,11 @@ public sealed class EscalatingScriptRunner : IScriptRunner
     public static EscalatingScriptRunner For(BrowserPool pool, IChallengeDetector? challengeDetector)
     {
         ArgumentNullException.ThrowIfNull(pool);
-        return new EscalatingScriptRunner(pool.Order, (backend, _) => Task.FromResult<IScriptRunner>(new PooledScriptRunner(pool, backend, challengeDetector)), pool.RateLimiter);
+        return new EscalatingScriptRunner(
+            pool.Order,
+            (backend, _) => Task.FromResult<IScriptRunner>(new PooledScriptRunner(pool, backend, challengeDetector)),
+            pool.RateLimiter,
+            async (backend, cancellationToken) => await (await pool.LeaseAsync(backend, cancellationToken).ConfigureAwait(false)).DisposeAsync().ConfigureAwait(false));
     }
 
     /// <inheritdoc />
@@ -115,8 +130,13 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             try
             {
                 runner = await RunnerAsync(backend, cancellationToken).ConfigureAwait(false);
+                if (challenge is not null && _ensureAvailable is not null)
+                {
+                    // A pooled runner launches inside the run; confirm the browser starts before the challenge's pause is taken back.
+                    await _ensureAvailable(backend, cancellationToken).ConfigureAwait(false);
+                }
             }
-            catch (Exception exception) when (!Volatile.Read(ref _disposed) && (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
+            catch (Exception exception) when (!Volatile.Read(ref _disposed) && (exception is not ObjectDisposedException || _ensureAvailable is null) && (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested))
             {
                 failures.Add(new InvalidOperationException($"{backend} failed: {exception.Message}", exception));
                 continue;
