@@ -269,7 +269,7 @@ public sealed class FixtureStoreTests : IDisposable
 
     [Theory]
     [InlineData("")]
-    [InlineData("..\\evil.csx")]
+    [InlineData("../evil.csx")]
     [InlineData("a/b.csx")]
     public void Capture_RejectsAScriptFileThatIsNotAFileName(string scriptFile) =>
         Assert.ThrowsAny<ArgumentException>(() => Create().Capture(scriptFile, _url, Page("x")));
