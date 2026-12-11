@@ -30,7 +30,23 @@
       "automerge": true
     }
   },
-  "packageRules": [    {
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The uv release and per-platform SHA-256 digests Sanare downloads to bootstrap Python (src/Sanare.Core/Browser/Tooling/uv/uv.json).",
+      "managerFilePatterns": [
+        "/^src/Sanare\\.Core/Browser/Tooling/uv/uv\\.json$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>[a-z0-9_-]+)\": \\{ \"version\": \"(?<currentValue>[^\"]+)\", \"sha256\": \"(?<currentDigest>[0-9a-f]{64})\" \\}"
+      ],
+      "datasourceTemplate": "github-release-attachments",
+      "packageNameTemplate": "astral-sh/uv",
+      "versioningTemplate": "semver"
+    }
+  ],
+  "packageRules": [
+    {
       "description": "Browser tooling Sanare installs at runtime (Scrapling, Camoufox, agent-browser and CloakBrowser). Stealth only works on current builds, so these skip the release-age wait and automerge every update type; Sanare reinstalls a tool on the first launch after its pin changes, and the provider tests cover each one.",
       "matchFileNames": [
         "src/Sanare.Core/Browser/Tooling/**"
@@ -39,6 +55,14 @@
       "minimumReleaseAge": null,
       "rangeStrategy": "pin",
       "automerge": true
+    },
+    {
+      "description": "uv, which Sanare downloads to create the Python environments when no suitable Python is on PATH. Each per-platform line of uv.json is one dependency whose sha256 Renovate refreshes from the release assets (github-release-attachments), so one release bump rewrites every digest in a single PR; Sanare checks the download against these digests and reuses the extracted uv.",
+      "matchFileNames": [
+        "src/Sanare.Core/Browser/Tooling/uv/uv.json"
+      ],
+      "groupName": "uv",
+      "versioning": "semver"
     },
     {
       "description": "CloakBrowser downloads the latest browser build itself on launch; keep its .NET wrapper current on the same terms as the rest of the browser tooling.",
