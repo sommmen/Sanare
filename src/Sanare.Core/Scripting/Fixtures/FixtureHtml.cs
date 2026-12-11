@@ -25,7 +25,6 @@ internal static class FixtureHtml
             }
 
             output.Append(html, index, start - index);
-            index = start;
 
             if (string.CompareOrdinal(html, start, "<!--", 0, 4) == 0)
             {
