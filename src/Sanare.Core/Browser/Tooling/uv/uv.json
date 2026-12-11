@@ -1,0 +1,12 @@
+{
+  "assets": {
+    "x86_64-pc-windows-msvc": { "version": "0.13.14", "sha256": "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113" },
+    "aarch64-pc-windows-msvc": { "version": "0.13.14", "sha256": "9324c585d3f3def97fb20f5964bb30c10356243dc814c334e2b053e40ce3078f" },
+    "x86_64-unknown-linux-gnu": { "version": "0.13.14", "sha256": "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595" },
+    "aarch64-unknown-linux-gnu": { "version": "0.13.14", "sha256": "491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc" },
+    "x86_64-unknown-linux-musl": { "version": "0.13.14", "sha256": "9d643b9d7195db774996f9d1eaf6a3ca9e0a48dded21572014cc0b24ef551c26" },
+    "aarch64-unknown-linux-musl": { "version": "0.13.14", "sha256": "1ab3f15aa9ab8bb856dc183edd2348e4e0f6ec26733d89e3ebd1de4f4611c66f" },
+    "x86_64-apple-darwin": { "version": "0.13.14", "sha256": "6d070845aa31c6733cc1e6e1900ffbbbfbaad6069a5a52a6ce5f745f179c9c3b" },
+    "aarch64-apple-darwin": { "version": "0.13.14", "sha256": "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368" }
+  }
+}

@@ -73,7 +73,7 @@ known-good versions and every environment variable.
 
 - [DEVELOPMENT.md](DEVELOPMENT.md): prerequisites, build and test commands.
 - [docs/extraction-schemas.md](docs/extraction-schemas.md) and
-  [docs/extraction-health.md](docs/extraction-health.md): schemas and decay detection.
+  [docs/extraction-health.md](docs/extraction-health.md): schemas, decay detection and the per-host health report (`store health`).
 - [docs/agent-sessions.md](docs/agent-sessions.md): open the script repository and follow the agent session behind each commit.
 - [docs/draft.md](docs/draft.md): the original product idea, background only, not a specification.
 

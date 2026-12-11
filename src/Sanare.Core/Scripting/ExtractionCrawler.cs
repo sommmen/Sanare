@@ -18,8 +18,10 @@ internal static class ExtractionCrawler
     public static async Task<IReadOnlyList<BatchExtractionResult>> ExtractBatchAsync(
         IEnumerable<Uri> urls,
         Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IAsyncDisposable?>? hold = null)
     {
+        await using var held = hold?.Invoke();
         var results = new List<BatchExtractionResult>();
         foreach (var url in urls)
         {
@@ -45,10 +47,11 @@ internal static class ExtractionCrawler
         Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
         Func<JsonElement, Uri?> nextPage,
         int maxPages,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<IAsyncDisposable?>? hold = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxPages, 1);
-        return CrawlAsync(start, extract, nextPage, maxPages, cancellationToken);
+        return CrawlAsync(start, extract, nextPage, maxPages, hold, cancellationToken);
     }
 
     private static async IAsyncEnumerable<ScriptedExtraction<JsonElement>> CrawlAsync(
@@ -56,8 +59,10 @@ internal static class ExtractionCrawler
         Func<Uri, CancellationToken, Task<ScriptedExtraction<JsonElement>>> extract,
         Func<JsonElement, Uri?> nextPage,
         int maxPages,
+        Func<IAsyncDisposable?>? hold,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        await using var held = hold?.Invoke();
         var visited = new HashSet<Uri> { start };
         var current = start;
         for (var page = 0; page < maxPages; page++)

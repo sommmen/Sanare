@@ -109,6 +109,33 @@ extraction still returns its data.
 The sample's `batch` and `schedule` print a health line per script and take
 `--fail-on-decay` to exit non-zero when any script is `Decayed`.
 
+## Reporting on a whole store
+
+`ScriptStore.List()` enumerates the committed scripts as `StoredScriptInfo` (file name, template or page
+key, host, authored and verified times). `ScriptHealthStore.GetReport(store)` joins that list with the
+recorded health, grouped by host, as a `ScriptHealthReport`: per host, how many scripts are `Healthy`,
+`Degraded` or `Decayed` (unhealthiest first, with their reasons) and how many have no health yet. A script
+nothing was recorded for, or whose health file is missing or corrupt, is listed without health rather than
+reported healthy, and the report never throws for it. `ScriptHealthReport.HasDecay` says whether any script
+is `Decayed`. Reading needs no browser and no model.
+
+The sample prints it with `store health [--store <dir>] [--health <dir>] [--remote <url>] [--fail-on-decay]`;
+`--fail-on-decay` exits non-zero when any script is `Decayed`, and `--remote` syncs the scripts first:
+
+```text
+a.example: 2 scripts, 1 healthy, 1 degraded, 0 decayed, 0 no health yet
+  Degraded      a.example/q/** (a.example-q-1a2b3c4d5e6f.csx)
+    battery.capacityMah fill 80% (baseline 100%)
+  Healthy       a.example/p/** (a.example-p-6f5e4d3c2b1a.csx)
+b.example: 2 scripts, 0 healthy, 0 degraded, 1 decayed, 1 no health yet
+  Decayed       b.example/p/** (b.example-p-0a1b2c3d4e5f.csx)
+    battery.capacityMah fill 50% (baseline 100%)
+  No health yet https://b.example/new/1 (b.example-new-1-a0b1c2d3e4f5.csx)
+4 scripts on 2 hosts: 1 decayed, 1 degraded.
+```
+
+`ScriptStore.Prune` deletes the health file of every script it removes, so a pruned script's history does not
+outlive it; pass the `ScriptHealthStore` you use, or leave it out for the store's default health folder.
 ## Repairing decay
 
 `ScriptedExtractor.RepairPolicy` (a `ScriptRepairPolicy`) says when a script is rewritten
