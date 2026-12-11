@@ -44,12 +44,16 @@ public sealed class LightpandaBrowserSessionTests : IDisposable
             Assert.True(session.IsAlive);
             Assert.Same(limiter, session.RateLimiter);
             Assert.Equal(BrowserProtocol.Cdp, session.Protocol);
-            Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.Endpoint);
+            Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.DirectEndpoint);
+            Assert.NotEqual(session.DirectEndpoint, session.Endpoint);
+            Assert.Equal(session.Endpoint.Port, session.CdpPort);
+            Assert.Contains("Lightpanda", await new HttpClient().GetStringAsync(new Uri(session.Endpoint, "json/version"), ct), StringComparison.Ordinal);
             Assert.Equal(BrowserBackend.Lightpanda, BrowserLauncher.BackendOf(session));
             Assert.Contains($"serve --host 127.0.0.1 --port {port}", await ReadWrittenAsync(argumentsFile, ct), StringComparison.Ordinal);
 
             await session.DisposeAsync();
             Assert.False(session.IsAlive);
+            await Assert.ThrowsAnyAsync<HttpRequestException>(() => new HttpClient().GetStringAsync(new Uri(session.Endpoint, "json/version"), ct));
         }
         finally
         {

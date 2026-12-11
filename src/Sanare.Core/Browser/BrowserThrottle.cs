@@ -64,11 +64,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
             cdp.Event("Fetch.requestPaused").OnEvent += throttle.OnRequestPaused;
             await cdp.SendAsync("Fetch.enable", new Dictionary<string, object>
             {
-                ["patterns"] = new object[]
-                {
-                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
-                    new Dictionary<string, object> { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" },
-                },
+                ["patterns"] = NavigationGate.DocumentPatterns,
             }).WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch
@@ -195,24 +191,6 @@ public sealed class BrowserThrottle : IAsyncDisposable
         _ownedPlaywright?.Dispose();
     }
 
-    private static string? Header(JsonElement headers, string name)
-    {
-        if (headers.ValueKind != JsonValueKind.Array)
-        {
-            return null;
-        }
-
-        foreach (var header in headers.EnumerateArray())
-        {
-            if (string.Equals(header.GetProperty("name").GetString(), name, StringComparison.OrdinalIgnoreCase))
-            {
-                return header.GetProperty("value").GetString();
-            }
-        }
-
-        return null;
-    }
-
     // CDP events arrive on Playwright's dispatcher; an async void handler keeps a held request from blocking the others.
     private async void OnRequestPaused(object? sender, JsonElement? args)
     {
@@ -239,32 +217,9 @@ public sealed class BrowserThrottle : IAsyncDisposable
 
     private async Task HandleAsync(string requestId, JsonElement paused)
     {
-        var continueRequest = new Dictionary<string, object> { ["requestId"] = requestId };
-        if (!Uri.TryCreate(paused.GetProperty("request").GetProperty("url").GetString(), UriKind.Absolute, out var url)
-            || url.Scheme is not ("http" or "https"))
+        if (await NavigationGate.ResolvePausedAsync(Limiter, paused, _stop.Token).ConfigureAwait(false) is not { } refusal)
         {
-            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
-            return;
-        }
-
-        if (paused.TryGetProperty("responseStatusCode", out var status))
-        {
-            var retryAfter = paused.TryGetProperty("responseHeaders", out var headers) ? Header(headers, "Retry-After") : null;
-            NavigationGate.Record(Limiter, url, status.GetInt32(), retryAfter);
-            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
-            return;
-        }
-
-        // A failed load has no status to record and must not claim another turn.
-        if (paused.TryGetProperty("responseErrorReason", out _))
-        {
-            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
-            return;
-        }
-
-        if (await NavigationGate.AdmitAsync(Limiter, url, _stop.Token).ConfigureAwait(false) is not { } cooldown)
-        {
-            await TrySendAsync("Fetch.continueRequest", continueRequest).ConfigureAwait(false);
+            await TrySendAsync("Fetch.continueRequest", new() { ["requestId"] = requestId }).ConfigureAwait(false);
             return;
         }
 
@@ -275,9 +230,9 @@ public sealed class BrowserThrottle : IAsyncDisposable
             ["responseHeaders"] = new object[]
             {
                 new Dictionary<string, object> { ["name"] = "Content-Type", ["value"] = "text/html; charset=utf-8" },
-                new Dictionary<string, object> { ["name"] = "Retry-After", ["value"] = NavigationGate.RetrySeconds(cooldown).ToString(CultureInfo.InvariantCulture) },
+                new Dictionary<string, object> { ["name"] = "Retry-After", ["value"] = NavigationGate.RetrySeconds(refusal.Cooldown).ToString(CultureInfo.InvariantCulture) },
             },
-            ["body"] = Convert.ToBase64String(NavigationGate.RateLimitedPage(url, cooldown)),
+            ["body"] = Convert.ToBase64String(NavigationGate.RateLimitedPage(refusal.Url, refusal.Cooldown)),
         }).ConfigureAwait(false);
     }
 

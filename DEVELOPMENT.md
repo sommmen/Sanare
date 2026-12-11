@@ -417,7 +417,7 @@ order, launches a fresh browser per run, as in any scripted run.
 load in milliseconds and use little memory, but it is not stealthy and some pages need features it lacks. The `lightpanda`
 backend (`BrowserBackend.Lightpanda`, `LightpandaBrowserSession`) runs `lightpanda serve --host 127.0.0.1 --port <free port>` and
 attaches over CDP like the other Chromium backends, so scripted extraction, `agent-browser connect` and per-host rate limiting work
-as they do for them. It is **opt-in**: it is never part of the `auto` order, and `BrowserLauncher.DefaultOrder` is unchanged.
+as they do for them (clients attach to the session's paced proxy, see Rate limiting). It is **opt-in**: it is never part of the `auto` order, and `BrowserLauncher.DefaultOrder` is unchanged.
 
 ```powershell
 $env:SANARE_BROWSER = "lightpanda,cloakbrowser,scrapling,camoufox"
@@ -441,10 +441,21 @@ dotnet run --project samples/Sanare.Sample -- single https://example.com
   process lifetime, which is more than a thin shim, and disposing the session ends only the wrapper's process, not the Linux one behind it.
 - **Rate limiting.** Navigations are paced per host with the shared `HostRateLimiter`, and a 429, 403, 5xx or challenge pauses the host as it
   does for the other backends. `BrowserThrottle` cannot do it from outside here, because Lightpanda keeps each page on the CDP connection
-  that opened it (a second connection sees no pages, and browser-level `Fetch.enable` is refused). The script host that runs a script
-  therefore routes its own context's document requests through the same gate as `Http.GetJsonAsync` (`NavigationPacing`): it admits each
-  navigation, answers a paused host locally with a 429, and reports each response to the limiter. Navigations made through
-  `agent-browser` on a Lightpanda session are not paced.
+  that opened it (a second connection sees no pages, and browser-level `Fetch.enable` is refused), and upstream offers no supported way
+  around that yet (shared browsers are only an experimental guest mode that rejects most commands, and several connections driving one
+  browser is an open proposal), so two routes pace it:
+  - **Scripted runs.** The script host routes its own context's document requests through the same gate as `Http.GetJsonAsync`
+    (`NavigationPacing`): it admits each navigation, answers a paused host locally with a 429, and reports each response to the limiter.
+    The script host attaches to `LightpandaBrowserSession.DirectEndpoint`, Lightpanda's own endpoint, so it is paced once.
+  - **agent-browser and any other client.** `LightpandaBrowserSession.Endpoint` is not Lightpanda's own: it is a small Sanare-owned CDP
+    proxy (`LightpandaProxy`) in front of `lightpanda serve`, always started with the session, whether or not the caller passed a limiter
+    (a session always has one, a private default when none is given). It opens one upstream connection per client connection, turns on
+    document-level `Fetch` interception for every page session that connection attaches, and applies the same rules as `BrowserThrottle`:
+    a document request waits for its host's turn, a paused host is answered locally with a 429 (marked so it is not reported back), and
+    each document response is reported to the limiter. Its own pauses never reach the client; a client's own `Fetch.enable` keeps its patterns
+    next to the proxy's and its `Fetch.disable` leaves the proxy's on; everything else passes through byte for byte. The proxy lives and dies
+    with the session.
+  Subresources are not paced, as on the other backends.
 - **Escalation.** Put `lightpanda` first and name the stealthier backends after it. On top of the challenge rule above, a script that
   fails on Lightpanda with a script error (`Runtime`), a `Timeout`, `InvalidOutput`, `NoData` or `RequiredFieldEmpty` is retried once on the
   next backend, because the page may need rendering that Lightpanda lacks. A compile error, a 429, 403 or 5xx (another browser would meet the
