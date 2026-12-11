@@ -45,6 +45,13 @@ public static class BrowserTooling
     public const string UvMirrorVariable = "SANARE_UV_MIRROR";
 
     /// <summary>
+    /// The environment variable replacing the base URL the pinned Lightpanda release is downloaded from (default:
+    /// <c>https://github.com/lightpanda-io/browser/releases/download</c>); the binary is fetched from
+    /// <c>&lt;base&gt;/&lt;version&gt;/lightpanda-&lt;arch&gt;-&lt;os&gt;</c> and still checked against the pinned SHA-256.
+    /// </summary>
+    public const string LightpandaMirrorVariable = "SANARE_LIGHTPANDA_MIRROR";
+
+    /// <summary>
     /// Camoufox's own environment variable naming a browser executable to launch. When it names an existing file, Sanare
     /// skips <c>camoufox fetch</c> and Camoufox launches that pre-seeded build, so no browser is downloaded.
     /// </summary>
@@ -98,6 +105,20 @@ public static class BrowserTooling
     /// <exception cref="InvalidOperationException">The installation failed; the message carries the failing step's output.</exception>
     public static Task<string> EnsureAgentBrowserAsync(CancellationToken cancellationToken = default) =>
         EnsureAsync("agent-browser", "package.json", InstallAgentBrowserAsync, cancellationToken);
+
+    /// <summary>
+    /// Downloads the pinned Lightpanda release for this platform, checks its SHA-256 and returns the executable. Not part of
+    /// <see cref="EnsureAllAsync(CancellationToken)"/>: the backend is opt-in and has no build for Windows.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Lightpanda has no build for this platform, or the download failed or did not match its pinned checksum.</exception>
+    public static Task<string> EnsureLightpandaAsync(CancellationToken cancellationToken = default) =>
+        LightpandaBootstrap.UnsupportedReason(LightpandaBootstrap.CurrentTarget()) is { } unsupported
+            ? Task.FromException<string>(new InvalidOperationException(unsupported + "."))
+            : EnsureAsync(
+                "lightpanda",
+                "lightpanda.json",
+                (directory, manifestFile, ct) => InstallLightpandaAsync(directory, manifestFile, ct),
+                cancellationToken);
 
     /// <summary>
     /// Installs or updates every managed tool at once, so the first launch after an update does not block while it installs.
@@ -399,6 +420,15 @@ public static class BrowserTooling
         {
         }
     }
+
+    private static async Task<string> InstallLightpandaAsync(string toolDir, string manifestFile, CancellationToken cancellationToken) =>
+        await LightpandaBootstrap.InstallAsync(
+            toolDir,
+            await File.ReadAllTextAsync(Path.Combine(toolDir, manifestFile), cancellationToken).ConfigureAwait(false),
+            LightpandaBootstrap.CurrentTarget(),
+            Environment.GetEnvironmentVariable(LightpandaMirrorVariable),
+            http: null,
+            cancellationToken).ConfigureAwait(false);
 
     private static async Task<string> InstallScraplingAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {

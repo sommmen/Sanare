@@ -8,7 +8,7 @@ internal static class BrowserCommand
         "browser",
         "Pick a browser backend and see which one launched and why the others were skipped.",
         """
-        browser [--browser auto|cloakbrowser|scrapling|camoufox|external[,...]] [--headed] [--min-delay <s>] [--jitter <s>]
+        browser [--browser auto|cloakbrowser|scrapling|camoufox|lightpanda|external[,...]] [--headed] [--min-delay <s>] [--jitter <s>]
           --browser  backends to try in order; default SANARE_BROWSER, else auto (cloakbrowser, scrapling, camoufox)
           --headed   show the browser window; ignored by the external backend
           --min-delay, --jitter  pace requests with a custom limiter; the launcher still skips and retries as usual

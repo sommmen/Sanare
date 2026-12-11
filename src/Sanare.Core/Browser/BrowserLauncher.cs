@@ -16,6 +16,9 @@ public enum BrowserBackend
 
     /// <summary>An already running browser at <c>SANARE_BROWSER_ENDPOINT</c>. See <see cref="ExternalBrowserSession"/>.</summary>
     External,
+
+    /// <summary>Lightpanda, a fast headless browser without a rendering engine or stealth; opt-in, never part of <see cref="BrowserLauncher.DefaultOrder"/>. See <see cref="LightpandaBrowserSession"/>.</summary>
+    Lightpanda,
 }
 
 /// <summary>Launches a browser from an ordered list of backends, falling back to the next when one cannot start.</summary>
@@ -35,7 +38,7 @@ public static class BrowserLauncher
 
     private static TimeSpan SeatRetryInterval { get; } = TimeSpan.FromSeconds(5);
 
-    /// <summary>Gets the order <c>auto</c> stands for: CloakBrowser, then Scrapling, then Camoufox.</summary>
+    /// <summary>Gets the order <c>auto</c> stands for: CloakBrowser, then Scrapling, then Camoufox. Lightpanda is opt-in and never part of it.</summary>
     public static IReadOnlyList<BrowserBackend> DefaultOrder { get; } =
         [BrowserBackend.CloakBrowser, BrowserBackend.Scrapling, BrowserBackend.Camoufox];
 
@@ -139,6 +142,7 @@ public static class BrowserLauncher
             CloakBrowserSession => BrowserBackend.CloakBrowser,
             ScraplingBrowserSession => BrowserBackend.Scrapling,
             CamoufoxBrowserSession => BrowserBackend.Camoufox,
+            LightpandaBrowserSession => BrowserBackend.Lightpanda,
             _ => BrowserBackend.External,
         };
     }
@@ -179,6 +183,7 @@ public static class BrowserLauncher
             BrowserBackend.Scrapling => await ScraplingBrowserSession.LaunchAsync(headless, rateLimiter: rateLimiter, cancellationToken: cancellationToken).ConfigureAwait(false),
             BrowserBackend.Camoufox => await CamoufoxBrowserSession.LaunchAsync(headless, rateLimiter, cancellationToken).ConfigureAwait(false),
             BrowserBackend.External => ExternalBrowserSession.FromEnvironment(),
+            BrowserBackend.Lightpanda => await LightpandaBrowserSession.LaunchAsync(rateLimiter, cancellationToken: cancellationToken).ConfigureAwait(false),
             _ => throw new ArgumentOutOfRangeException(nameof(backend), backend, null),
         };
 
@@ -198,8 +203,9 @@ public static class BrowserLauncher
                 "SCRAPLING" => BrowserBackend.Scrapling,
                 "CAMOUFOX" => BrowserBackend.Camoufox,
                 "EXTERNAL" => BrowserBackend.External,
+                "LIGHTPANDA" => BrowserBackend.Lightpanda,
                 _ => throw new InvalidOperationException(
-                    $"Unknown {BackendVariable} backend '{name}'; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external."),
+                    $"Unknown {BackendVariable} backend '{name}'; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox, lightpanda and external."),
             };
             if (!order.Contains(backend))
             {
@@ -210,7 +216,7 @@ public static class BrowserLauncher
         return order.Count > 0
             ? order
             : throw new InvalidOperationException(
-                $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox and external.");
+                $"The {BackendVariable} value '{value}' names no backend; use auto or a comma-separated list of cloakbrowser, scrapling, camoufox, lightpanda and external.");
     }
 
     private static bool IsSeatTaken(Exception failure) => CloakBrowserSession.IsSeatTaken(failure.InnerException);
@@ -221,6 +227,9 @@ public static class BrowserLauncher
             => $"{CloakBrowserLicenseVariable} is not set",
         BrowserBackend.External when string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(ExternalBrowserSession.EndpointVariable))
             => $"{ExternalBrowserSession.EndpointVariable} is not set",
+        BrowserBackend.Lightpanda when string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable))
+            && LightpandaBootstrap.UnsupportedReason(LightpandaBootstrap.CurrentTarget()) is { } unsupported
+            => $"{unsupported}, or set {LightpandaBrowserSession.ExecutablePathVariable}",
         _ => null,
     };
 }
