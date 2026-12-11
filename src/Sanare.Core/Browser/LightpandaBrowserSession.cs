@@ -17,7 +17,7 @@ namespace Sanare.Core.Browser;
 /// </para>
 /// <para>
 /// Every session owns its process, so nothing is shared between runs and <see cref="BrowserPool"/> does not pool it. Page navigations
-/// are paced per host through <see cref="RateLimiter"/> (see there for how).
+/// are paced per host through <see cref="RateLimiter"/> (see there for how), whether a script or an agent drives the browser.
 /// </para>
 /// </remarks>
 public sealed class LightpandaBrowserSession : IBrowserSession
@@ -29,31 +29,43 @@ public sealed class LightpandaBrowserSession : IBrowserSession
 
     private readonly Process _process;
     private readonly string _profileDir;
+    private readonly LightpandaCdpProxy _proxy;
     private volatile bool _disposed;
 
-    private LightpandaBrowserSession(Process process, string profileDir, int cdpPort, HostRateLimiter rateLimiter)
+    private LightpandaBrowserSession(Process process, string profileDir, int browserPort, LightpandaCdpProxy proxy, HostRateLimiter rateLimiter)
     {
         _process = process;
         _profileDir = profileDir;
-        CdpPort = cdpPort;
+        _proxy = proxy;
+        BrowserPort = browserPort;
         RateLimiter = rateLimiter;
     }
 
     /// <summary>
     /// Gets the limiter pacing this browser's page navigations per host. Lightpanda keeps each page on the connection that opened
-    /// it, so <see cref="BrowserThrottle"/> cannot intercept them from outside; <see cref="Scripting.PlaywrightScriptRunner"/> has its
-    /// script host pace them through this limiter instead.
+    /// it, so <see cref="BrowserThrottle"/> cannot intercept them from outside. Two paths pace them through this limiter instead:
+    /// <see cref="Scripting.PlaywrightScriptRunner"/> has its script host do it, and <see cref="Endpoint"/> is a Sanare-owned
+    /// proxy that does it for every other client, such as agent-browser.
     /// </summary>
     public HostRateLimiter RateLimiter { get; }
 
-    /// <summary>Gets the loopback port the browser's DevTools endpoint listens on.</summary>
-    public int CdpPort { get; }
+    /// <summary>
+    /// Gets the loopback port clients attach to: a Sanare-owned proxy in front of the browser that paces each client's page
+    /// navigations through <see cref="RateLimiter"/>.
+    /// </summary>
+    public int CdpPort => _proxy.Port;
 
     /// <inheritdoc />
     public BrowserProtocol Protocol => BrowserProtocol.Cdp;
 
     /// <inheritdoc />
+    /// <remarks>The paced proxy's address, so an agent's own browsing waits for its host's turn and reports a 429 like a script does.</remarks>
     public Uri Endpoint => DevTools.Endpoint(CdpPort);
+
+    /// <summary>Gets the browser's own DevTools endpoint, for the script host, which paces its page itself.</summary>
+    internal Uri DirectEndpoint => DevTools.Endpoint(BrowserPort);
+
+    internal int BrowserPort { get; }
 
     internal bool IsAlive => !_disposed && BrowserProcess.IsRunning(_process);
 
@@ -95,7 +107,14 @@ public sealed class LightpandaBrowserSession : IBrowserSession
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
-        await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        try
+        {
+            await _proxy.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        }
     }
 
     internal static IReadOnlyList<string> BuildArguments(int port) =>
@@ -115,6 +134,7 @@ public sealed class LightpandaBrowserSession : IBrowserSession
         // Lightpanda keeps no profile on disk; the path only satisfies BrowserProcess, which deletes it when it exists.
         var profileDir = Path.Combine(Path.GetTempPath(), $"sanare-lightpanda-{Guid.NewGuid():N}");
         var process = BrowserProcess.Start(executablePath, BuildArguments(port), profileDir, ProcessEnvironment());
+        LightpandaCdpProxy? proxy = null;
         try
         {
             await BrowserProcess.WaitForAsync(
@@ -123,10 +143,16 @@ public sealed class LightpandaBrowserSession : IBrowserSession
                 "Lightpanda's DevTools endpoint answered",
                 TimeSpan.FromSeconds(15),
                 cancellationToken).ConfigureAwait(false);
-            return new LightpandaBrowserSession(process, profileDir, port, rateLimiter);
+            proxy = LightpandaCdpProxy.Start(port, rateLimiter);
+            return new LightpandaBrowserSession(process, profileDir, port, proxy, rateLimiter);
         }
         catch
         {
+            if (proxy is not null)
+            {
+                await proxy.DisposeAsync().ConfigureAwait(false);
+            }
+
             await BrowserProcess.StopAsync(process, profileDir).ConfigureAwait(false);
             throw;
         }

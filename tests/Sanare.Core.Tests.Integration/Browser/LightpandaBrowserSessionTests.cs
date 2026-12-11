@@ -2,6 +2,7 @@ using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Core.Throttling;
+using Sanare.Core.Tests.Integration.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Browser;
 
@@ -81,6 +82,46 @@ public class LightpandaBrowserSessionTests
         Assert.Equal(BrowserBackend.Scrapling, run.Backend);
         Assert.Equal(title, run.Data.GetProperty("title").GetString());
         Assert.Equal(1, limiter.GetStatistics(site.Url).Escalations);
+    }
+
+    [Fact]
+    public async Task AgentBrowser_NavigationsArePacedAndA429PausesTheHostForScripts()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        SkipUnlessAvailable();
+        SkipWhenBrowserCannotReachThisMachine();
+        var agentBrowser = await BrowserAvailability.AgentBrowserOrSkipAsync(ct);
+        await using var site = ScriptedSite.Start();
+        site.Then(200).Then(429, "60");
+        var limiter = new HostRateLimiter(new RateLimitOptions { MinDelay = TimeSpan.FromSeconds(1), Jitter = TimeSpan.Zero });
+        await using var browser = await LightpandaBrowserSession.LaunchAsync(limiter, cancellationToken: ct);
+        var session = $"sanare-test-{Guid.NewGuid():N}";
+
+        try
+        {
+            var connect = await BrowserTools.RunAsync(agentBrowser, ["--session", session, "connect", browser.CdpPort.ToString(System.Globalization.CultureInfo.InvariantCulture)], ct);
+            Assert.True(connect!.Value.ExitCode == 0, connect.Value.Output);
+            foreach (var page in new[] { "one", "two", "three" })
+            {
+                var open = await BrowserTools.RunAsync(agentBrowser, ["--session", session, "open", site.Page(page).ToString()], ct);
+                Assert.True(open!.Value.ExitCode == 0, open.Value.Output);
+            }
+
+            Assert.Equal(["/one", "/two"], site.Hits.Select(hit => hit.Path));
+            Assert.True(site.Gaps().Single() >= TimeSpan.FromMilliseconds(800), $"The two navigations reached the site {site.Gaps().Single()} apart.");
+            Assert.True(limiter.Cooldown(site.Url) > TimeSpan.FromSeconds(30), "The 429 agent-browser saw did not pause the host.");
+        }
+        finally
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                await BrowserTools.RunAsync(agentBrowser, ["--session", session, "close"], cleanup.Token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+        }
     }
 
     private static void SkipUnlessAvailable() =>
