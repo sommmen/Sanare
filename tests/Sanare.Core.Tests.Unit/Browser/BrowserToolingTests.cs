@@ -221,6 +221,18 @@ public partial class BrowserToolingTests
         Assert.StartsWith("#", preseeded.Split('\n', StringSplitOptions.RemoveEmptyEntries)[^1], StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void PythonManifest_ChangesTheStampOnlyWhenUvCreatesTheEnvironment()
+    {
+        var pins = BrowserTooling.ReadManifest("scrapling", "requirements.txt");
+
+        Assert.Equal(pins, BrowserTooling.PythonManifest(pins, PythonKind.System));
+        Assert.Equal(pins, BrowserTooling.PythonManifest(pins, PythonKind.Configured));
+        var withUv = BrowserTooling.PythonManifest(pins, PythonKind.Uv);
+        Assert.NotEqual(BrowserTooling.Stamp(pins), BrowserTooling.Stamp(withUv));
+        Assert.StartsWith("#", withUv.Split('\n', StringSplitOptions.RemoveEmptyEntries)[^1], StringComparison.Ordinal);
+    }
+
     private static async Task WithToolsDirectoryAsync(Func<Task> test)
     {
         var previous = Environment.GetEnvironmentVariable(BrowserTooling.ToolsDirectoryVariable);
