@@ -70,6 +70,36 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
     }
 
     [Fact]
+    public async Task ExtractAsync_LinksTheCommitToATranscriptHoldingTheDraftsTheAcceptedScriptAndTheUsage()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var fixture = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(fixture.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(Path.Combine(_scripts, "scripts"));
+        var usage = new UsageDetails { InputTokenCount = 120, OutputTokenCount = 30, TotalTokenCount = 150 };
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool("run_script", ProductScripts.Patched),
+            ScriptedChatClient.CallsTool(ProductScripts.SubmitTool, ProductScripts.Original, usage),
+            ScriptedChatClient.Says("Submitted."));
+
+        var authored = await Extractor(model, chromium, store).ExtractAsync<Product>(site.Url, ct);
+
+        var sessionId = Assert.IsType<string>(authored.SessionId);
+        Assert.Equal(sessionId, Assert.Single(store.History(site.Url, SchemaJson.Create<Product>())).SessionId);
+        var transcript = File.ReadAllLines(Path.Combine(store.DefaultSessionDirectory, sessionId + ".jsonl"))
+            .Select(line => JsonDocument.Parse(line).RootElement)
+            .ToList();
+        Assert.Equal("session", transcript[0].GetProperty("type").GetString());
+        Assert.Equal("prompt", transcript[1].GetProperty("type").GetString());
+        var drafts = transcript.Where(line => line.GetProperty("type").GetString() == "draft").ToList();
+        Assert.Equal([ProductScripts.Patched, ProductScripts.Original], drafts.Select(draft => draft.GetProperty("script").GetString()));
+        Assert.Equal("accepted", drafts[^1].GetProperty("outcome").GetString());
+        Assert.Equal(150, transcript.Single(line => line.GetProperty("type").GetString() == "usage").GetProperty("totalTokens").GetInt64());
+        Assert.Equal("accepted", transcript[^1].GetProperty("outcome").GetString());
+    }
+
+    [Fact]
     public async Task ExtractAsync_WithOnlySoftViolations_KeepsTheStoredScriptAndRecordsTheIssues()
     {
         var ct = TestContext.Current.CancellationToken;

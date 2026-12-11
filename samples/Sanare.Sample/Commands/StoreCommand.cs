@@ -9,17 +9,18 @@ internal static class StoreCommand
         "Maintain a script store: sync it with a remote, prune scripts nobody has used for a while and report their health.",
         """
         store sync [--store <dir>] [--remote <git url or path>]
-        store prune <days> [--store <dir>] [--health <dir>] [--remote <git url or path>]
+        store prune <days> [--sessions] [--store <dir>] [--health <dir>] [--remote <git url or path>]
         store health [--store <dir>] [--health <dir>] [--remote <git url or path>] [--fail-on-decay]
           sync   merge what the remote has and push what it lacks; a failure is reported, never thrown
-          prune  remove scripts last verified (or authored) more than <days> days ago, in one commit, and their health files
+          prune  remove scripts last verified (or authored) more than <days> days ago, in one commit, and their health files;
+                 with --sessions also delete agent session transcripts that started more than <days> days ago
           health print, per host, how many scripts are Healthy, Degraded or Decayed with the reasons; a script with no health yet is listed as such
           --health         the folder of health files, default a sibling of the store (.sanare/health for the default store)
           --fail-on-decay  with health: exit non-zero when any script is Decayed, see docs/extraction-health.md
         Needs no browser and no model. The other commands accept --store and --remote too, to share scripts through a remote.
         """,
         ["--store", "--health", "--remote"],
-        ["--help", "--fail-on-decay"],
+        ["--sessions", "--help", "--fail-on-decay"],
         RunAsync);
 
     private static Task<int> RunAsync(CommandLine command, CancellationToken cancellationToken)
@@ -40,6 +41,12 @@ internal static class StoreCommand
                     : throw new UsageException("store prune needs the number of unused days, such as 30.");
                 var removed = store.Prune(TimeSpan.FromDays(days), HealthStore(command, store));
                 Console.WriteLine($"Pruned {removed} script{(removed == 1 ? string.Empty : "s")} unused for more than {days} days.");
+                if (command.Flag("--sessions"))
+                {
+                    var sessions = new SessionLog(store.DefaultSessionDirectory).Prune(TimeSpan.FromDays(days));
+                    Console.WriteLine($"Deleted {sessions} agent session transcript{(sessions == 1 ? string.Empty : "s")} older than {days} days from {store.DefaultSessionDirectory}.");
+                }
+
                 return Task.FromResult(0);
             case "health":
                 return Task.FromResult(Health(command, store));
