@@ -58,6 +58,12 @@ internal sealed class SessionTranscript : IDisposable
             writer.WriteString("model", model);
             writer.WriteString("sanareVersion", SanareInfo.Version);
             writer.WriteString("reason", reason is null ? null : Truncate(reason));
+        },
+        writer =>
+        {
+            writer.WriteString("id", Id);
+            writer.WriteString("startedAt", _started);
+            writer.WriteString("sanareVersion", SanareInfo.Version);
         });
 
     public void Prompt(string prompt) => Write("prompt", at: null, writer => writer.WriteString("text", Truncate(prompt)));
@@ -125,6 +131,11 @@ internal sealed class SessionTranscript : IDisposable
             writer.WriteString("outcome", outcome);
             writer.WriteNumber("elapsedMs", Math.Round(_time.GetElapsedTime(_startTimestamp).TotalMilliseconds));
             writer.WriteString("error", error is null ? null : Truncate(error));
+        },
+        writer =>
+        {
+            writer.WriteString("outcome", outcome);
+            writer.WriteNumber("elapsedMs", Math.Round(_time.GetElapsedTime(_startTimestamp).TotalMilliseconds));
         });
     }
 
@@ -288,14 +299,9 @@ internal sealed class SessionTranscript : IDisposable
         }
     }
 
-    private void Write(string type, DateTimeOffset? at, Action<Utf8JsonWriter> fields)
+    private bool TryBuild(MemoryStream buffer, string type, DateTimeOffset? at, Action<Utf8JsonWriter> fields)
     {
-        if (_stream is null)
-        {
-            return;
-        }
-
-        using var buffer = new MemoryStream();
+        buffer.SetLength(0);
         try
         {
             using var writer = new Utf8JsonWriter(buffer, WriterOptions);
@@ -308,10 +314,26 @@ internal sealed class SessionTranscript : IDisposable
 
             fields(writer);
             writer.WriteEndObject();
+            return true;
         }
         catch (Exception exception) when (exception is not OutOfMemoryException)
         {
-            // Unpaired surrogates in page text or a failing field callback must not fail the run: the event is dropped.
+            return false;
+        }
+    }
+
+    private void Write(string type, DateTimeOffset? at, Action<Utf8JsonWriter> fields, Action<Utf8JsonWriter>? minimalFields = null)
+    {
+        if (_stream is null)
+        {
+            return;
+        }
+
+        using var buffer = new MemoryStream();
+        // Unpaired surrogates in page text or a failing field callback must not fail the run: the event is dropped,
+        // except the session and end events, which retry with a minimal payload so the transcript keeps its outcome.
+        if (!TryBuild(buffer, type, at, fields) && (minimalFields is null || !TryBuild(buffer, type, at, minimalFields)))
+        {
             return;
         }
 
