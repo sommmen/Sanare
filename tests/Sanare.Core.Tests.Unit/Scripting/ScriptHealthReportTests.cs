@@ -47,7 +47,7 @@ public sealed class ScriptHealthReportTests : IDisposable
             new ExtractionQuality([], [], [new FieldObservation(Capacity, 1, filled ? 1 : 0, 1, "f", null)]),
             new Uri($"https://shop.example/products/{page}"));
 
-    private string SeedTwoHosts()
+    private void SeedTwoHosts()
     {
         var healthy = Save("https://a.example/p/1", "a.example/p/**");
         var degraded = Save("https://a.example/q/1", "a.example/q/**");
@@ -56,7 +56,6 @@ public sealed class ScriptHealthReportTests : IDisposable
         Feed(healthy, 10, 0);
         Feed(degraded, 10, 2);
         Feed(decayed, 10, 5);
-        return decayed;
     }
 
     [Fact]
