@@ -1,6 +1,7 @@
 {
   "name": "HONOR MagicPad4",
   "title": "HONOR MagicPad4",
+  "price": 699.9,
   "battery": {
     "capacityMah": 10100,
     "rapidChargeSupported": true,

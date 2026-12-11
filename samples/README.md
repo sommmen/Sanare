@@ -111,12 +111,12 @@ this repository's git) unless `--store <dir>` says otherwise.
 
 | Command | Shows | Needs |
 | --- | --- | --- |
-| `single [url] [--schema f] [--expect f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data | browser, OmniRoute, pnpm |
+| `single [url] [--schema f] [--expect f] [--price-url u --price-schema f]` | `ScriptedExtractor.ExtractAsync<T>(url)`, or `ExtractAsync(url, schema)` with `--schema`, on one page, the script's history and a comparison with expected data. With `--price-url` and `--price-schema` it makes a second extraction of a shop page for the price the product page lacks and merges the two results (see [Honor price](#honor-price)) | browser, OmniRoute, pnpm |
 | `pages [url] [--max-pages n] [--template t]` | `ExtractPagesAsync` following a listing's next-page link until the last page or `--max-pages`, printing each page's source (authored, stored or repaired) | browser, OmniRoute, pnpm |
 | `batch [url ...] [--template t]` | `ExtractBatchAsync`: the first page authors the script, the rest reuse it, and a failing page is reported without throwing | browser, OmniRoute, pnpm |
 | `schedule [url ...] [--interval s] [--runs n] [--template t] [--schema f]` | `ExtractionScheduler.RunAsync`: re-extracts the pages every interval for `--runs` passes, printing each pass and per page whether the script was reused; Ctrl+C stops it | browser, OmniRoute, pnpm |
 | `template [url ...] [--template t] [--schema f]` | `ExtractAsync<T>(url, template, ct)`, or `ExtractAsync(url, schema, template, ct)` with `--schema`, on two pages of one template resolving to a single stored script | browser, OmniRoute, pnpm |
-| `catalog [url] [--vendor lenovo\|honor] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on one of two tablet shops, Lenovo NL (the default) or Honor Benelux (`--vendor honor`, from `https://www.honor.com/benelux/tablets/`), both filled into the same `TabletListing` and `TabletDetail` types: one `ExtractAsync` script reveals every lister entry (Lenovo scrolls and clicks "load more"; Honor has no such button), every product page then runs one shared script, and the lister and product page prices are compared per item. Each vendor adds only its own locale, viewport and page notes ([`TabletVendor.cs`](Sanare.Sample/TabletVendor.cs)) to the shared schema descriptions. Honor shows no price or part number, so those stay null and compare equal. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
+| `catalog [url] [--vendor lenovo\|honor] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on one of two tablet shops, Lenovo NL (the default) or Honor Benelux (`--vendor honor`, from `https://www.honor.com/benelux/tablets/`), both filled into the same `TabletListing` and `TabletDetail` types: one `ExtractAsync` script reveals every lister entry (Lenovo scrolls and clicks "load more"; Honor has no such button), every product page then runs one shared script, and the lister and product page prices are compared per item. Each vendor adds only its own locale, viewport and page notes ([`TabletVendor.cs`](Sanare.Sample/TabletVendor.cs)) to the shared schema descriptions. Honor's product pages show no price or part number, so those stay null and compare equal; the shop price is `single`'s `--price-url` job, not the catalog's. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
 | `store sync\|prune <days>\|health` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote`; `health` prints `ScriptHealthStore.GetReport` per host and with `--fail-on-decay` exits non-zero when a script is `Decayed` | nothing |
@@ -130,6 +130,7 @@ dotnet run --project samples/Sanare.Sample -- pages --max-pages 3
 dotnet run --project samples/Sanare.Sample -- batch
 dotnet run --project samples/Sanare.Sample -- schedule --interval 20 --runs 3
 dotnet run --project samples/Sanare.Sample -- template
+dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benelux/tablets/honor-magicpad-4/ --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json --price-url https://beneluxshop.honor.com/products/honor-magicpad4.json --price-schema samples/Sanare.Sample/Schemas/honor-magicpad-4-shop.schema.json
 dotnet run --project samples/Sanare.Sample -- catalog --max-items 5
 dotnet run --project samples/Sanare.Sample -- catalog --vendor honor
 dotnet run --project samples/Sanare.Sample -- browser --browser scrapling,camoufox --headed
@@ -161,6 +162,7 @@ accept `--schema`; only `single` accepts `--expect`.
 | --- | --- |
 | [`page-outline.schema.json`](Sanare.Sample/Schemas/page-outline.schema.json) | A small JSON Schema for any page's outline, for `single <url> --schema`. It requires `title`, so a run that leaves it null or blank fails and repairs the script. |
 | [`tablet-specs.schema.json`](Sanare.Sample/Schemas/tablet-specs.schema.json) | A large nested schema for the specs of any tablet product page, Lenovo or Honor alike, for `single <url> --schema`; the same file filled both columns of [the comparison](comparison/README.md). It requires the product `name`; every other field may stay null, and `title`, `price` and `battery.capacityMah` carry soft plausibility rules (see [extraction schemas](../docs/extraction-schemas.md)). |
+| [`honor-magicpad-4-shop.schema.json`](Sanare.Sample/Schemas/honor-magicpad-4-shop.schema.json) | The small partial schema for the Honor Benelux shop's product JSON: `price` as a plain euro number and the `variant` it belongs to, for `single <shop json url> --schema`, or as `--price-schema`. |
 | [`lenovo-yoga-tab-gen-2.expected.json`](Sanare.Sample/Schemas/lenovo-yoga-tab-gen-2.expected.json) | Hand-checked data for that page, for `single <url> --expect`, which lists every field that differs. |
 
 Without `--schema`, `single` uses the
@@ -174,11 +176,35 @@ The full commands for both schemas are in
 and the schema keywords Sanare supports are in
 [docs/extraction-schemas.md](../docs/extraction-schemas.md).
 
+## Honor price
+
+The Honor Benelux product page states no price; its "Nu kopen" shop (a Shopify store) does, in its product JSON. `single`
+fills a tablet's price from there with two partial extractions and a merge, all built from existing parts:
+
+```powershell
+dotnet run --project samples/Sanare.Sample -- single https://www.honor.com/benelux/tablets/honor-magicpad-4/ `
+  --schema samples/Sanare.Sample/Schemas/tablet-specs.schema.json `
+  --price-url https://beneluxshop.honor.com/products/honor-magicpad4.json `
+  --price-schema samples/Sanare.Sample/Schemas/honor-magicpad-4-shop.schema.json
+```
+
+1. The product page is extracted with `tablet-specs.schema.json` minus its `price` property, so the script is not asked for what
+   the page does not state.
+2. The shop JSON is extracted with `honor-magicpad-4-shop.schema.json`; the script navigates to the `.json` URL and reads
+   the body text, which the script sandbox already allows.
+3. `TabletPriceMerge` ([`TabletPriceMerge.cs`](Sanare.Sample/TabletPriceMerge.cs)) merges them: a spec value the product page
+   filled wins over the shop's, `price` is the lowest variant price in euro as a plain number, and the run prints the
+   variant it came from.
+
+The result validates against `tablet-specs.schema.json` with `price` filled. Both `--price-url` and `--price-schema` are needed,
+and both extractions have their own stored script. It hits live sites that can change, so the run is not part of CI; the merge
+itself is covered offline by `TabletPriceMergeTests`.
+
 ## Two vendors, one schema
 
 [`comparison/`](comparison/README.md) puts a Lenovo and an Honor tablet side by side, each from a real run of the
-`catalog` and `single` commands against the live site: name, part number, price and the nested spec fields of
-`tablet-specs.schema.json`, with a dash where a site does not state a field. It names the commands that produced it and
+`catalog` and `single` commands against the live site: name, part number and the nested spec fields of
+`tablet-specs.schema.json`, with a dash where a site does not state a field; the Honor price is described in [Honor price](comparison/README.md#honor-price). It names the commands that produced it and
 the date, and holds the raw JSON. Like `catalog`, it is a snapshot of live sites that change and is not part of CI; rerun the commands to refresh it.
 
 ## Limitations
