@@ -5,7 +5,6 @@ using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Core.Tests.Support;
-using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Unit.Scripting;
 
@@ -37,7 +36,7 @@ public sealed class ScriptedExtractorPoolTests : IDisposable
     {
         await using var pool = new BrowserPool(
             new BrowserPoolOptions { Order = [BrowserBackend.Camoufox], IdleTimeout = Idle },
-            (backend, _, _) =>
+            (_, _, _) =>
             {
                 var session = new FakeSession();
                 _sessions.Add(session);
