@@ -9,8 +9,10 @@ repository's GitHub issues, not in this file.
   latest feature band).
 - To run the sample and the live browser tests: a running OmniRoute gateway,
   Node.js with `pnpm` on `PATH` (for [agent-browser](https://agent-browser.dev)),
-  and Python 3.10+ on `PATH` (for Scrapling and Camoufox). Sanare installs and
-  updates the browser tooling itself (see [Browser tooling](#browser-tooling));
+  and Python 3.10+ on `PATH` (for Scrapling and Camoufox; without one, Sanare
+  downloads a pinned [uv](https://docs.astral.sh/uv/) and a managed Python 3.12,
+  see [Python without a system Python](#python-without-a-system-python)). Sanare
+  installs and updates the browser tooling itself (see [Browser tooling](#browser-tooling));
   nothing needs installing by hand. Known to work: Python 3.12 (the lock files
   resolve for 3.10 and up), Node.js 24 and pnpm 12, which CI also uses. Optional extras:
   - CloakBrowser: a license key in `CLOAKBROWSER_LICENSE_KEY` (free key at
@@ -63,7 +65,9 @@ through environment variables:
 | `CLOAKBROWSER_LICENSE_KEY` | unset | CloakBrowser license key; the free tier allows one browser at a time. |
 | `SANARE_BROWSER` | `auto` | Backends the sample and `BrowserLauncher.OrderFromEnvironment` try in order, comma-separated from `cloakbrowser`, `scrapling`, `camoufox` and `external`; `auto` is `cloakbrowser,scrapling,camoufox`. |
 | `SANARE_BROWSER_ENDPOINT` | unset | Port or `http://`/`ws://` endpoint of an already running browser for the `external` backend. |
-| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments. |
+| `SANARE_PYTHON` | `python` (`python3` off Windows) | Python 3.10+ used to create the managed Scrapling and Camoufox environments; when unset, a `python` or `python3` on `PATH` is used if it reports 3.10 or newer, else uv creates them (see [Python without a system Python](#python-without-a-system-python)). |
+| `SANARE_UV` | unset | An existing `uv` executable used instead of the pinned download when no suitable Python is found. |
+| `SANARE_UV_MIRROR` | `https://github.com/astral-sh/uv/releases/download` | Base URL the pinned uv archive is downloaded from, as `<base>/<version>/uv-<target>.<zip\|tar.gz>`; the pinned SHA-256 still applies. |
 | `SANARE_BROWSER_NO_SANDBOX` | unset | Scrapling's Chromium keeps its sandbox unless it cannot work (running as root, in a container, or user namespaces blocked, as on Ubuntu 23.10+ with AppArmor). `1` forces `--no-sandbox`, `0` forces the sandbox on. |
 | `SANARE_TOOLS_DIR` | `%LOCALAPPDATA%\Sanare\tools` (`~/.local/share/Sanare/tools` off Windows) | Where Sanare installs the browser tooling. |
 | `CLOAKBROWSER_VERSION` | unset | Exact CloakBrowser build to launch; a launch running another build fails (see [Reproducible CloakBrowser build](#reproducible-cloakbrowser-build)). |
@@ -420,6 +424,7 @@ up to date by Renovate:
 | Scrapling + Patchright Chromium | `scrapling/requirements.txt` (pip lock file) | A Python venv plus `patchright install chromium` |
 | Camoufox | `camoufox/requirements.txt` (pip lock file) | A Python venv plus `camoufox fetch` |
 | agent-browser | `agent-browser/package.json` (npm registry) | `pnpm install` of its native binary |
+| uv | `uv/uv.json` (release version and per-platform SHA-256) | A download into `SANARE_TOOLS_DIR/uv/<version>`, only when no suitable Python is found |
 | CloakBrowser | `Directory.Packages.props` (NuGet) | The NuGet package, which downloads the latest browser build on launch |
 
 Renovate automerges every update to these without the usual seven-day
@@ -466,6 +471,35 @@ The CI job sets `SANARE_REQUIRE_BROWSER_TOOLING=1`, which turns a failed Scrapli
 agent-browser install in the integration tests into a failure instead of a skip; leave it unset locally,
 where a machine without Python or pnpm skips those tests.
 
+### Python without a system Python
+
+`BrowserTooling` picks the Python for the Scrapling and Camoufox environments in this order:
+
+1. `SANARE_PYTHON`, when set, used exactly as given (`python -m venv`, then `pip`).
+2. `python` (`python3` off Windows) on `PATH`, when `--version` reports 3.10 or newer; an older one counts as not found.
+3. Otherwise uv: `uv venv --python 3.12 <venv>` and `uv pip install --python <venv python> -r <lock file>`, with
+   `UV_PYTHON_INSTALL_DIR` and `UV_CACHE_DIR` under `SANARE_TOOLS_DIR/uv`. The `patchright install chromium` and
+   `camoufox fetch` steps are unchanged.
+
+For step 3 Sanare uses the `uv` that `SANARE_UV` names, or else downloads the release pinned in
+`src/Sanare.Core/Browser/Tooling/uv/uv.json` for the current OS and architecture (Windows, Linux gnu or musl and macOS, on x64
+and arm64) into `SANARE_TOOLS_DIR/uv/<version>`, checks its SHA-256 against the pin and extracts it. The extracted uv is reused, so
+a later install needs no download for uv itself (uv still fetches Python 3.12 and the packages unless they are mirrored or cached).
+A checksum mismatch or failed download fails the install with the URL and expected checksum; `SANARE_UV_MIRROR` replaces the base
+URL of the download. When no Python and no uv can be had, the error states that Python 3.10+ is required and lists the ways out: install
+Python, set `SANARE_PYTHON`, or set `SANARE_UV`. Whether uv or a Python created an environment is part of its install stamp, so a machine
+that gains or loses a Python reinstalls the tool.
+
+pnpm for agent-browser is not bootstrapped: the install fails with a step error naming pnpm when `pnpm --version` does not run. Run `corepack enable pnpm`
+or install pnpm 12 (the version CI uses).
+
+Renovate keeps `uv.json` current through a custom regex manager on the `github-release-attachments` datasource: each platform line is one
+dependency, and the digest is refreshed from the new release's assets, so a uv bump rewrites the version and every digest in one
+automerged PR, on the same terms as the other `Browser/Tooling` pins. A unit test requires one version and a 64-hex digest for every platform.
+To test the download for real, run `SANARE_TEST_UV=1 dotnet test --solution Sanare.Tests.Integration.slnf --filter-class "*UvInstallTests"`:
+it empties `PATH` of any Python, downloads the pinned uv into a temporary `SANARE_TOOLS_DIR`, creates an environment and installs a package
+(it needs network access and skips otherwise).
+
 ### Mirrors and offline installs
 
 Install commands inherit the process environment, so each tool's own settings point its download at a mirror or a
@@ -473,7 +507,8 @@ pre-seeded cache; Sanare adds no settings of its own:
 
 | Download | Mirror or offline setting |
 | --- | --- |
-| Python packages (pip) | `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, or `PIP_NO_INDEX=1` with `PIP_FIND_LINKS=<folder of wheels>` |
+| Python packages (pip) | `PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`, or `PIP_NO_INDEX=1` with `PIP_FIND_LINKS=<folder of wheels>` (uv honours `UV_INDEX_URL`, `UV_EXTRA_INDEX_URL` and `UV_FIND_LINKS`, and `UV_NO_INDEX=1`) |
+| uv itself | `SANARE_UV_MIRROR` (base URL of the pinned release download), or `SANARE_UV` (an existing executable, no download) |
 | agent-browser (pnpm) | `npm_config_registry`, or a pre-filled pnpm store with `npm_config_offline=true` |
 | Scrapling's Chromium (`patchright install chromium`) | `PLAYWRIGHT_DOWNLOAD_HOST` (or `PLAYWRIGHT_CHROMIUM_DOWNLOAD_HOST`): a host mirroring Playwright's CDN layout |
 | Camoufox (`camoufox fetch`) | `CAMOUFOX_EXECUTABLE_PATH`: the executable of an unpacked Camoufox build; Sanare then skips `camoufox fetch` and Camoufox launches that build |

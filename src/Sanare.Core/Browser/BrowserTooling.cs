@@ -32,12 +32,27 @@ public static class BrowserTooling
     public const string PythonVariable = "SANARE_PYTHON";
 
     /// <summary>
+    /// The environment variable naming an existing <c>uv</c> executable. It is used to create the managed environments when no
+    /// suitable Python is found, so Sanare downloads no uv of its own.
+    /// </summary>
+    public const string UvVariable = "SANARE_UV";
+
+    /// <summary>
+    /// The environment variable replacing the base URL the pinned uv release is downloaded from (default:
+    /// <c>https://github.com/astral-sh/uv/releases/download</c>); the archive is fetched from <c>&lt;base&gt;/&lt;version&gt;/uv-&lt;target&gt;.&lt;zip|tar.gz&gt;</c>
+    /// and still checked against the pinned SHA-256.
+    /// </summary>
+    public const string UvMirrorVariable = "SANARE_UV_MIRROR";
+
+    /// <summary>
     /// Camoufox's own environment variable naming a browser executable to launch. When it names an existing file, Sanare
     /// skips <c>camoufox fetch</c> and Camoufox launches that pre-seeded build, so no browser is downloaded.
     /// </summary>
     public const string CamoufoxExecutableVariable = "CAMOUFOX_EXECUTABLE_PATH";
 
     private static readonly TimeSpan StepTimeout = TimeSpan.FromMinutes(20);
+
+    private const string ManagedPythonVersion = "3.12";
 
     // Covers every step of one install (venv, pip, browser download), each of which may take up to StepTimeout.
     private static readonly TimeSpan InstallBudget = TimeSpan.FromMinutes(45);
@@ -52,7 +67,7 @@ public static class BrowserTooling
         ? custom
         : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.Create), "Sanare", "tools");
 
-    /// <summary>Gets the Python interpreter used to create the managed environments.</summary>
+    /// <summary>Gets the Python interpreter <c>SANARE_PYTHON</c> names, else the platform default; the installs fall back to uv when neither is a Python 3.10+.</summary>
     public static string Python => Environment.GetEnvironmentVariable(PythonVariable) is { Length: > 0 } custom
         ? custom
         : OperatingSystem.IsWindows() ? "python" : "python3";
@@ -60,7 +75,12 @@ public static class BrowserTooling
     /// <summary>Installs or updates Scrapling and its Chromium, returning the Python of its environment.</summary>
     /// <exception cref="InvalidOperationException">The installation failed; the message carries the failing step's output.</exception>
     public static Task<string> EnsureScraplingAsync(CancellationToken cancellationToken = default) =>
-        EnsureAsync("scrapling", "requirements.txt", InstallScraplingAsync, cancellationToken);
+        EnsureAsync(
+            "scrapling",
+            "requirements.txt",
+            async (manifest, ct) => PythonManifest(manifest, (await PythonResolver.CurrentAsync(ct).ConfigureAwait(false)).Kind),
+            InstallScraplingAsync,
+            cancellationToken);
 
     /// <summary>Installs or updates Camoufox and its browser, returning the Python of its environment.</summary>
     /// <exception cref="InvalidOperationException">The installation failed; the message carries the failing step's output.</exception>
@@ -68,7 +88,9 @@ public static class BrowserTooling
         EnsureAsync(
             "camoufox",
             "requirements.txt",
-            manifest => CamoufoxManifest(manifest, PreseededCamoufox(Environment.GetEnvironmentVariable(CamoufoxExecutableVariable))),
+            async (manifest, ct) => PythonManifest(
+                CamoufoxManifest(manifest, PreseededCamoufox(Environment.GetEnvironmentVariable(CamoufoxExecutableVariable))),
+                (await PythonResolver.CurrentAsync(ct).ConfigureAwait(false)).Kind),
             InstallCamoufoxAsync,
             cancellationToken);
 
@@ -212,12 +234,12 @@ public static class BrowserTooling
         string manifestFile,
         Func<string, string, CancellationToken, Task<string>> install,
         CancellationToken cancellationToken) =>
-        EnsureAsync(tool, manifestFile, manifest => manifest, install, cancellationToken);
+        EnsureAsync(tool, manifestFile, (manifest, _) => Task.FromResult(manifest), install, cancellationToken);
 
     private static async Task<string> EnsureAsync(
         string tool,
         string manifestFile,
-        Func<string, string> effectiveManifest,
+        Func<string, CancellationToken, Task<string>> effectiveManifest,
         Func<string, string, CancellationToken, Task<string>> install,
         CancellationToken cancellationToken)
     {
@@ -226,7 +248,7 @@ public static class BrowserTooling
             throw new InvalidOperationException(failure.Error.Message, failure.Error);
         }
 
-        var manifest = effectiveManifest(ReadManifest(tool, manifestFile));
+        var manifest = await effectiveManifest(ReadManifest(tool, manifestFile), cancellationToken).ConfigureAwait(false);
 
         // A cached path is dropped when its files are gone (another process updated the tool), when the effective
         // manifest changed, or when it is a fallback to an old version, so the update is retried once the cooldown has passed.
@@ -420,6 +442,16 @@ public static class BrowserTooling
 
     private static readonly string PreseededMarker = $"# browser: {CamoufoxExecutableVariable}=";
 
+    private const string UvPythonMarker = "# python: uv";
+
+    // Whether uv or a system Python created the venv is part of what is installed, so switching between them reinstalls.
+    // A system Python adds no marker, which keeps the stamp of every install made before uv support.
+    internal static string PythonManifest(string manifest, PythonKind kind) =>
+        kind == PythonKind.Uv ? $"{manifest.TrimEnd()}\n{UvPythonMarker}\n" : manifest;
+
+    private static bool CreatedWithUv(string manifest) =>
+        manifest.Split('\n').Any(line => line.TrimEnd('\r') == UvPythonMarker);
+
     // The install reads the decision back from the manifest it was stamped with, so it cannot disagree with the stamp.
     private static string? PreseededInManifest(string manifest) =>
         manifest.Split('\n').Select(line => line.TrimEnd('\r')).FirstOrDefault(line => line.StartsWith(PreseededMarker, StringComparison.Ordinal)) is { } marker
@@ -433,6 +465,13 @@ public static class BrowserTooling
     {
         // pnpm is a .cmd shim on Windows, which CreateProcess cannot start without cmd.exe.
         var (command, prefix) = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/d", "/c", "pnpm" }) : ("pnpm", Array.Empty<string>());
+        var probe = await RunAsync(command, [.. prefix, "--version"], TimeSpan.FromSeconds(60), cancellationToken).ConfigureAwait(false);
+        if (probe is not { ExitCode: 0 })
+        {
+            throw new InvalidOperationException(
+                "Could not install agent-browser: pnpm was not found on PATH. Sanare does not bootstrap pnpm; run `corepack enable pnpm` or install pnpm 12 (the version CI uses) from https://pnpm.io/installation, then retry.");
+        }
+
         await StepAsync(
             "install agent-browser with pnpm",
             command,
@@ -449,17 +488,50 @@ public static class BrowserTooling
         return executable;
     }
 
-    private static async Task<string> CreateVenvAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
+    internal static async Task<string> CreateVenvAsync(string toolDir, string manifestFile, CancellationToken cancellationToken)
     {
         var venv = Path.Combine(toolDir, "venv");
-        await StepAsync($"create a Python environment with {Python}", Python, ["-m", "venv", venv], cancellationToken).ConfigureAwait(false);
+        var manifestPath = Path.Combine(toolDir, manifestFile);
         var python = VenvPython(venv);
+        if (CreatedWithUv(await File.ReadAllTextAsync(manifestPath, cancellationToken).ConfigureAwait(false)))
+        {
+            var uv = await EnsureUvAsync(cancellationToken).ConfigureAwait(false);
+            var uvEnvironment = UvBootstrap.ProcessEnvironment(ToolsDirectory);
+            await StepAsync($"create a Python {ManagedPythonVersion} environment with uv", uv, ["venv", "--python", ManagedPythonVersion, venv], cancellationToken, uvEnvironment).ConfigureAwait(false);
+            await StepAsync("install the pinned Python packages with uv", uv, ["pip", "install", "--python", python, "-r", manifestPath], cancellationToken, uvEnvironment).ConfigureAwait(false);
+            return python;
+        }
+
+        var interpreter = (await PythonResolver.CurrentAsync(cancellationToken).ConfigureAwait(false)).Command ?? Python;
+        await StepAsync($"create a Python environment with {interpreter}", interpreter, ["-m", "venv", venv], cancellationToken).ConfigureAwait(false);
         await StepAsync(
             "install the pinned Python packages",
             python,
-            ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r", Path.Combine(toolDir, manifestFile)],
+            ["-m", "pip", "install", "--disable-pip-version-check", "--no-input", "-r", manifestPath],
             cancellationToken).ConfigureAwait(false);
         return python;
+    }
+
+    private static async Task<string> EnsureUvAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await UvBootstrap.EnsureAsync(
+                ToolsDirectory,
+                ReadManifest("uv", "uv.json"),
+                UvBootstrap.CurrentTarget(),
+                Environment.GetEnvironmentVariable(UvVariable),
+                Environment.GetEnvironmentVariable(UvMirrorVariable),
+                http: null,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException exception)
+        {
+            throw new InvalidOperationException(
+                $"Could not create a Python environment: no Python {PythonResolver.Minimum} or newer was found on PATH and uv is not available ({exception.Message}) "
+                + $"Install Python {PythonResolver.Minimum} or newer, set {PythonVariable} to its path, or set {UvVariable} to a uv executable.",
+                exception);
+        }
     }
 
     private static async Task StepAsync(
@@ -477,7 +549,7 @@ public static class BrowserTooling
         }
     }
 
-    private static async Task<FileStream> AcquireLockAsync(string path, CancellationToken cancellationToken)
+    internal static async Task<FileStream> AcquireLockAsync(string path, CancellationToken cancellationToken)
     {
         while (true)
         {
