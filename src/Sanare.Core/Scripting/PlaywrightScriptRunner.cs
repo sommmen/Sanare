@@ -183,7 +183,9 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                     new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()),
                     InspectNavigation);
             case { Protocol: BrowserProtocol.Cdp }:
-                return new ScriptRequest(browser.Endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession);
+                // The script host paces a Lightpanda page itself, so it attaches to the browser, not to the proxy that paces an agent's navigations.
+                var endpoint = browser is LightpandaBrowserSession lightpanda ? lightpanda.DirectEndpoint : browser.Endpoint;
+                return new ScriptRequest(endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession);
             default:
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");

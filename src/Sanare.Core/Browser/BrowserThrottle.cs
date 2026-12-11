@@ -195,7 +195,7 @@ public sealed class BrowserThrottle : IAsyncDisposable
         _ownedPlaywright?.Dispose();
     }
 
-    private static string? Header(JsonElement headers, string name)
+    internal static string? Header(JsonElement headers, string name)
     {
         if (headers.ValueKind != JsonValueKind.Array)
         {

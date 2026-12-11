@@ -441,10 +441,18 @@ dotnet run --project samples/Sanare.Sample -- single https://example.com
   process lifetime, which is more than a thin shim, and disposing the session ends only the wrapper's process, not the Linux one behind it.
 - **Rate limiting.** Navigations are paced per host with the shared `HostRateLimiter`, and a 429, 403, 5xx or challenge pauses the host as it
   does for the other backends. `BrowserThrottle` cannot do it from outside here, because Lightpanda keeps each page on the CDP connection
-  that opened it (a second connection sees no pages, and browser-level `Fetch.enable` is refused). The script host that runs a script
-  therefore routes its own context's document requests through the same gate as `Http.GetJsonAsync` (`NavigationPacing`): it admits each
-  navigation, answers a paused host locally with a 429, and reports each response to the limiter. Navigations made through
-  `agent-browser` on a Lightpanda session are not paced.
+  that opened it and sends `Fetch.requestPaused` only to the session that enabled `Fetch` (a second connection sees no pages, and
+  browser-level `Fetch.enable` is refused). Two paths therefore pace it, each on the connection that owns the pages. The script host that
+  runs a script routes its own context's document requests through the same gate as `Http.GetJsonAsync` (`NavigationPacing`): it admits each
+  navigation, answers a paused host locally with a 429, and reports each response to the limiter. Every other client, such as `agent-browser`
+  (`AgentBrowserMcp`, `agent-browser connect`), attaches to `LightpandaBrowserSession.Endpoint`, a Sanare-owned loopback proxy
+  (`LightpandaCdpProxy`) in front of `lightpanda serve`. Per client WebSocket, `PacedCdpConnection` relays CDP, enables `Fetch` for
+  document requests on the first session the client attaches to each page, holds each request until its host's turn, answers a paused host
+  with the same local 429 page and `Retry-After`, and reports every document response to the limiter. These `Fetch` events never reach the
+  client, and its own `Fetch.enable` and `Fetch.disable` are acknowledged without effect so it cannot switch pacing off. Only document
+  requests are paced (not subresources, as for `BrowserThrottle`), `/json/*` answers are forwarded with the browser's address rewritten
+  to the proxy's, and the script host keeps attaching to the browser directly (`DirectEndpoint`) so its pages are not paced twice. A client
+  that attaches to the browser's own port bypasses pacing; nothing in Sanare hands that port out.
 - **Escalation.** Put `lightpanda` first and name the stealthier backends after it. On top of the challenge rule above, a script that
   fails on Lightpanda with a script error (`Runtime`), a `Timeout`, `InvalidOutput`, `NoData` or `RequiredFieldEmpty` is retried once on the
   next backend, because the page may need rendering that Lightpanda lacks. A compile error, a 429, 403 or 5xx (another browser would meet the
@@ -453,12 +461,12 @@ dotnet run --project samples/Sanare.Sample -- single https://example.com
   `RequiredFieldEmpty`) is therefore tried on a rendering browser before the extractor considers the script broken. The sample treats `lightpanda,...` with at least one more backend as automatic, so it escalates; `--browser lightpanda` alone is a plain choice.
 - **Pooling.** A `BrowserPool` never caches Lightpanda: each lease starts its own `lightpanda serve` (it starts in milliseconds) and
   disposing the lease stops it, so runs never share cookies or storage. It is treated like `external` in the isolation table below.
-- **Tests.** Unit tests use a fake binary and a fake release feed (`LightpandaBootstrapTests`, `LightpandaBrowserSessionTests`,
-  `LightpandaLauncherTests`), so nothing is downloaded in tests or CI. `LightpandaBrowserSessionTests` in the integration project skip unless
+- **Tests.** Unit tests use a fake binary, a fake release feed and a fake CDP endpoint (`LightpandaBootstrapTests`, `LightpandaBrowserSessionTests`,
+  `LightpandaLauncherTests`, `LightpandaCdpProxyTests`), so nothing is downloaded in tests or CI. `LightpandaBrowserSessionTests` in the integration project skip unless
   `SANARE_LIGHTPANDA_PATH` names an executable; CI never sets it. To run them against the real binary on Linux or macOS, download the pinned
   asset from the release page, `chmod +x` it, set `SANARE_LIGHTPANDA_PATH` and run
   `dotnet test --solution Sanare.Tests.Integration.slnf --filter-class "*LightpandaBrowserSessionTests"`. Only the checks that need a page
-  server on this machine are skipped when the path is a Windows wrapper.
+  server on this machine (including the agent-browser pacing check) are skipped when the path is a Windows wrapper.
 
 ### Reusing a browser (BrowserPool)
 
