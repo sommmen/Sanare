@@ -108,8 +108,14 @@ public sealed class LightpandaBrowserSession : IBrowserSession
     public async ValueTask DisposeAsync()
     {
         _disposed = true;
-        await _proxy.DisposeAsync().ConfigureAwait(false);
-        await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        try
+        {
+            await _proxy.DisposeAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await BrowserProcess.StopAsync(_process, _profileDir).ConfigureAwait(false);
+        }
     }
 
     internal static IReadOnlyList<string> BuildArguments(int port) =>
