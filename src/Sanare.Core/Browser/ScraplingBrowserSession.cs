@@ -63,6 +63,7 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 
     private readonly Process _process;
     private readonly string _userDataDir;
+    private volatile bool _disposed;
 
     private ScraplingBrowserSession(Process process, string userDataDir, int cdpPort)
     {
@@ -82,6 +83,8 @@ public sealed class ScraplingBrowserSession : IBrowserSession
 
     /// <inheritdoc />
     public Uri Endpoint => DevTools.Endpoint(CdpPort);
+
+    internal bool IsAlive => !_disposed && BrowserProcess.IsRunning(_process);
 
     /// <summary>Launches Scrapling's Chromium with a DevTools endpoint on a free loopback port.</summary>
     /// <param name="headless">Whether to run without a window.</param>
@@ -158,6 +161,7 @@ public sealed class ScraplingBrowserSession : IBrowserSession
     /// <summary>Closes the browser and deletes its temporary profile.</summary>
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         if (Throttle is not null)
         {
             await Throttle.DisposeAsync().ConfigureAwait(false);

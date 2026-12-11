@@ -86,6 +86,15 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             limiter);
     }
 
+    /// <summary>Creates a runner over <paramref name="pool"/>: each run leases the browser of a backend from the pool and returns it afterwards, escalating through <see cref="BrowserPool.Order"/>.</summary>
+    /// <param name="pool">The pool whose browsers run the scripts; it stays owned by the caller.</param>
+    /// <param name="challengeDetector">Recognises a challenge page; without one nothing escalates.</param>
+    public static EscalatingScriptRunner For(BrowserPool pool, IChallengeDetector? challengeDetector)
+    {
+        ArgumentNullException.ThrowIfNull(pool);
+        return new EscalatingScriptRunner(pool.Order, (backend, _) => Task.FromResult<IScriptRunner>(new PooledScriptRunner(pool, backend, challengeDetector)), pool.RateLimiter);
+    }
+
     /// <inheritdoc />
     public async Task<ScriptRun> RunScriptAsync(
         string script,
@@ -99,6 +108,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
         var failures = new List<Exception>();
         ScriptBrokenException? challenge = null;
         var challenged = new List<BrowserBackend>();
+        var escalationRecorded = false;
         foreach (var backend in _order)
         {
             IScriptRunner runner;
@@ -112,19 +122,27 @@ public sealed class EscalatingScriptRunner : IScriptRunner
                 continue;
             }
 
-            if (challenge?.ChallengeUrl is { } challengeUrl)
+            if (challenge?.ChallengeUrl is { } challengeUrl && !escalationRecorded)
             {
                 _limiter?.RecordEscalation(challengeUrl, challenge.ChallengeToken);
+                escalationRecorded = true;
             }
 
+            var previous = challenge;
             challenge = null;
             try
             {
                 return await runner.RunScriptAsync(script, url, schema, timeout, cancellationToken).ConfigureAwait(false);
             }
+            catch (PooledScriptRunner.BackendUnavailableException exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                failures.Add(new InvalidOperationException($"{backend} failed: {exception.InnerException?.Message}", exception.InnerException));
+                challenge = previous;
+            }
             catch (ScriptBrokenException exception) when (exception.Challenged)
             {
                 challenge = exception;
+                escalationRecorded = false;
                 challenged.Add(backend);
             }
         }
