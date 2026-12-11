@@ -50,9 +50,14 @@ internal static class SingleCommand
                 ? await ExtractWithSchemaAsync(runtime, url, schema, stopwatch, cancellationToken)
                 : await ExtractPricedAsync(runtime, url, schema, priceUrl, SchemaJson.Parse(File.ReadAllText(priceSchemaFile!)), stopwatch, cancellationToken);
 
+        if (data is not { } result)
+        {
+            return 1;
+        }
+
         if (command.Value("--expect") is { } expectedFile)
         {
-            var comparison = ExpectedComparison.Compare(SchemaJson.Parse(File.ReadAllText(expectedFile)), data);
+            var comparison = ExpectedComparison.Compare(SchemaJson.Parse(File.ReadAllText(expectedFile)), result);
             Console.WriteLine($"\nCompared with {Path.GetFileName(expectedFile)}: {comparison.Count(field => field.Matches)} of {comparison.Count} fields match");
             foreach (var field in comparison.Where(field => !field.Matches))
             {
@@ -86,7 +91,7 @@ internal static class SingleCommand
         return result.Data;
     }
 
-    private static async Task<JsonElement> ExtractPricedAsync(
+    private static async Task<JsonElement?> ExtractPricedAsync(
         SampleRuntime runtime, Uri url, JsonElement schema, Uri priceUrl, JsonElement priceSchema, Stopwatch stopwatch, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Specs from {url}, without a price property:");
@@ -98,11 +103,46 @@ internal static class SingleCommand
         Console.WriteLine(SampleRuntime.Describe(shop, runtime.Options, stopwatch.Elapsed));
         SampleRuntime.PrintJson(shop.Data);
 
-        var merged = TabletPriceMerge.Merge(specs.Data, shop.Data);
+        var stated = shop.Data.ValueKind == JsonValueKind.Object && shop.Data.TryGetProperty("noPrice", out var noPrice) && noPrice.ValueKind == JsonValueKind.True
+            ? SchemaJson.Parse("{}")
+            : shop.Data;
+        var merged = TabletPriceMerge.Merge(specs.Data, stated);
+        if (merged.Price is { } filled && PriceViolation(schema, filled) is { } violation)
+        {
+            Console.Error.WriteLine($"\nMerged price {filled.ToString(CultureInfo.InvariantCulture)} does not match the --schema price property: {violation}");
+            return null;
+        }
+
         Console.WriteLine(merged.Price is { } price
             ? $"\nMerged: price {price.ToString(CultureInfo.InvariantCulture)} (lowest variant price in euro), from variant '{merged.Variant ?? "unnamed"}'"
             : "\nMerged: the shop stated no price, so price stays null");
         SampleRuntime.PrintJson(merged.Data);
         return merged.Data;
+    }
+
+    // The merge only adds price to specs that already passed the schema without it, so price is the one property left to check.
+    private static string? PriceViolation(JsonElement schema, decimal price)
+    {
+        if (!schema.TryGetProperty("properties", out var properties) || !properties.TryGetProperty("price", out var definition))
+        {
+            return null;
+        }
+
+        if (definition.TryGetProperty("type", out var type))
+        {
+            var types = type.ValueKind == JsonValueKind.Array ? type.EnumerateArray().Select(option => option.GetString()).ToList() : [type.GetString()];
+            if (!types.Contains("number") && !(types.Contains("integer") && price == decimal.Truncate(price)))
+            {
+                return $"type {string.Join(" or ", types)} does not allow {price.ToString(CultureInfo.InvariantCulture)}";
+            }
+        }
+
+        return Bound("minimum", bound => price < bound) ?? Bound("exclusiveMinimum", bound => price <= bound)
+            ?? Bound("maximum", bound => price > bound) ?? Bound("exclusiveMaximum", bound => price >= bound);
+
+        string? Bound(string keyword, Func<decimal, bool> fails) =>
+            definition.TryGetProperty(keyword, out var limit) && limit.ValueKind == JsonValueKind.Number && limit.TryGetDecimal(out var value) && fails(value)
+                ? $"{keyword} {value.ToString(CultureInfo.InvariantCulture)} is not met by {price.ToString(CultureInfo.InvariantCulture)}"
+                : null;
     }
 }
