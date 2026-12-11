@@ -26,6 +26,7 @@ internal sealed class SampleRuntime : IAsyncDisposable
         _command = command;
         _author = new ExtractionScriptAuthor(_agents, browser, _runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
+        SessionDirectory = Store.DefaultSessionDirectory;
         Extractor = CreateExtractor(repair: !command.Flag("--no-repair"));
     }
 
@@ -48,6 +49,9 @@ internal sealed class SampleRuntime : IAsyncDisposable
 
     public OmniRouteOptions Options { get; }
 
+    /// <summary>Gets where the agent session transcripts of this process go; set once the runtime is built, for <see cref="Describe{T}"/>.</summary>
+    public static string? SessionDirectory { get; private set; }
+
     public ScriptStore Store { get; }
 
     public ScriptedExtractor Extractor { get; }
@@ -64,7 +68,9 @@ internal sealed class SampleRuntime : IAsyncDisposable
         Validate(command);
         var browser = await BrowserChoice.LaunchAsync(command, limiter, cancellationToken).ConfigureAwait(false);
         Console.WriteLine($"Browser: {browser.GetType().Name} ({browser.Protocol}) at {browser.Endpoint}");
-        return new SampleRuntime(browser, command, limiter);
+        var runtime = new SampleRuntime(browser, command, limiter);
+        Console.WriteLine($"Script store {runtime.Store.Directory} (a git repository: open it in VS Code or run git -C <dir> log --stat), agent sessions {runtime.Store.DefaultSessionDirectory}");
+        return runtime;
     }
 
     private static void Validate(CommandLine command)
@@ -88,7 +94,8 @@ internal sealed class SampleRuntime : IAsyncDisposable
         var time = elapsed is { } span ? $"{span.TotalSeconds:0.0}s" : null;
         var tokens = extraction.Usage?.TotalTokenCount is { } total ? $"{total} tokens" : null;
         var served = extraction.Backend is { } backend ? $"served by {backend}" : null;
-        var details = string.Join(", ", new[] { time, tokens, served }.Where(part => part is not null));
+        var session = extraction.SessionId is { } id ? $"session {(SessionDirectory is { } folder ? Path.Combine(folder, id + ".jsonl") : id)}" : null;
+        var details = string.Join(", ", new[] { time, tokens, served, session }.Where(part => part is not null));
         details = details.Length > 0 ? $" ({details})" : string.Empty;
         return extraction.Source switch
         {

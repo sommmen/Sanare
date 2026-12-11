@@ -39,6 +39,9 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
     private const string RewriteSubject = "Rewrite script for ";
 
+    /// <summary>The commit message trailer that names the agent session that wrote a script.</summary>
+    public const string SessionTrailer = "Sanare-Session";
+
     private const string RemoteName = "origin";
     private const int MaxVerifiedUrls = 20;
     private static readonly TimeSpan VerificationRefresh = TimeSpan.FromDays(1);
@@ -101,13 +104,15 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <param name="script">The script source.</param>
     /// <param name="reason">Why the script was written, recorded in the commit message, for example why the old one broke.</param>
     /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
+    /// <param name="sessionId">The id of the agent run that wrote the script, added to the commit message as a <c>Sanare-Session</c> trailer; see <see cref="SessionLog"/>.</param>
     /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
     public StoredScript Save(
         Uri url,
         JsonElement schema,
         string script,
         string? reason = null,
-        string? template = null)
+        string? template = null,
+        string? sessionId = null)
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
@@ -125,7 +130,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
             var subject = $"{(replaces ? RewriteSubject : "Add script for ")}{key ?? url.ToString()}";
             var verified = $"Verified on {url}";
-            var message = string.Join("\n\n", new[] { subject, reason, verified }.Where(part => part is not null));
+            var trailer = string.IsNullOrWhiteSpace(sessionId) ? null : $"{SessionTrailer}: {sessionId.Trim()}";
+            var message = string.Join("\n\n", new[] { subject, reason, verified, trailer }.Where(part => part is not null));
             var commit = Commit(repository, [name, MetadataName(name)], message);
             return ToStoredScript(name, script, metadata, commit.Sha);
         });
@@ -264,7 +270,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
             using var repository = new Repository(Directory);
             return [.. CommitsTouching(repository, name)
-                .Select(commit => new ScriptRevision(commit.Sha, commit.Author.When, commit.Message.TrimEnd()))];
+                .Select(commit => new ScriptRevision(commit.Sha, commit.Author.When, commit.Message.TrimEnd(), SessionIdOf(commit.Message)))];
         }
     }
 
@@ -277,15 +283,26 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     public int CountRewrites(Uri url, JsonElement schema, TimeSpan window, string? template = null) =>
         CountRewrites(url, schema, _time.GetUtcNow() - window, template);
 
+    /// <summary>
+    /// Gets the folder agent session transcripts go to by default: a <c>sessions</c> folder next to the repository (a store named
+    /// <c>scripts</c>) or <c>&lt;name&gt;.sessions</c>, outside it, so recording a session never creates a commit; see <see cref="SessionLog"/>.
+    /// </summary>
+    public string DefaultSessionDirectory => Sibling("sessions", ".sessions");
+
     // Next to the script repository and outside it, so recording health never dirties or commits to the scripts.
-    internal string DefaultHealthDirectory
+    internal string DefaultHealthDirectory => Sibling("health", ".health");
+
+    private string Sibling(string folder, string suffix)
     {
-        get
-        {
-            var store = Path.TrimEndingDirectorySeparator(Directory);
-            var name = Path.GetFileName(store);
-            return Path.Combine(Path.GetDirectoryName(store) ?? store, name is "scripts" ? "health" : $"{name}.health");
-        }
+        var store = Path.TrimEndingDirectorySeparator(Directory);
+        var name = Path.GetFileName(store);
+        return Path.Combine(Path.GetDirectoryName(store) ?? store, name is "scripts" ? folder : $"{name}{suffix}");
+    }
+
+    internal static string? SessionIdOf(string message)
+    {
+        var match = SessionTrailerLine().Match(message);
+        return match.Success ? match.Groups[1].Value : null;
     }
 
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
@@ -540,6 +557,9 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
     private static string MetadataName(string scriptName) => Path.ChangeExtension(scriptName, ".json");
 
+    [GeneratedRegex(@"^Sanare-Session:[ \t]*(\S+)[ \t]*$", RegexOptions.Multiline | RegexOptions.RightToLeft)]
+    private static partial Regex SessionTrailerLine();
+
     [GeneratedRegex("[^A-Za-z0-9]+")]
     private static partial Regex UnsafeChars();
 
@@ -571,4 +591,5 @@ public sealed record StoredScript(
 /// <param name="Commit">The commit id.</param>
 /// <param name="When">When it was committed.</param>
 /// <param name="Message">The commit message.</param>
-public sealed record ScriptRevision(string Commit, DateTimeOffset When, string Message);
+/// <param name="SessionId">The id of the agent session that wrote this revision, from its <c>Sanare-Session</c> trailer; <see langword="null"/> for a commit without one, such as a verification.</param>
+public sealed record ScriptRevision(string Commit, DateTimeOffset When, string Message, string? SessionId = null);

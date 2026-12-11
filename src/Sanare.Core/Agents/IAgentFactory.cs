@@ -10,6 +10,9 @@ public interface IAgentFactory
     /// <summary>Gets whether agents this factory creates can call MCP servers, such as agent-browser, to browse.</summary>
     bool SupportsMcpServers { get; }
 
+    /// <summary>Gets the name of the model the agents run on, recorded in session transcripts, or <see langword="null"/> when the factory does not know it.</summary>
+    string? Model => null;
+
     /// <summary>Creates an agent that may call the given MCP servers' tools and host-implemented <paramref name="tools"/>.</summary>
     /// <param name="instructions">Instructions the agent follows.</param>
     /// <param name="mcpServers">MCP servers whose tools the agent may call, keyed by server name.</param>

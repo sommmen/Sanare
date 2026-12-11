@@ -219,6 +219,13 @@ mean Lenovo changed the page rather than that extraction failed.
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
 
+The store is a normal non-bare repository: open `.sanare/scripts` in VS Code or run
+`git -C .sanare/scripts log --stat`. A script written by an agent has a
+`Sanare-Session: <id>` line at the end of its commit message, and the run's transcript is
+the JSONL file `.sanare/sessions/<id>.jsonl` (outside the repository, newest 200 kept).
+[docs/agent-sessions.md](docs/agent-sessions.md) has the event format, the limits and how
+to open a remote or bare clone.
+
 ## Samples
 
 [samples/README.md](samples/README.md) lists the sample commands, what each

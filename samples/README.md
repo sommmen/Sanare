@@ -107,7 +107,10 @@ Run from the repository root of a fresh clone.
 Run `dotnet run --project samples/Sanare.Sample -- <command> --help` for a
 command's options. Without a command name the arguments go to `single`.
 Commands that write scripts use the git store in `.sanare/scripts` (ignored by
-this repository's git) unless `--store <dir>` says otherwise.
+this repository's git) unless `--store <dir>` says otherwise. The store is a plain git repository you can open
+in VS Code, and every run prints its path and, after an authoring run, the path of the agent session transcript
+(`.sanare/sessions/<id>.jsonl`) that the script's `Sanare-Session` commit trailer names; see
+[docs/agent-sessions.md](../docs/agent-sessions.md).
 
 | Command | Shows | Needs |
 | --- | --- | --- |
@@ -119,7 +122,7 @@ this repository's git) unless `--store <dir>` says otherwise.
 | `catalog [url] [--vendor lenovo\|honor] [--max-items n] [--expect-count n] [--concurrency n]` | A lister-to-PDP flow on one of two tablet shops, Lenovo NL (the default) or Honor Benelux (`--vendor honor`, from `https://www.honor.com/benelux/tablets/`), both filled into the same `TabletListing` and `TabletDetail` types: one `ExtractAsync` script reveals every lister entry (Lenovo scrolls and clicks "load more"; Honor has no such button), every product page then runs one shared script, and the lister and product page prices are compared per item. Each vendor adds only its own locale, viewport and page notes ([`TabletVendor.cs`](Sanare.Sample/TabletVendor.cs)) to the shared schema descriptions. Honor shows no price or part number, so those stay null and compare equal. Blocks (429, 403, 5xx or a challenge page) back off and retry; the run summary prints items found, and the page loads, blocks, pauses and retries that the library's `HostRateLimiter` counted, and the duration. Paces slower than the other commands by default (`--min-delay 3`, `--jitter 2`, `--backoff 10`, `--max-retries 3`). Hits a live site that can change, so it is not part of CI and has no automated test | browser, OmniRoute, pnpm |
 | `browser [--browser list] [--headed]` | `BrowserLauncher.LaunchAsync`: which backend launched and why the others were skipped or failed (CloakBrowser without its key, External without an endpoint, a taken seat); when none starts, every command prints the `AggregateException` reasons. Calls no model | browser |
 | `agent [url] [--question q]` | A `CopilotAgentFactory` agent with the agent-browser MCP server attached to the launched browser answering a free-form question, with no scripted extraction | browser, OmniRoute, pnpm |
-| `store sync\|prune <days>` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote` | nothing |
+| `store sync\|prune <days> [--sessions]` | `ScriptStore.Sync` and `Prune` against a local folder or a `--remote`; `--sessions` also deletes transcripts older than `<days>` via `SessionLog.Prune` | nothing |
 | `tools [install]` | `BrowserTooling.EnsureAllAsync`: installs or updates Scrapling, Camoufox and agent-browser in parallel and prints where each lives; calls no model and launches no browser | Python 3.10+, pnpm |
 
 One command line per row:
