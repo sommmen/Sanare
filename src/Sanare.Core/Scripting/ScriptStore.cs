@@ -192,12 +192,34 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         });
     }
 
+    /// <summary>Lists every committed script with the page or template it belongs to and when it was authored and last verified, ordered by host, then key.</summary>
+    /// <returns>The scripts in the latest commit, or an empty list while the repository does not exist.</returns>
+    public IReadOnlyList<StoredScriptInfo> List()
+    {
+        lock (_gate)
+        {
+            if (!Repository.IsValid(Directory))
+            {
+                return [];
+            }
+
+            using var repository = new Repository(Directory);
+            return [.. ReadMetadata(repository)
+                .Select(entry => ToInfo(entry.ScriptName, entry.Metadata))
+                .OrderBy(info => info.Host, StringComparer.Ordinal)
+                .ThenBy(info => info.Key, StringComparer.Ordinal)
+                .ThenBy(info => info.File, StringComparer.Ordinal)];
+        }
+    }
+
     /// <summary>
     /// Removes every script that was last verified, or if it never was, authored, longer than <paramref name="unusedFor"/> ago,
-    /// in one commit, so scripts for pages that no longer exist do not pile up.
+    /// in one commit, so scripts for pages that no longer exist do not pile up. The health file of each removed script goes with it.
     /// </summary>
+    /// <param name="unusedFor">How long a script may go unverified.</param>
+    /// <param name="health">The health store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultHealthDirectory"/>.</param>
     /// <returns>The number of scripts removed.</returns>
-    public int Prune(TimeSpan unusedFor)
+    public int Prune(TimeSpan unusedFor, ScriptHealthStore? health = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(unusedFor, TimeSpan.Zero);
 
@@ -209,20 +231,10 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         return Write(repository =>
         {
             var cutoff = _time.GetUtcNow() - unusedFor;
-            var stale = new List<string>();
-            foreach (var entry in repository.Head.Tip?.Tree ?? Enumerable.Empty<TreeEntry>())
-            {
-                if (!entry.Name.EndsWith(".json", StringComparison.Ordinal) || entry.Target is not Blob blob)
-                {
-                    continue;
-                }
-
-                var metadata = TryDeserialize(blob);
-                if (metadata is not null && (metadata.VerifiedAt ?? metadata.AuthoredAt) < cutoff)
-                {
-                    stale.Add(Path.ChangeExtension(entry.Name, ".csx"));
-                }
-            }
+            var stale = ReadMetadata(repository)
+                .Where(entry => (entry.Metadata.VerifiedAt ?? entry.Metadata.AuthoredAt) < cutoff)
+                .Select(entry => entry.ScriptName)
+                .ToList();
 
             if (stale.Count == 0)
             {
@@ -236,6 +248,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             }
 
             Commit(repository, paths, $"Prune {stale.Count} unused script{(stale.Count == 1 ? "" : "s")}");
+            (health ?? new ScriptHealthStore(DefaultHealthDirectory)).Remove(stale);
             return stale.Count;
         });
     }
@@ -277,8 +290,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     public int CountRewrites(Uri url, JsonElement schema, TimeSpan window, string? template = null) =>
         CountRewrites(url, schema, _time.GetUtcNow() - window, template);
 
-    // Next to the script repository and outside it, so recording health never dirties or commits to the scripts.
-    internal string DefaultHealthDirectory
+    /// <summary>Gets the folder holding this store's health files by default: next to the script repository and outside it, so recording health never dirties or commits to the scripts.</summary>
+    public string DefaultHealthDirectory
     {
         get
         {
@@ -488,6 +501,28 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     private static ScriptMetadata? ReadMetadata(Repository repository, string scriptName) =>
         repository.Head.Tip?[MetadataName(scriptName)]?.Target is Blob blob ? TryDeserialize(blob) : null;
 
+    private static IEnumerable<(string ScriptName, ScriptMetadata Metadata)> ReadMetadata(Repository repository)
+    {
+        foreach (var entry in repository.Head.Tip?.Tree ?? Enumerable.Empty<TreeEntry>())
+        {
+            if (entry.Name.EndsWith(".json", StringComparison.Ordinal)
+                && entry.Target is Blob blob
+                && TryDeserialize(blob) is { } metadata)
+            {
+                yield return (Path.ChangeExtension(entry.Name, ".csx"), metadata);
+            }
+        }
+    }
+
+    private static StoredScriptInfo ToInfo(string scriptName, ScriptMetadata metadata) =>
+        new(
+            scriptName,
+            metadata.Template ?? metadata.Url,
+            metadata.Template,
+            Uri.TryCreate(metadata.Url, UriKind.Absolute, out var page) && page.Host.Length > 0 ? page.Host : StoredScriptInfo.UnknownHost,
+            metadata.AuthoredAt,
+            metadata.VerifiedAt);
+
     private static ScriptMetadata? TryDeserialize(Blob blob)
     {
         try
@@ -566,6 +601,25 @@ public sealed record StoredScript(
     string Commit,
     IReadOnlyList<string> VerifiedUrls,
     DateTimeOffset? VerifiedAt);
+
+/// <summary>A script in a <see cref="ScriptStore"/>, described without its source.</summary>
+/// <param name="File">The script's file name in the store, which names its health file too.</param>
+/// <param name="Key">The template the script runs on, or the page URL of a script that belongs to one page.</param>
+/// <param name="Template">The template, or <see langword="null"/> for a script of one exact URL.</param>
+/// <param name="Host">The host of the page the script was authored on.</param>
+/// <param name="AuthoredAt">When the agent wrote it.</param>
+/// <param name="VerifiedAt">When it was last seen working, or <see langword="null"/> if it never was since it was written.</param>
+public sealed record StoredScriptInfo(
+    string File,
+    string Key,
+    string? Template,
+    string Host,
+    DateTimeOffset AuthoredAt,
+    DateTimeOffset? VerifiedAt)
+{
+    /// <summary>The host reported when a script's page URL cannot be read.</summary>
+    public const string UnknownHost = "(unknown host)";
+}
 
 /// <summary>One commit in a script's history.</summary>
 /// <param name="Commit">The commit id.</param>
