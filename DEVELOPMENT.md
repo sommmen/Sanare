@@ -232,6 +232,23 @@ mean Lenovo changed the page rather than that extraction failed.
 Call `ScriptStore.Delete` (or `git rm` the files and commit) to make the agent
 write that script again; deleting the whole folder starts a fresh repository.
 
+### Fixture size limits
+
+`FixtureStore` keeps captured pages of a script on disk (`.sanare/fixtures/<script-file>/`, beside `.sanare/scripts` and
+outside its git repository) so a script can later be run on them without a network. A page is trimmed first: `script`,
+`style`, `noscript`, `svg`, `link` and `meta` elements, comments, `data:` URIs and the `style`, `on*` and `data-*`
+attributes (except `data-test*`) are dropped. It is stored as `<contentHash>.html.gz` plus `<contentHash>.json`, where the
+hash is of the trimmed page, so capturing the same page twice keeps one fixture. `FixtureOptions` sets the limits:
+
+| Option | Default | Effect |
+|---|---|---|
+| `MaxTrimmedBytes` | 512 KB | Cap on a trimmed page before gzip. A larger page is cut at a tag boundary, ends with `<!-- sanare:truncated -->` and is flagged `Truncated`. |
+| `MaxPerScript` | 5 | Fixtures kept per script: the newest one with a baseline (pinned) plus the newest others. |
+| `MaxTotalBytes` | 50 MB | Compressed size of all fixture files; the oldest unpinned fixture of any script is evicted first. |
+
+`ScriptStore.Prune` and `ScriptStore.Delete` remove the fixtures of the scripts they remove. Capturing and running on
+fixtures from the extractor and the author follow in later changes (#134).
+
 ## Samples
 
 [samples/README.md](samples/README.md) lists the sample commands, what each
