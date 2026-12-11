@@ -374,6 +374,66 @@ launched and has no challenge detection; only the script runs escalate. A script
 written while escalated runs on the first backend again later. Camoufox, last in the default
 order, launches a fresh browser per run, as in any scripted run.
 
+### Reusing a browser (BrowserPool)
+
+By default every extraction launches its own browser and closes it afterwards. For
+repeated extractions that start-up dominates the cost, so `BrowserPool`
+(`src/Sanare.Core/Browser`) is an opt-in that hands the same running browser to
+sequential extractions. Without a pool nothing changes.
+
+```csharp
+await using var pool = new BrowserPool(new BrowserPoolOptions { Order = BrowserLauncher.OrderFromEnvironment() });
+var runner = pool.CreateRunner(detector);
+var extractor = new ScriptedExtractor(author, runner, store) { Pool = pool };
+var scheduler = new ExtractionScheduler(extractor);
+```
+
+- **Options.** `BrowserPoolOptions` has `Order` (`BrowserLauncher.DefaultOrder` when
+  unset), `Headless`, `RateLimiter` (one limiter shared by every pooled browser; the
+  pool creates one when unset) and `IdleTimeout` (default 5 minutes, must be positive).
+- **Leases.** `pool.LeaseAsync()` (first backend of `Order` that starts) and
+  `pool.LeaseAsync(backend)` return an exclusive `BrowserLease`; `lease.Session` is the
+  browser, `lease.Reused` says whether it was already running, `lease.Discard()` closes
+  it on release, and disposing the lease returns it. Do not dispose `lease.Session`.
+- **`CreateRunner(detector)`.** An `EscalatingScriptRunner` over `pool.Order` that leases
+  a browser for each script run, as described above. A run that fails because the
+  browser itself could not open a page ("The browser ...") discards the lease, so the
+  next run starts a fresh browser. Disposing the runner leaves the pool alone.
+- **Concurrency is queued.** The pool keeps at most one browser per backend and a
+  concurrent lease of it waits, in order of arrival, until the first is released; it
+  is never handed the same browser at once and never gets a second one, because
+  CloakBrowser's free key has one seat and Camoufox allows one BiDi session. Create
+  more pools to extract in parallel.
+- **Idle timeout and crashes.** A released browser stays open for `IdleTimeout` and is
+  then closed; the next lease launches a new one. A browser that was disposed or has
+  crashed (its process exited, or CloakBrowser lost its connection) is closed and
+  replaced on the next lease.
+- **Batches, crawls and schedules.** With `ScriptedExtractor.Pool` set,
+  `ExtractBatchAsync` and `ExtractPagesAsync` hold the pool for the whole batch or crawl,
+  which pauses idle expiry, so the browser is reused page to page however long
+  a page takes. `ExtractionScheduler` runs on those batches, so its passes reuse the
+  browser as long as the interval between passes is shorter than `IdleTimeout`; a longer
+  interval closes the idle browser and the next pass launches a new one.
+
+Isolation between runs does not depend on pooling:
+
+| Backend | Reused | What each script run gets | Isolation |
+|---|---|---|---|
+| CloakBrowser (CDP) | yes | the script host attaches over CDP and opens a new browser context and page, then closes the context | cookies and storage are per context, so the next run sees none |
+| Scrapling (CDP) | yes | same as CloakBrowser | same |
+| Camoufox (BiDi) | yes | the script host starts its own Firefox from the session's cached launch options (same fingerprint, throttle extension and gate on the shared limiter) | a separate browser per run; nothing persists in the pooled one |
+| External | no | a lease attaches to `SANARE_BROWSER_ENDPOINT` anew and disposing it leaves the browser running | as without a pool |
+
+For Camoufox the pool saves the launch-options worker, the throttle extension install and
+the gate server, not the Firefox the script launches; CDP backends save the whole browser
+start. `ExtractionScriptAuthor` keeps the `IBrowserSession` it was given (agent-browser
+drives that browser), so authoring is not pooled.
+
+CloakBrowser seat: a pool holds a CloakBrowser's only seat for up to `IdleTimeout` after
+its last use, and `await pool.DisposeAsync()` frees it at once. On a free key an
+authoring session on CloakBrowser needs a second seat, so author on another backend or
+dispose the pool first.
+
 ## Integration tests
 
 `ScriptedExtractorOfflineTests` and `ExtractionScriptAuthorOfflineTests` run the scripted flow (write once, reuse
