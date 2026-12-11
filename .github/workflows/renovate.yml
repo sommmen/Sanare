@@ -18,6 +18,7 @@ on:
       - "**/dotnet-tools.json"
       - "src/Sanare.Core/Browser/Tooling/**/requirements.txt"
       - "src/Sanare.Core/Browser/Tooling/**/package.json"
+      - "src/Sanare.Core/Browser/Tooling/**/uv.json"
   workflow_dispatch: # Allow running the workflow manually from the GitHub UI
   schedule:
     - cron: "0 8 * * *"
