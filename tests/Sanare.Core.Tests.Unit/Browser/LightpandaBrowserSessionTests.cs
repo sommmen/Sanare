@@ -46,7 +46,7 @@ public sealed class LightpandaBrowserSessionTests : IDisposable
             Assert.Equal(BrowserProtocol.Cdp, session.Protocol);
             Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.Endpoint);
             Assert.Equal(BrowserBackend.Lightpanda, BrowserLauncher.BackendOf(session));
-            Assert.Contains($"serve --host 127.0.0.1 --port {port}", await File.ReadAllTextAsync(argumentsFile, ct), StringComparison.Ordinal);
+            Assert.Contains($"serve --host 127.0.0.1 --port {port}", await ReadWrittenAsync(argumentsFile, ct), StringComparison.Ordinal);
 
             await session.DisposeAsync();
             Assert.False(session.IsAlive);
@@ -98,6 +98,32 @@ public sealed class LightpandaBrowserSessionTests : IDisposable
         finally
         {
             Environment.SetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable, previous);
+        }
+    }
+
+    // The fake endpoint answers before the script has necessarily written the file, so wait for its content.
+    private static async Task<string> ReadWrittenAsync(string path, CancellationToken ct)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+        while (true)
+        {
+            try
+            {
+                var text = await File.ReadAllTextAsync(path, ct);
+                if (text.Length > 0 || DateTime.UtcNow >= deadline)
+                {
+                    return text;
+                }
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException or IOException)
+            {
+                if (DateTime.UtcNow >= deadline)
+                {
+                    throw;
+                }
+            }
+
+            await Task.Delay(25, ct);
         }
     }
 
