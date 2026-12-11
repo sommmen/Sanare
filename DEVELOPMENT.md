@@ -494,6 +494,48 @@ model and no pnpm). `CanaryScriptTests` fails when the committed file name no lo
 change, rerun the sample against the page with your own script store, copy the new `.csx` and `.json` into
 `canary/lenovo-yoga-tab-gen-2/` and delete the old pair.
 
+### Stealth regression checks
+
+The stealth tests above only assert `navigator.webdriver == false`. `StealthChecks` (`Category=Stealth`) goes further:
+it launches each backend that is installed (CloakBrowser with a license key, Scrapling, Camoufox) and visits the
+[Sannysoft bot test](https://bot.sannysoft.com/), [BrowserScan's bot detection](https://www.browserscan.net/bot-detection)
+and the ScrapingCourse [Cloudflare challenge](https://www.scrapingcourse.com/cloudflare-challenge) and
+[antibot](https://www.scrapingcourse.com/antibot-challenge) demos, once per page and backend, through a shared
+`HostRateLimiter` (five seconds between pages on a host). It needs the network and real browsers, so it is skipped
+unless `SANARE_STEALTH_CHECKS=1` and is never part of `ci`:
+
+```powershell
+$env:SANARE_STEALTH_CHECKS = "1"
+dotnet test --project tests/Sanare.Core.Tests.Integration --filter-trait "Category=Stealth"
+```
+
+A run takes several minutes. It writes `stealth.json` and `stealth.md` to `.a/stealth` (or `SANARE_STEALTH_OUTPUT`). The
+JSON holds the date, per backend the version pins (the manifests under `Browser/Tooling`, `Directory.Packages.props` and
+the Chromium build CloakBrowser launched) and per page a `pass`, `fail` or `unreadable` verdict with a short detail; the
+Markdown is the same as a table. A backend that is not installed is listed as skipped, and the test fails only when no
+backend ran at all, never because a page failed.
+
+The verdict parsing lives in `StealthVerdicts` (with its unit tests on tiny hand-written HTML in
+`StealthVerdictsTests`). A page whose layout changed, or that answered 429 or 5xx, or whose demo shows neither its
+content nor its challenge, is `unreadable`, so only a page that still looks as expected and says the browser was
+detected counts as `fail`:
+
+| Page | `pass` | `fail` |
+| --- | --- | --- |
+| Sannysoft | no result row is marked failed | a row is marked failed |
+| BrowserScan | the verdict reads Normal | the verdict reads Robot |
+| ScrapingCourse demos | the demo shows its protected content | the challenge is still shown, or the visit ended on a 403 or challenge page |
+
+The Sannysoft table has rows that fail on every automated Chromium (for example `HEADCHR_UA` for a headless user agent), so
+a `fail` there is a baseline to watch for change, not necessarily a bug; the workflow only reports a change.
+
+`.github/workflows/stealth.yml` runs every Monday and on demand, separate from the Lenovo canary. It builds and runs the
+checks, appends the Markdown to the job summary, uploads both files as the `stealth-results` artifact (kept 90 days; the
+history is the artifacts, there is no database) and runs `.github/scripts/Compare-Stealth.ps1` against the previous run's
+artifact. The job fails when a backend and page that passed there now fail; `unreadable` and skipped results never count as
+a regression, and the first run has nothing to compare with. Set the `CLOAKBROWSER_LICENSE_KEY` repository secret to have
+CloakBrowser covered too; without it that backend is reported as skipped. Run `actionlint` on the workflow after changing it.
+
 ## Browser tooling
 
 The browsers must stay current to stay stealthy, so their versions are pinned
