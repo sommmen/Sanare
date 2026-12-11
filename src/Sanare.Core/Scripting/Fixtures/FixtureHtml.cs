@@ -105,7 +105,7 @@ internal static class FixtureHtml
         }
 
         var cut = end < html.Length && html[end] == '<' ? end : end > 0 ? html.LastIndexOf('<', end - 1) : -1;
-        return string.Concat(html.AsSpan(0, cut > 0 ? cut : end), TruncatedMarker);
+        return string.Concat(html.AsSpan(0, cut >= 0 ? cut : end), TruncatedMarker);
     }
 
     private static bool IsDropped(HtmlAttribute attribute)

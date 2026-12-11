@@ -199,7 +199,7 @@ public sealed class FixtureStore(string directory, FixtureOptions? options = nul
     private static void ValidateScriptFile(string scriptFile)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(scriptFile);
-        if (Path.GetFileName(scriptFile) != scriptFile)
+        if (Path.GetFileName(scriptFile) != scriptFile || scriptFile.TrimEnd('.', ' ').Length == 0)
         {
             throw new ArgumentException("A script file is a file name, not a path.", nameof(scriptFile));
         }
