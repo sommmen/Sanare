@@ -17,7 +17,6 @@ namespace Sanare.Core.Browser;
 /// </para>
 /// <para>
 /// Every session owns its process, so nothing is shared between runs and <see cref="BrowserPool"/> does not pool it. Page navigations
-/// are paced per host through <see cref="RateLimiter"/> (see there for how). Page navigations
 /// are paced per host through <see cref="RateLimiter"/> (see there for how).
 /// </para>
 /// </remarks>

@@ -32,9 +32,16 @@ internal sealed class NavigationPacing(IHttpGate gate, CancellationToken cancell
 
             await route.ContinueAsync().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is PlaywrightException or OperationCanceledException or IOException)
+        catch (Exception exception) when (exception is PlaywrightException or OperationCanceledException or IOException or ObjectDisposedException)
         {
-            // The page closed or the run ended while the request was held.
+            // The page closed, the run ended, or the gate is gone: do not leave the request held.
+            try
+            {
+                await route.AbortAsync().ConfigureAwait(false);
+            }
+            catch (Exception abort) when (abort is PlaywrightException or OperationCanceledException or IOException)
+            {
+            }
         }
     }
 
