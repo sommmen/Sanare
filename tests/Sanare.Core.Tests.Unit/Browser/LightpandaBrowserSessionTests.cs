@@ -1,0 +1,135 @@
+using System.Net;
+using Sanare.Core.Browser;
+using Sanare.Core.Throttling;
+
+namespace Sanare.Core.Tests.Unit.Browser;
+
+[Collection(nameof(BrowserLauncherTests))]
+public sealed class LightpandaBrowserSessionTests : IDisposable
+{
+    private readonly string _directory = Directory.CreateTempSubdirectory("sanare-test-lightpanda-session-").FullName;
+
+    public void Dispose()
+    {
+        try
+        {
+            Directory.Delete(_directory, recursive: true);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    [Fact]
+    public void BuildArguments_ServesCdpOnTheLoopbackPortOnly() =>
+        Assert.Equal(["serve", "--host", "127.0.0.1", "--port", "9333"], LightpandaBrowserSession.BuildArguments(9333));
+
+    [Fact]
+    public void ProcessEnvironment_DisablesTelemetry() =>
+        Assert.Equal("true", LightpandaBrowserSession.ProcessEnvironment()["LIGHTPANDA_DISABLE_TELEMETRY"]);
+
+    [Fact]
+    public async Task LaunchAsync_RunsTheFakeBinaryWithServeOnAFreePortAndStopsItOnDispose()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var port = DevTools.FreeLoopbackPort();
+        var argumentsFile = Path.Combine(_directory, "arguments.txt");
+        var binary = FakeBinary($"echo %* > \"{argumentsFile}\"\r\nping -n 60 127.0.0.1 > nul", $"echo \"$@\" > '{argumentsFile}'\nexec sleep 60");
+        using var server = Serve(port, """{"Browser": "Lightpanda/1.0", "Lightpanda-Version": "1.0.7"}""");
+        var limiter = new HostRateLimiter();
+
+        await using var session = await LightpandaBrowserSession.LaunchAsync(binary, port, limiter, ct);
+
+        Assert.True(session.IsAlive);
+        Assert.Same(limiter, session.RateLimiter);
+        Assert.Equal(BrowserProtocol.Cdp, session.Protocol);
+        Assert.Equal(new Uri($"http://127.0.0.1:{port}"), session.Endpoint);
+        Assert.Equal(BrowserBackend.Lightpanda, BrowserLauncher.BackendOf(session));
+        Assert.Contains($"serve --host 127.0.0.1 --port {port}", await File.ReadAllTextAsync(argumentsFile, ct), StringComparison.Ordinal);
+
+        await session.DisposeAsync();
+        Assert.False(session.IsAlive);
+    }
+
+    [Fact]
+    public async Task LaunchAsync_IgnoresAnAnswerFromAnotherBrowserOnTheSamePort()
+    {
+        var port = DevTools.FreeLoopbackPort();
+        var binary = FakeBinary("ping -n 60 127.0.0.1 > nul", "exec sleep 60");
+        using var server = Serve(port, """{"Browser": "Chrome/150.0"}""");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            LightpandaBrowserSession.LaunchAsync(binary, port, new HostRateLimiter(), timeout.Token));
+    }
+
+    [Fact]
+    public async Task LaunchAsync_ReportsABinaryThatExitsBeforeItsEndpointAnswers()
+    {
+        var binary = FakeBinary("exit /b 3", "exit 3");
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            LightpandaBrowserSession.LaunchAsync(binary, DevTools.FreeLoopbackPort(), new HostRateLimiter(), TestContext.Current.CancellationToken));
+
+        Assert.Contains("exited with code 3", failure.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task FindExecutable_PrefersTheConfiguredPathAndRejectsAMissingFile()
+    {
+        var binary = FakeBinary("exit /b 0", "exit 0");
+        var previous = Environment.GetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable, binary);
+            Assert.Equal(binary, await LightpandaBrowserSession.FindExecutableAsync(TestContext.Current.CancellationToken));
+
+            Environment.SetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable, binary + ".missing");
+            var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => LightpandaBrowserSession.FindExecutableAsync(TestContext.Current.CancellationToken));
+            Assert.Contains(LightpandaBrowserSession.ExecutablePathVariable, failure.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(LightpandaBrowserSession.ExecutablePathVariable, previous);
+        }
+    }
+
+    // A script stands in for the binary: Lightpanda is a native executable that is never downloaded in tests.
+    private string FakeBinary(string windowsScript, string unixScript)
+    {
+        var path = Path.Combine(_directory, OperatingSystem.IsWindows() ? "lightpanda.cmd" : "lightpanda");
+        File.WriteAllText(path, OperatingSystem.IsWindows() ? $"@echo off\r\n{windowsScript}\r\n" : $"#!/bin/sh\n{unixScript}\n");
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        return path;
+    }
+
+    private static HttpListener Serve(int port, string versionJson)
+    {
+        var listener = new HttpListener();
+        listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        listener.Start();
+        _ = Task.Run(async () =>
+        {
+            while (listener.IsListening)
+            {
+                try
+                {
+                    var context = await listener.GetContextAsync();
+                    var body = System.Text.Encoding.UTF8.GetBytes(versionJson);
+                    await context.Response.OutputStream.WriteAsync(body);
+                    context.Response.Close();
+                }
+                catch (Exception exception) when (exception is HttpListenerException or ObjectDisposedException or InvalidOperationException)
+                {
+                    return;
+                }
+            }
+        });
+        return listener;
+    }
+}

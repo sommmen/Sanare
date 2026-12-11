@@ -1,0 +1,8 @@
+{
+  "assets": {
+    "x86_64-linux": { "version": "1.0.8", "sha256": "7352e539aa1e2f86355a1e29f07c93f39567302f183f0bc2ec36ffc6f1792eaa" },
+    "aarch64-linux": { "version": "1.0.8", "sha256": "9f43f78b8737c4ac37b031a48b2943a9d81680a2c54bdca91d3db21517a981c8" },
+    "x86_64-macos": { "version": "1.0.8", "sha256": "33569afbbd53eeea26f883abdc8e5de454620e2f84ed3fac43fcfd88dcf6ea00" },
+    "aarch64-macos": { "version": "1.0.8", "sha256": "578eb55965017feace732b29dbdab4071cddaadb2b6c45e38a0b86421044f774" }
+  }
+}

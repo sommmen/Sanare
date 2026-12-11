@@ -10,8 +10,10 @@ namespace Sanare.Core.Scripting;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Only a challenge escalates. A 429, 403 or 5xx status, a script error, a timeout and bad output end the run as they would
-/// without escalation, because another browser would meet the same thing. Each backend is tried at most once per run, in
+/// Only a challenge escalates, with one exception: <see cref="BrowserBackend.Lightpanda"/>, which has no rendering engine, also
+/// escalates when the script fails there with a script error, a timeout or bad or empty output, because a real browser may render
+/// the page it could not. On any other backend a 429, 403 or 5xx status, a script error, a timeout and bad output end the run as
+/// they would without escalation, because another browser would meet the same thing. Each backend is tried at most once per run, in
 /// order, so a run costs at most one escalation step per backend and never loops; when the last backend is challenged
 /// too, the run ends as <see cref="ScriptFailure.Throttled"/>. A backend that cannot be started is skipped.
 /// </para>
@@ -122,10 +124,12 @@ public sealed class EscalatingScriptRunner : IScriptRunner
 
         var failures = new List<Exception>();
         ScriptBrokenException? challenge = null;
+        ScriptBrokenException? lightpandaFailure = null;
         var challenged = new List<BrowserBackend>();
         var escalationRecorded = false;
-        foreach (var backend in _order)
+        for (var position = 0; position < _order.Count; position++)
         {
+            var backend = _order[position];
             IScriptRunner runner;
             try
             {
@@ -165,6 +169,17 @@ public sealed class EscalatingScriptRunner : IScriptRunner
                 escalationRecorded = false;
                 challenged.Add(backend);
             }
+            catch (ScriptBrokenException exception) when (EscalatesFromLightpanda(backend, exception) && position < _order.Count - 1)
+            {
+                lightpandaFailure = exception;
+                challenge = previous;
+            }
+        }
+
+        if (challenge is null && lightpandaFailure is not null)
+        {
+            // No later backend could run, so the page's own failure is the answer, not a list of skipped backends.
+            throw lightpandaFailure;
         }
 
         if (challenge is not null)
@@ -216,6 +231,12 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             throw new AggregateException(failures);
         }
     }
+
+    // Lightpanda has no rendering engine, so a page that needs one breaks the script or leaves its fields empty. Another browser
+    // may well render it; a compile error, a plain 429, 403 or 5xx and a challenge handled above would end the same way anywhere.
+    internal static bool EscalatesFromLightpanda(BrowserBackend backend, ScriptBrokenException exception) =>
+        backend == BrowserBackend.Lightpanda
+        && exception is { Challenged: false, Failure: ScriptFailure.Runtime or ScriptFailure.Timeout or ScriptFailure.InvalidOutput or ScriptFailure.NoData or ScriptFailure.RequiredFieldEmpty };
 
     private static async Task<IScriptRunner> LaunchedAsync(
         BrowserBackend backend,
