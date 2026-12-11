@@ -6,6 +6,7 @@ namespace Sanare.Core.Tests.Integration.Browser;
 /// Installs a small package into a Python environment created by a uv that Sanare downloads. Opt in with
 /// <c>SANARE_TEST_UV=1</c>: it downloads the pinned uv release and a managed CPython, so it needs network access.
 /// </summary>
+[CollectionDefinition(nameof(UvInstallTests), DisableParallelization = true)]
 [Collection(nameof(UvInstallTests))]
 public class UvInstallTests
 {
