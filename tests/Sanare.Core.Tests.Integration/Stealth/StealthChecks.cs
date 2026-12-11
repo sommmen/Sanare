@@ -42,7 +42,14 @@ public class StealthChecks
         var results = new List<BackendResult>();
         foreach (var backend in new[] { BrowserBackend.CloakBrowser, BrowserBackend.Scrapling, BrowserBackend.Camoufox })
         {
-            results.Add(await CheckAsync(backend, root, ct));
+            try
+            {
+                results.Add(await CheckAsync(backend, root, ct));
+            }
+            catch (Exception exception) when (exception is not OperationCanceledException)
+            {
+                results.Add(new BackendResult(backend.ToString(), PinsOf(backend, root), $"failed: {exception.Message}", []));
+            }
         }
 
         var output = Environment.GetEnvironmentVariable(OutputVariable) is { Length: > 0 } custom ? custom : Path.Combine(root, ".a", "stealth");
@@ -112,6 +119,10 @@ public class StealthChecks
         catch (ScriptBrokenException exception)
         {
             verdict = StealthVerdicts.Unreadable($"{exception.Failure}: {exception.Message}");
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            verdict = StealthVerdicts.Unreadable($"{exception.GetType().Name}: {exception.Message}");
         }
 
         return new PageResult(page.Id, page.Url, verdict.Outcome, verdict.Detail);
