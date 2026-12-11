@@ -48,7 +48,7 @@ public class StealthChecks
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
-                results.Add(new BackendResult(backend.ToString(), PinsOf(backend, root), $"failed: {exception.Message}", []));
+                results.Add(new BackendResult(backend.ToString(), new Dictionary<string, string>(), $"failed: {exception.Message}", []));
             }
         }
 
