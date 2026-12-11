@@ -12,7 +12,14 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, IScriptRunner runner)
+/// <param name="agents">Creates the agent.</param>
+/// <param name="browser">The browser the agent inspects pages with.</param>
+/// <param name="runner">Runs the agent's drafts.</param>
+/// <param name="sessions">
+/// Where each run's transcript is written, see <see cref="SessionLog"/>; <see langword="null"/> records nothing when the author is used
+/// on its own, and a <see cref="ScriptedExtractor"/> then records next to its <see cref="ScriptStore"/>. Pass <see cref="SessionLog.None"/> to record nothing there too.
+/// </param>
+public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, IScriptRunner runner, SessionLog? sessions = null)
 {
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";
@@ -27,6 +34,9 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         }
         """);
 
+    /// <summary>Gets where each run's transcript is written, or <see langword="null"/> when none was given.</summary>
+    public SessionLog? Sessions { get; } = sessions;
+
     /// <summary>Writes and verifies a script that extracts <paramref name="schema"/> from <paramref name="url"/>.</summary>
     /// <param name="url">The page the script must extract from.</param>
     /// <param name="schema">
@@ -36,14 +46,14 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
     /// <param name="previousFailure">Why the previous script for this page broke, when repairing one.</param>
     /// <param name="previousScript">The script that broke, when repairing one; the agent patches it instead of starting over.</param>
     /// <param name="cancellationToken">Cancels authoring.</param>
-    /// <exception cref="ScriptAuthoringException">The agent finished without submitting a working script.</exception>
+    /// <exception cref="ScriptAuthoringException">The agent finished without submitting a working script; <see cref="ScriptAuthoringException.SessionId"/> names the run's transcript.</exception>
     public Task<AuthoredScript> AuthorAsync(
         Uri url,
         JsonElement schema,
         string? previousFailure = null,
         string? previousScript = null,
         CancellationToken cancellationToken = default) =>
-        AuthorAsync(url, schema, previousFailure, previousScript, decayedPaths: null, cancellationToken);
+        AuthorAsync(url, schema, previousFailure, previousScript, decayedPaths: null, cancellationToken, qualityRules: null, fallbackSessions: null);
 
     internal async Task<AuthoredScript> AuthorAsync(
         Uri url,
@@ -52,10 +62,54 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         string? previousScript,
         IReadOnlyList<DecayedPath>? decayedPaths,
         CancellationToken cancellationToken,
-        QualityRules? qualityRules = null)
+        QualityRules? qualityRules = null,
+        SessionLog? fallbackSessions = null)
     {
         ArgumentNullException.ThrowIfNull(url);
 
+        var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, agents.Model, previousFailure);
+        var outcome = SessionTranscript.OutcomeFailed;
+        string? error = null;
+        try
+        {
+            var authored = await AuthorCoreAsync(transcript, url, schema, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
+            outcome = SessionTranscript.OutcomeAccepted;
+            return authored;
+        }
+        catch (OperationCanceledException exception)
+        {
+            outcome = SessionTranscript.OutcomeCancelled;
+            error = exception.Message;
+            throw;
+        }
+        catch (Exception exception)
+        {
+            error = exception.Message;
+            throw;
+        }
+        finally
+        {
+            try
+            {
+                transcript.End(outcome, error);
+            }
+            finally
+            {
+                transcript.Dispose();
+            }
+        }
+    }
+
+    private async Task<AuthoredScript> AuthorCoreAsync(
+        SessionTranscript transcript,
+        Uri url,
+        JsonElement schema,
+        string? previousFailure,
+        string? previousScript,
+        IReadOnlyList<DecayedPath>? decayedPaths,
+        QualityRules? qualityRules,
+        CancellationToken cancellationToken)
+    {
         AuthoredScript? accepted = null;
         string? lastRejection = null;
         ScriptBrokenException? blocked = null;
@@ -136,13 +190,15 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             Instructions,
             mcpServers,
             [
-                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, RunDraftAsync),
-                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", ScriptParameters, SubmitAsync),
+                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, Recorded(transcript, RunToolName, RunDraftAsync)),
+                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", ScriptParameters, Recorded(transcript, SubmitToolName, SubmitAsync)),
             ],
             cancellationToken).ConfigureAwait(false);
 
-        var response = await agent.RunAsync(BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths), cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths);
+        transcript.Prompt(prompt);
+        var response = await agent.RunAsync(prompt, cancellationToken: cancellationToken).ConfigureAwait(false);
+        transcript.RecordResponse(response, [RunToolName, SubmitToolName]);
 
         if (accepted is null && blocked is not null)
         {
@@ -152,9 +208,44 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         return accepted is null
             ? throw new ScriptAuthoringException(
                 $"The agent did not submit a working script for {url}. Last response: {response.Text}",
-                lastRejection)
-            : accepted with { Usage = response.Usage };
+                lastRejection,
+                transcript.Id)
+            : accepted with { Usage = response.Usage, SessionId = transcript.Id };
     }
+
+    private static Func<JsonElement, CancellationToken, Task<string>> Recorded(
+        SessionTranscript transcript,
+        string tool,
+        Func<JsonElement, CancellationToken, Task<string>> handle) =>
+        async (arguments, cancellationToken) =>
+        {
+            transcript.ToolCall(tool, arguments, SessionTranscript.SourceHost);
+            var started = transcript.Now();
+            string result;
+            try
+            {
+                result = await handle(arguments, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception)
+            {
+                transcript.ToolResult(
+                    tool,
+                    exception.Message,
+                    exception is OperationCanceledException ? SessionTranscript.ToolCancelled : SessionTranscript.ToolFailed,
+                    transcript.ElapsedMs(started),
+                    SessionTranscript.SourceHost);
+                throw;
+            }
+
+            var outcome = SessionTranscript.ToolOutcome(result);
+            transcript.ToolResult(tool, result, outcome, transcript.ElapsedMs(started), SessionTranscript.SourceHost);
+            if (TryGetScript(arguments, out var script))
+            {
+                transcript.Draft(tool, script, result == "accepted" ? "accepted" : outcome);
+            }
+
+            return result;
+        };
 
     private static string BlockedMessage(ScriptBrokenException exception) =>
         $"blocked ({exception.Failure}): {exception.Message} This is the site rate limiting or blocking requests, not a problem with the script; stop and do not rewrite it.";
@@ -326,18 +417,23 @@ internal sealed record DecayedPath(string Path, string? ReferenceUrl);
 /// <param name="SampleData">The data the script extracted when it was accepted.</param>
 /// <param name="Usage">The model usage of the authoring run, when the harness reports it.</param>
 /// <param name="Backend">The browser backend that served the page when the script was accepted.</param>
-public sealed record AuthoredScript(string Script, JsonElement SampleData, UsageDetails? Usage = null, BrowserBackend? Backend = null);
+/// <param name="SessionId">The id of the authoring run, which names its transcript and is stored in the script's commit; see <see cref="SessionLog"/>.</param>
+public sealed record AuthoredScript(string Script, JsonElement SampleData, UsageDetails? Usage = null, BrowserBackend? Backend = null, string? SessionId = null);
 
 /// <summary>Thrown when the agent finishes without submitting a script that works.</summary>
 public sealed class ScriptAuthoringException : InvalidOperationException
 {
     /// <summary>Initializes a new instance of the <see cref="ScriptAuthoringException"/> class.</summary>
-    public ScriptAuthoringException(string message, string? lastRejection = null)
+    public ScriptAuthoringException(string message, string? lastRejection = null, string? sessionId = null)
         : base(message)
     {
         LastRejection = lastRejection;
+        SessionId = sessionId;
     }
 
     /// <summary>Gets why the agent's last submission was rejected, if it submitted one.</summary>
     public string? LastRejection { get; }
+
+    /// <summary>Gets the id of the failed run, which names its transcript when one was recorded; see <see cref="SessionLog"/>.</summary>
+    public string? SessionId { get; }
 }
