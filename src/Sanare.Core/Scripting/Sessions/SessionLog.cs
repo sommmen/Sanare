@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -13,6 +14,8 @@ namespace Sanare.Core.Scripting;
 public sealed class SessionLog
 {
     private const string Extension = ".jsonl";
+
+    private static readonly ConcurrentDictionary<string, WeakReference<FileStream>> Active = new(StringComparer.Ordinal);
 
     private readonly TimeProvider _time;
 
@@ -104,6 +107,7 @@ public sealed class SessionLog
             return new SessionTranscript(id, stream: null, Options, _time, started);
         }
 
+        Track(stream);
         var transcript = new SessionTranscript(id, stream, Options, _time, started);
         transcript.WriteStart(url, schema, model, reason);
         return transcript;
@@ -113,15 +117,47 @@ public sealed class SessionLog
     private void Retain(int keep)
     {
         var files = System.IO.Directory.EnumerateFiles(Directory!, "*" + Extension).Order(StringComparer.Ordinal).ToList();
-        foreach (var file in files.Take(Math.Max(0, files.Count - keep)))
+        var excess = files.Count - keep;
+        foreach (var file in files)
         {
-            TryDelete(file);
+            if (excess <= 0)
+            {
+                break;
+            }
+
+            if (TryDelete(file))
+            {
+                excess--;
+            }
         }
     }
 
-    // A transcript still being written is held open and cannot be deleted on Windows; it is simply kept.
+    private static void Track(FileStream stream) => Active[stream.Name] = new WeakReference<FileStream>(stream);
+
+    private static bool IsActive(string file)
+    {
+        if (!Active.TryGetValue(file, out var weak))
+        {
+            return false;
+        }
+
+        if (weak.TryGetTarget(out var stream) && stream.CanWrite)
+        {
+            return true;
+        }
+
+        Active.TryRemove(file, out _);
+        return false;
+    }
+
+    // Unix unlinks an open file without complaint, so a transcript still being written is skipped explicitly; Windows refuses the delete anyway.
     private static bool TryDelete(string file)
     {
+        if (IsActive(file))
+        {
+            return false;
+        }
+
         try
         {
             File.Delete(file);
