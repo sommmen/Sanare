@@ -43,6 +43,7 @@ internal sealed class PacedCdpConnection(WebSocket client, WebSocket upstream, H
     private readonly SemaphoreSlim _clientSend = new(1, 1);
     private readonly SemaphoreSlim _upstreamSend = new(1, 1);
     private readonly ConcurrentDictionary<string, string> _pacedTargets = new();
+    private readonly ConcurrentDictionary<string, string> _pageSessions = new();
     private readonly ConcurrentDictionary<Task, byte> _held = new();
     private long _nextId = FirstOwnId;
 
@@ -167,7 +168,7 @@ internal sealed class PacedCdpConnection(WebSocket client, WebSocket upstream, H
             case "Target.detachedFromTarget":
                 using (var detached = JsonDocument.Parse(message, DeepDocument))
                 {
-                    ForgetSession(detached.RootElement);
+                    await ForgetSessionAsync(detached.RootElement, cancellationToken).ConfigureAwait(false);
                 }
 
                 return true;
@@ -221,32 +222,50 @@ internal sealed class PacedCdpConnection(WebSocket client, WebSocket upstream, H
             || sessionId == "STARTUP"
             || !parameters.TryGetProperty("targetInfo", out var info)
             || info.GetProperty("type").GetString() != "page"
-            || info.GetProperty("targetId").GetString() is not { } targetId
-            || !_pacedTargets.TryAdd(targetId, sessionId))
+            || info.GetProperty("targetId").GetString() is not { } targetId)
+        {
+            return;
+        }
+
+        _pageSessions[sessionId] = targetId;
+        if (!_pacedTargets.TryAdd(targetId, sessionId))
         {
             return;
         }
 
         // Sent before the event reaches the client, so no command of the client can navigate the page unpaced.
-        await SendCommandAsync("Fetch.enable", sessionId, new JsonObject
+        await EnableFetchAsync(sessionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private Task EnableFetchAsync(string sessionId, CancellationToken cancellationToken) =>
+        SendCommandAsync("Fetch.enable", sessionId, new JsonObject
         {
             ["patterns"] = new JsonArray(
                 new JsonObject { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Request" },
                 new JsonObject { ["urlPattern"] = "*", ["resourceType"] = "Document", ["requestStage"] = "Response" }),
-        }, cancellationToken).ConfigureAwait(false);
-    }
+        }, cancellationToken);
 
-    // Detaching the session that enabled Fetch ends interception for the page, so a page another session still holds is paced again on its next attach.
-    private void ForgetSession(JsonElement root)
+    // Detaching the session that enabled Fetch ends interception for the page, so a session still attached to it takes over.
+    private async Task ForgetSessionAsync(JsonElement root, CancellationToken cancellationToken)
     {
-        if (root.TryGetProperty("params", out var parameters) && parameters.TryGetProperty("sessionId", out var session) && session.GetString() is { } sessionId)
+        if (!root.TryGetProperty("params", out var parameters) || !parameters.TryGetProperty("sessionId", out var session) || session.GetString() is not { } sessionId)
         {
-            foreach (var (targetId, owner) in _pacedTargets)
+            return;
+        }
+
+        _pageSessions.TryRemove(sessionId, out _);
+        foreach (var (targetId, owner) in _pacedTargets)
+        {
+            if (owner != sessionId)
             {
-                if (owner == sessionId)
-                {
-                    _pacedTargets.TryRemove(targetId, out _);
-                }
+                continue;
+            }
+
+            _pacedTargets.TryRemove(targetId, out _);
+            var survivor = _pageSessions.FirstOrDefault(page => page.Value == targetId).Key;
+            if (survivor is not null && _pacedTargets.TryAdd(targetId, survivor))
+            {
+                await EnableFetchAsync(survivor, cancellationToken).ConfigureAwait(false);
             }
         }
     }
