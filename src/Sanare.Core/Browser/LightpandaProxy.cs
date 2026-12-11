@@ -33,6 +33,8 @@ internal sealed class LightpandaProxy : IAsyncDisposable
     // Ids of the proxy's own commands: a client's ids are small counters, and a reply in this range is swallowed.
     private const long InjectedIdBase = 1_000_000_000;
 
+    private const int MaxMessageBytes = 64 * 1024 * 1024;
+
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(5) };
 
     private readonly HttpListener _listener = new();
@@ -136,7 +138,15 @@ internal sealed class LightpandaProxy : IAsyncDisposable
     {
         try
         {
-            using var request = new HttpRequestMessage(new HttpMethod(context.Request.HttpMethod), new Uri(_upstream, context.Request.Url!.PathAndQuery));
+            var target = context.Request.Url!;
+            if (!string.Equals(context.Request.HttpMethod, "GET", StringComparison.Ordinal)
+                || !target.AbsolutePath.StartsWith("/json", StringComparison.Ordinal))
+            {
+                TryRespond(context, 404);
+                return;
+            }
+
+            using var request = new HttpRequestMessage(HttpMethod.Get, new Uri($"{_upstream.GetLeftPart(UriPartial.Authority)}{target.PathAndQuery}"));
             using var response = await Http.SendAsync(request, _stop.Token).ConfigureAwait(false);
             var body = (await response.Content.ReadAsStringAsync(_stop.Token).ConfigureAwait(false))
                 .Replace(_upstream.Authority, Endpoint.Authority, StringComparison.Ordinal);
@@ -209,6 +219,11 @@ internal sealed class LightpandaProxy : IAsyncDisposable
             }
 
             message.Advance(result.Count);
+            if (message.WrittenCount > MaxMessageBytes)
+            {
+                throw new WebSocketException(WebSocketError.Faulted, "A CDP message exceeded the proxy size limit.");
+            }
+
             if (result.EndOfMessage)
             {
                 return (result.MessageType, message.WrittenMemory);
@@ -222,6 +237,7 @@ internal sealed class LightpandaProxy : IAsyncDisposable
         private readonly SemaphoreSlim _toClient = new(1, 1);
         private readonly SemaphoreSlim _toUpstream = new(1, 1);
         private readonly ConcurrentDictionary<long, byte> _pending = new();
+        private readonly ConcurrentDictionary<Task, byte> _handlers = new();
         private long _nextId = InjectedIdBase;
 
         public async Task RunAsync()
@@ -255,6 +271,14 @@ internal sealed class LightpandaProxy : IAsyncDisposable
             try
             {
                 await Task.WhenAll(fromClient, fromUpstream).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is not OutOfMemoryException)
+            {
+            }
+
+            try
+            {
+                await Task.WhenAll(_handlers.Keys).WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false);
             }
             catch (Exception exception) when (exception is not OutOfMemoryException)
             {
@@ -308,9 +332,8 @@ internal sealed class LightpandaProxy : IAsyncDisposable
         // Returns whether the proxy consumed the message, so it is not passed to the client.
         private async Task<bool> InspectAsync(ReadOnlyMemory<byte> data)
         {
-            var text = Encoding.UTF8.GetString(data.Span);
-            var paused = text.Contains("\"Fetch.requestPaused\"", StringComparison.Ordinal);
-            var attached = text.Contains("\"Target.attachedToTarget\"", StringComparison.Ordinal);
+            var paused = data.Span.IndexOf("\"Fetch.requestPaused\""u8) >= 0;
+            var attached = data.Span.IndexOf("\"Target.attachedToTarget\""u8) >= 0;
             if (!paused && !attached && _pending.IsEmpty)
             {
                 return false;
@@ -319,7 +342,7 @@ internal sealed class LightpandaProxy : IAsyncDisposable
             JsonDocument document;
             try
             {
-                document = JsonDocument.Parse(text);
+                document = JsonDocument.Parse(data);
             }
             catch (JsonException)
             {
@@ -337,10 +360,19 @@ internal sealed class LightpandaProxy : IAsyncDisposable
                 var method = root.TryGetProperty("method", out var name) ? name.GetString() : null;
                 var sessionId = root.TryGetProperty("sessionId", out var session) ? session.GetString() : null;
                 if (method == "Fetch.requestPaused" && root.TryGetProperty("params", out var parameters)
-                    && parameters.TryGetProperty("resourceType", out var type) && type.GetString() == "Document")
+                    && parameters.TryGetProperty("resourceType", out var type) && type.ValueKind == JsonValueKind.String && type.GetString() == "Document"
+                    && parameters.TryGetProperty("requestId", out var pausedId) && pausedId.ValueKind == JsonValueKind.String && pausedId.GetString() is { } requestId)
                 {
                     // The element is owned by the document, which is disposed here, so the handler works on its own copy.
-                    _ = HandlePausedAsync(sessionId, parameters.Clone());
+                    var handling = HandlePausedAsync(requestId, sessionId, parameters.Clone());
+                    _handlers[handling] = 0;
+                    _ = handling.ContinueWith(
+                        done =>
+                        {
+                            _handlers.TryRemove(done, out _);
+                            _ = done.Exception;
+                        },
+                        TaskScheduler.Default);
                     return true;
                 }
 
@@ -357,9 +389,8 @@ internal sealed class LightpandaProxy : IAsyncDisposable
             return false;
         }
 
-        private async Task HandlePausedAsync(string? sessionId, JsonElement paused)
+        private async Task HandlePausedAsync(string requestId, string? sessionId, JsonElement paused)
         {
-            var requestId = paused.GetProperty("requestId").GetString()!;
             try
             {
                 try
@@ -412,15 +443,14 @@ internal sealed class LightpandaProxy : IAsyncDisposable
         // Keeps a client's own interception working next to the proxy's, and stops its Fetch.disable from removing the proxy's.
         private static byte[]? Rewrite(ReadOnlyMemory<byte> data)
         {
-            var text = Encoding.UTF8.GetString(data.Span);
-            if (!text.Contains("\"Fetch.enable\"", StringComparison.Ordinal) && !text.Contains("\"Fetch.disable\"", StringComparison.Ordinal))
+            if (data.Span.IndexOf("\"Fetch.enable\""u8) < 0 && data.Span.IndexOf("\"Fetch.disable\""u8) < 0)
             {
                 return null;
             }
 
             try
             {
-                if (JsonNode.Parse(text) is not JsonObject command)
+                if (JsonNode.Parse(data.Span) is not JsonObject command)
                 {
                     return null;
                 }
