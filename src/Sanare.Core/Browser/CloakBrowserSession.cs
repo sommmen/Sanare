@@ -24,6 +24,7 @@ public sealed class CloakBrowserSession : IBrowserSession
     private static readonly TimeSpan SeatRetryInterval = TimeSpan.FromSeconds(5);
 
     private readonly CloakBrowserHandle _browser;
+    private volatile bool _disposed;
 
     private CloakBrowserSession(CloakBrowserHandle browser, int cdpPort)
     {
@@ -48,6 +49,8 @@ public sealed class CloakBrowserSession : IBrowserSession
 
     /// <inheritdoc />
     public Uri Endpoint => DevTools.Endpoint(CdpPort);
+
+    internal bool IsAlive => !_disposed && _browser.Browser.IsConnected;
 
     /// <summary>Launches CloakBrowser with a DevTools endpoint on a free loopback port.</summary>
     /// <param name="headless">Whether to run without a window.</param>
@@ -156,6 +159,7 @@ public sealed class CloakBrowserSession : IBrowserSession
     /// <summary>Closes the browser, releasing the CloakBrowser session.</summary>
     public async ValueTask DisposeAsync()
     {
+        _disposed = true;
         if (Throttle is not null)
         {
             await Throttle.DisposeAsync().ConfigureAwait(false);

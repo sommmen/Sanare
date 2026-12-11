@@ -88,6 +88,18 @@ internal static class BrowserProcess
         throw new InvalidOperationException($"Timed out waiting until {description}.");
     }
 
+    public static bool IsRunning(Process process)
+    {
+        try
+        {
+            return !process.HasExited;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Kills the process tree and deletes its profile directory.</summary>
     public static async Task StopAsync(Process process, string profileDir)
     {
