@@ -206,7 +206,7 @@ public sealed class LightpandaProxyTests
         await proxy.DisposeAsync();
 
         var buffer = new byte[16];
-        var closed = false;
+        bool closed;
         try
         {
             closed = (await client.ReceiveAsync(buffer, ct)).MessageType == WebSocketMessageType.Close;
