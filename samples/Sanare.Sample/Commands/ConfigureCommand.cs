@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Text.Json;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 
@@ -98,9 +97,9 @@ internal static class ConfigureCommand
         _ => "application/octet-stream",
     };
 
+    // ReSharper disable NotAccessedPositionalProperty.Local - read reflectively by SchemaJson and ScriptInputs
     private sealed record ConfiguratorInputs(string Size);
 
-    // ReSharper disable NotAccessedPositionalProperty.Local - read reflectively by SchemaJson
     private sealed record ConfiguratorResult(
         [property: Description("The size the page was configured for, as the option's value attribute, such as 'S'.")] string Size,
         [property: Description("The price text the page shows for that size, such as '€ 19.00'.")] string Price,

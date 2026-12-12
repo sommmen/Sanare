@@ -161,7 +161,7 @@ internal static class ScriptInputSignature
             candidate = current;
         }
 
-        if (value.TryGetInt64(out var whole) && candidate == Math.Truncate(candidate))
+        if (value.TryGetInt64(out var whole) && double.IsInteger(candidate))
         {
             writer.WriteNumberValue(whole + (long)(candidate - current));
         }
