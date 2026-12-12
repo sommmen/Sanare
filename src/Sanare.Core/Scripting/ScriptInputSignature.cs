@@ -239,7 +239,8 @@ internal static class ScriptInputSignature
             case JsonValueKind.Number:
                 if (decimal.TryParse(element.GetRawText(), NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
                 {
-                    writer.WriteNumberValue(number);
+                    // Strip trailing zeros so 1, 1.0 and 1e0 share one canonical spelling.
+                    writer.WriteNumberValue(number / 1.000000000000000000000000000000000m);
                 }
                 else
                 {
