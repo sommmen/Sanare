@@ -1,8 +1,12 @@
 using System.Diagnostics;
+using System.Text.Json;
 using LibGit2Sharp;
 using Microsoft.Extensions.Time.Testing;
+using Sanare.Core.Agents;
+using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
+using Sanare.Core.Tests.Support;
 
 namespace Sanare.Core.Tests.Unit.Scripting;
 
@@ -485,6 +489,145 @@ public sealed class ScriptStoreTests : IDisposable
         Assert.Equal(expected * 2, repository.Head.Tip.Tree.Count);
         Assert.False(repository.RetrieveStatus().IsDirty);
     }
+
+    [Fact]
+    public void FileName_WithoutInputsKeepsTheNameScriptsHadBeforeInputsExisted()
+    {
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"name":{"type":"string"}}}""");
+
+        Assert.Equal("shop-example-products-widget-19ebdc0dd2fd.csx", ScriptStore.FileName(_url, schema));
+        Assert.Equal(ScriptStore.FileName(_url, schema), ScriptStore.FileName(_url, schema, null, ScriptInputSignature.For(ScriptInputs.None)));
+        Assert.Equal(ScriptStore.FileName(_url, schema), ScriptStore.FileName(_url, schema, null, ScriptInputSignature.For(null)));
+    }
+
+    [Fact]
+    public void FileName_IsTheSameForDifferentValuesOfOneShape()
+    {
+        var schema = SchemaJson.Create<Product>();
+
+        Assert.Equal(Name(schema, ScriptInputs.From(new { size = "S" })), Name(schema, ScriptInputs.From(new { size = "L" })));
+        Assert.Equal(Name(schema, ScriptInputs.From(new { width = 10 })), Name(schema, ScriptInputs.From(new { width = 10.5 })));
+    }
+
+    [Fact]
+    public void FileName_IgnoresTheKindOfScalarValueAndWhetherAnArrayHasItems()
+    {
+        var schema = SchemaJson.Create<Product>();
+
+        Assert.Equal(Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":null}"""))), Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":"x"}"""))));
+        Assert.Equal(Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":[]}"""))), Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":["x"]}"""))));
+        Assert.Equal(Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":1}"""))), Name(schema, new ScriptInputs(SchemaJson.Parse("""{"a":"1"}"""))));
+        Assert.Equal(Name(schema, new ScriptInputs(SchemaJson.Parse("""{"o":{"a":null}}"""))), Name(schema, new ScriptInputs(SchemaJson.Parse("""{"o":{"a":true}}"""))));
+        Assert.NotEqual(Name(schema, new ScriptInputs(SchemaJson.Parse("""{"o":{"a":1}}"""))), Name(schema, new ScriptInputs(SchemaJson.Parse("""{"o":{"b":1}}"""))));
+    }
+
+    [Fact]
+    public void FileName_KeysAnExplicitInputSchemaOnItsFullText()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var values = SchemaJson.Parse("""{"a":"x"}""");
+
+        Assert.NotEqual(
+            Name(schema, new ScriptInputs(values, SchemaJson.Parse("""{"type":"object","properties":{"a":{"type":"string"}}}"""))),
+            Name(schema, new ScriptInputs(values, SchemaJson.Parse("""{"type":"object","properties":{"a":{"type":"number"}}}"""))));
+    }
+
+    [Fact]
+    public void FindAndGetHealth_BindUnambiguouslyWhenTheInputsArgumentIsNull()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var browser = new ExternalBrowserSession(new Uri("http://127.0.0.1:1"));
+        var runner = new PlaywrightScriptRunner(browser);
+        var extractor = new ScriptedExtractor(new ExtractionScriptAuthor(new ChatClientAgentFactory(new ScriptedChatClient()), browser, runner), runner, _store);
+
+        Assert.Null(_store.Find(_url, schema, null));
+        Assert.NotNull(extractor.GetHealth(_url, schema, null));
+        Assert.Null(_store.Find(_url, schema, ScriptInputs.From(new { size = "S" }), null));
+    }
+
+    [Fact]
+    public void FileName_DiffersFromTheNameWithoutInputsAndForADifferentValueShape()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var size = Name(schema, ScriptInputs.From(new { size = "S" }));
+
+        Assert.NotEqual(ScriptStore.FileName(_url, schema), size);
+        Assert.NotEqual(size, Name(schema, ScriptInputs.From(new { colour = "S" })));
+    }
+
+    [Fact]
+    public void FileName_DiffersForDifferentFileInputNamesButNotFileBytesOrNames()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var empty = ScriptInputs.None.Values;
+        var drawing = new ScriptInputs(empty) { Files = { ["drawing"] = new ScriptFile("a.pdf", "application/pdf", [1, 2]) } };
+        var sameInput = new ScriptInputs(empty) { Files = { ["drawing"] = new ScriptFile("b.pdf", "application/pdf", [9]) } };
+        var other = new ScriptInputs(empty) { Files = { ["logo"] = new ScriptFile("a.pdf", "application/pdf", [1, 2]) } };
+
+        Assert.Equal(Name(schema, drawing), Name(schema, sameInput));
+        Assert.NotEqual(Name(schema, drawing), Name(schema, other));
+    }
+
+    [Fact]
+    public void FileName_IgnoresPropertyOrderInAnExplicitInputSchema()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var values = SchemaJson.Parse("""{"size":"S","qty":1}""");
+        var first = new ScriptInputs(values, SchemaJson.Parse("""{"type":"object","properties":{"size":{"type":"string"},"qty":{"type":"integer"}}}"""));
+        var second = new ScriptInputs(values, SchemaJson.Parse("""{ "properties":{"qty":{"type":"integer"},"size":{"type":"string"}}, "type":"object" }"""));
+
+        Assert.Equal(Name(schema, first), Name(schema, second));
+    }
+
+    [Fact]
+    public void Save_WithInputsStoresADifferentScriptThanWithout_AndFindReachesItByTheSameShape()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var plain = _store.Save(_url, schema, "return \"plain\";");
+        var configured = _store.Save(_url, schema, "return \"configured\";", null, null, null, ScriptInputs.From(new { size = "S" }));
+
+        Assert.NotEqual(plain.Path, configured.Path);
+        Assert.Equal("return \"plain\";", _store.Find(_url, schema)?.Script);
+        Assert.Equal("return \"configured\";", _store.Find(_url, schema, ScriptInputs.From(new { size = "L" }), null)?.Script);
+        Assert.Null(_store.Find(_url, schema, ScriptInputs.From(new { colour = "S" }), null));
+        Assert.Equal(2, _store.List().Count);
+    }
+
+    [Fact]
+    public void Save_WithoutInputsWritesMetadataWithoutAnInputSchema()
+    {
+        var saved = _store.Save(_url, SchemaJson.Create<Product>(), "return \"{}\";");
+
+        Assert.DoesNotContain("inputSchema", File.ReadAllText(Path.ChangeExtension(saved.Path, ".json")), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Save_WithInputsRecordsTheInputShapeButNeverTheValuesOrFileBytes()
+    {
+        var inputs = new ScriptInputs(SchemaJson.Parse("""{"size":"secret-value"}""")) { Files = { ["drawing"] = new ScriptFile("a.pdf", "application/pdf", [1, 2]) } };
+
+        var saved = _store.Save(_url, SchemaJson.Create<Product>(), "return \"{}\";", null, null, null, inputs);
+
+        var metadata = File.ReadAllText(Path.ChangeExtension(saved.Path, ".json"));
+        Assert.Contains("inputSchema", metadata, StringComparison.Ordinal);
+        Assert.Contains("drawing", metadata, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-value", metadata, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RecordVerificationAndHistory_UseTheInputKey()
+    {
+        var schema = SchemaJson.Create<Product>();
+        var inputs = ScriptInputs.From(new { size = "S" });
+        _store.Save(_url, schema, "return \"{}\";", null, null, null, inputs);
+        _time.Advance(TimeSpan.FromDays(2));
+
+        Assert.True(_store.RecordVerification(_url, schema, inputs, null));
+        Assert.Equal(2, _store.History(_url, schema, inputs, null).Count);
+        Assert.Empty(_store.History(_url, schema));
+    }
+
+    private string Name(JsonElement schema, ScriptInputs inputs) => ScriptStore.FileName(_url, schema, null, ScriptInputSignature.For(inputs));
 
     private static void ForceDelete(string directory)
     {

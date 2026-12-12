@@ -4,6 +4,7 @@ using Microsoft.Extensions.AI;
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
+using Sanare.ScriptHost;
 
 namespace Sanare.Core.Scripting;
 
@@ -29,6 +30,17 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
           "type": "object",
           "properties": {
             "script": { "type": "string", "description": "The complete C# script body." }
+          },
+          "required": ["script"]
+        }
+        """);
+
+    private static readonly JsonElement SubmitParameters = SchemaJson.Parse("""
+        {
+          "type": "object",
+          "properties": {
+            "script": { "type": "string", "description": "The complete C# script body." },
+            "alternate_inputs": { "type": "object", "description": "Only when the page was given inputs: other valid input values you saw on the page that change the result. The script is run again with them and must return different data." }
           },
           "required": ["script"]
         }
@@ -63,16 +75,22 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         IReadOnlyList<DecayedPath>? decayedPaths,
         CancellationToken cancellationToken,
         QualityRules? qualityRules = null,
-        SessionLog? fallbackSessions = null)
+        SessionLog? fallbackSessions = null,
+        ScriptInputs? inputs = null)
     {
         ArgumentNullException.ThrowIfNull(url);
+        inputs?.Validate();
+        if (inputs is { IsEmpty: true })
+        {
+            inputs = null;
+        }
 
-        var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, agents.Model, previousFailure);
+        var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, agents.Model, previousFailure, inputs);
         var outcome = SessionTranscript.OutcomeFailed;
         string? error = null;
         try
         {
-            var authored = await AuthorCoreAsync(transcript, url, schema, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
+            var authored = await AuthorCoreAsync(transcript, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
             outcome = SessionTranscript.OutcomeAccepted;
             return authored;
         }
@@ -104,6 +122,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         SessionTranscript transcript,
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         string? previousFailure,
         string? previousScript,
         IReadOnlyList<DecayedPath>? decayedPaths,
@@ -123,9 +142,9 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
             try
             {
-                var data = (await runner.RunScriptAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false)).Data;
+                var data = (await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false)).Data;
                 blocked = null;
-                return await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
+                return await CheckDecayedAsync(script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
                     : $"ok: the script returned {data.GetRawText()}";
             }
@@ -153,14 +172,24 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
                 return lastRejection = "rejected: pass the script as the 'script' argument.";
             }
 
+            if (inputs is not null && MissingInputRead(script, inputs) is { } unread)
+            {
+                return lastRejection = $"rejected: {unread} Fix the script and submit again.";
+            }
+
             try
             {
-                var run = await runner.RunScriptAsync(script, url, schema, timeout: null, ct).ConfigureAwait(false);
+                var run = await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false);
                 var data = run.Data;
                 blocked = null;
-                if (await CheckDecayedAsync(script, url, schema, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
+                if (await CheckDecayedAsync(script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
+                }
+
+                if (inputs is { HasValues: true } && await CheckSecondSampleAsync(script, url, schema, inputs, data, AlternateInputs(arguments), ct).ConfigureAwait(false) is { } unchanged)
+                {
+                    return lastRejection = $"rejected: {unchanged} Fix the script and submit again.";
                 }
 
                 accepted = new AuthoredScript(script, data, Backend: run.Backend);
@@ -191,11 +220,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             mcpServers,
             [
                 new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, Recorded(transcript, RunToolName, RunDraftAsync)),
-                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", ScriptParameters, Recorded(transcript, SubmitToolName, SubmitAsync)),
+                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", SubmitParameters, Recorded(transcript, SubmitToolName, SubmitAsync)),
             ],
             cancellationToken).ConfigureAwait(false);
 
-        var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths);
+        var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths, inputs);
         transcript.Prompt(prompt);
         var response = await agent.RunAsync(prompt, cancellationToken: cancellationToken).ConfigureAwait(false);
         transcript.RecordResponse(response, [RunToolName, SubmitToolName]);
@@ -258,6 +287,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         string script,
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         JsonElement currentData,
         IReadOnlyList<DecayedPath>? decayedPaths,
         QualityRules? qualityRules,
@@ -282,7 +312,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
                 try
                 {
-                    data = (await runner.RunScriptAsync(script, referenceUri, schema, timeout: null, cancellationToken).ConfigureAwait(false)).Data;
+                    data = (await runner.RunScriptAsync(script, referenceUri, schema, inputs, timeout: null, cancellationToken).ConfigureAwait(false)).Data;
                 }
                 catch (ScriptBrokenException)
                 {
@@ -325,11 +355,16 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         JsonElement schema,
         string? previousFailure,
         string? previousScript = null,
-        IReadOnlyList<DecayedPath>? decayedPaths = null)
+        IReadOnlyList<DecayedPath>? decayedPaths = null,
+        ScriptInputs? inputs = null)
     {
         var prompt =
             $"Write an extraction script for {url}.\n\n" +
             $"JSON Schema of the data the script must return:\n{schema.GetRawText()}\n";
+        if (inputs is { IsEmpty: false })
+        {
+            prompt += InputsPrompt(inputs);
+        }
 
         if (previousFailure is null)
         {
@@ -346,6 +381,83 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             : prompt +
               $"\nThe script that broke:\n{previousScript}\n\nPatch it: keep the parts that still work and change only what the page change or the failure requires. " +
               "Write a new script only when most of it no longer applies.\n";
+    }
+
+    private static string? MissingInputRead(string script, ScriptInputs inputs)
+    {
+        if (inputs.HasValues && !ScriptCompiler.ReadsGlobal(script, "Inputs"))
+        {
+            return "the script never reads Inputs; read every value from Inputs instead of hard-coding the values you see today.";
+        }
+
+        return inputs.Files.Count > 0 && !ScriptCompiler.ReadsGlobal(script, "Files")
+            ? $"the script never reads Files; attach the file input(s) {string.Join(", ", inputs.Files.Keys.Order(StringComparer.Ordinal).Select(name => $"'{name}'"))} with Files.AttachAsync(locator, name)."
+            : null;
+    }
+
+    private static JsonElement? AlternateInputs(JsonElement arguments) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty("alternate_inputs", out var alternate)
+        && alternate.ValueKind == JsonValueKind.Object
+            ? alternate.Clone()
+            : null;
+
+    // A script that ignores its inputs passes with the caller's values, so it is run again with other valid ones and must answer differently.
+    private async Task<string?> CheckSecondSampleAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        ScriptInputs inputs,
+        JsonElement firstData,
+        JsonElement? alternate,
+        CancellationToken cancellationToken)
+    {
+        var inputSchema = ScriptInputSignature.InputSchema(inputs);
+        var fromAgent = alternate is { } supplied
+            && !JsonElement.DeepEquals(supplied, inputs.Values)
+            && JsonSchemaChecker.Check(supplied, inputSchema).Count == 0;
+        var values = fromAgent ? alternate!.Value : ScriptInputSignature.Derive(inputs.Values, inputSchema);
+        if (JsonElement.DeepEquals(values, inputs.Values) || JsonSchemaChecker.Check(values, inputSchema).Count > 0)
+        {
+            return null;
+        }
+
+        var second = new ScriptInputs(values, inputs.Schema);
+        foreach (var (name, file) in inputs.Files)
+        {
+            second.Files[name] = file;
+        }
+
+        JsonElement secondData;
+        try
+        {
+            secondData = (await runner.RunScriptAsync(script, url, schema, second, timeout: null, cancellationToken).ConfigureAwait(false)).Data;
+        }
+        catch (ScriptBrokenException exception) when (exception.Failure != ScriptFailure.Throttled)
+        {
+            // A mechanically derived sample may simply not exist on the page, so only the agent's own values can reject the script.
+            return fromAgent
+                ? $"the script failed ({exception.Failure}) with your alternate_inputs {values.GetRawText()}: {exception.Message}"
+                : null;
+        }
+
+        return JsonElement.DeepEquals(firstData, secondData)
+            ? $"the script returned the same data for the inputs {inputs.Values.GetRawText()} and {values.GetRawText()}; read the values from Inputs so the result follows them. If these values do not change the page, pass alternate_inputs with values that do."
+            : null;
+    }
+
+    private static string InputsPrompt(ScriptInputs inputs)
+    {
+        var prompt =
+            "\nThe script is run with caller inputs, so one script must serve every valid value of them.\n" +
+            $"JSON Schema of the Inputs global:\n{ScriptInputSignature.InputSchema(inputs).GetRawText()}\n" +
+            $"Inputs for this run:\n{inputs.Values.GetRawText()}\n" +
+            "Read every value from Inputs, drive the page with it and never hard-code today's values. Pass alternate_inputs to submit_script with other valid values that change the result.\n";
+        return inputs.Files.Count == 0
+            ? prompt
+            : prompt +
+              "Files the caller provided, attached by name with Files.AttachAsync(locator, name):\n" +
+              string.Join('\n', inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => $"- {pair.Key}: {pair.Value.FileName}, {pair.Value.MimeType}, {pair.Value.Content.Length} bytes")) + "\n";
     }
 
     private static bool TryGetScript(JsonElement arguments, out string script)
@@ -374,6 +486,11 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
           CancellationToken CancellationToken
           ScriptHttp Http             - Http.GetJsonAsync(url) sends a GET (http or https only) and returns HttpJson with
                                         int Status and JsonElement Body; it shares the page's cookies
+          JsonElement Inputs          - the caller's input values, a JSON object ({} without inputs); read every value the
+                                        page depends on from here, never hard-code the values you see today
+          ScriptFiles Files           - the caller's files: Files.Names, and await Files.AttachAsync(Page.Locator("input[type=file]"), "name")
+                                        attaches one by name to a file input; Page.SetInputFilesAsync and every other file
+                                        or download API stay blocked
         Imported namespaces: System, System.Collections.Generic, System.Globalization, System.Linq, System.Text.Json,
         System.Text.RegularExpressions, System.Threading.Tasks, Microsoft.Playwright.
         The script must end by returning the result as a JSON string matching the schema, for example:

@@ -1,5 +1,7 @@
+using System.Text.Json;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
+using Sanare.Sample;
 
 namespace Sanare.Core.Tests.Integration.Scripting;
 
@@ -48,6 +50,44 @@ public class PlaywrightScriptRunnerTests
         var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
             () => runner.RunAsync(Script, site.Url, schema, cancellationToken: ct));
         Assert.Equal(ScriptFailure.NoData, broken.Failure);
+    }
+
+    [Fact]
+    public async Task RunScriptAsync_PassesInputsToTheScriptSoTwoValuesGiveTwoPricesFromOneScript()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"size":{"type":"string"},"price":{"type":"string"}},"required":["size","price"]}""");
+
+        var small = await runner.RunScriptAsync(ConfiguratorScripts.PriceForSize, site.Url, schema, ScriptInputs.From(new { size = "S" }), null, ct);
+        var large = await runner.RunScriptAsync(ConfiguratorScripts.PriceForSize, site.Url, schema, ScriptInputs.From(new { size = "L" }), null, ct);
+
+        Assert.Equal("€ 19.00", small.Data.GetProperty("price").GetString());
+        Assert.Equal("€ 39.00", large.Data.GetProperty("price").GetString());
+    }
+
+    [Fact]
+    public async Task RunScriptAsync_GivesAScriptWithoutInputsAnEmptyInputsObject()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+
+        var run = await runner.RunScriptAsync(
+            """return JsonSerializer.Serialize(new Dictionary<string, object?> { ["kind"] = Inputs.ValueKind.ToString(), ["count"] = Inputs.EnumerateObject().Count(), ["files"] = Files.Names.Count });""",
+            site.Url,
+            SchemaJson.Parse("""{"type":"object","properties":{"kind":{"type":"string"},"count":{"type":"integer"},"files":{"type":"integer"}}}"""),
+            null,
+            ct);
+
+        Assert.Equal("Object", run.Data.GetProperty("kind").GetString());
+        Assert.Equal(0, run.Data.GetProperty("count").GetInt32());
+        Assert.Equal(0, run.Data.GetProperty("files").GetInt32());
     }
 
     [Fact]

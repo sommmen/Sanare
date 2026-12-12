@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Playwright;
 
 namespace Sanare.ScriptHost;
@@ -5,8 +6,10 @@ namespace Sanare.ScriptHost;
 /// <summary>The globals an extraction script sees. Members are referenced directly, for example <c>Page.GotoAsync(Url)</c>.</summary>
 public sealed class ScriptGlobals
 {
-    internal ScriptGlobals(IPage page, string url, CancellationToken cancellationToken, ScriptHttp http)
+    internal ScriptGlobals(IPage page, string url, CancellationToken cancellationToken, ScriptHttp http, JsonElement inputs, ScriptFiles files)
     {
+        Inputs = inputs;
+        Files = files;
         Page = page;
         Url = url;
         CancellationToken = cancellationToken;
@@ -18,6 +21,12 @@ public sealed class ScriptGlobals
 
     /// <summary>Gets a fresh Playwright page in the stealth browser. The script navigates it itself.</summary>
     public IPage Page { get; }
+
+    /// <summary>Gets the values the caller passed with the extraction, a JSON object; <c>{}</c> without inputs.</summary>
+    public JsonElement Inputs { get; }
+
+    /// <summary>Gets the caller's files, which the script attaches to file inputs by name.</summary>
+    public ScriptFiles Files { get; }
 
     /// <summary>Gets the URL to extract from.</summary>
     public string Url { get; }

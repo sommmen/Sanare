@@ -48,7 +48,7 @@ internal sealed class SessionTranscript : IDisposable
 
     public long Now() => _time.GetTimestamp();
 
-    public void WriteStart(Uri url, JsonElement schema, string? model, string? reason) =>
+    public void WriteStart(Uri url, JsonElement schema, string? model, string? reason, ScriptInputs? inputs = null) =>
         Write("session", at: null, writer =>
         {
             writer.WriteString("id", Id);
@@ -58,6 +58,10 @@ internal sealed class SessionTranscript : IDisposable
             writer.WriteString("model", model);
             writer.WriteString("sanareVersion", SanareInfo.Version);
             writer.WriteString("reason", reason is null ? null : Truncate(reason));
+            if (inputs is { IsEmpty: false })
+            {
+                WriteInputs(writer, inputs);
+            }
         },
         writer =>
         {
@@ -65,6 +69,28 @@ internal sealed class SessionTranscript : IDisposable
             writer.WriteString("startedAt", _started);
             writer.WriteString("sanareVersion", SanareInfo.Version);
         });
+
+    private void WriteInputs(Utf8JsonWriter writer, ScriptInputs inputs)
+    {
+        writer.WritePropertyName("inputs");
+        writer.WriteStartObject();
+        writer.WritePropertyName("values");
+        WriteLimited(writer, inputs.Values);
+        writer.WriteStartArray("files");
+        foreach (var (name, file) in inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("name", Truncate(name));
+            writer.WriteString("fileName", Truncate(file.FileName));
+            writer.WriteString("mimeType", Truncate(file.MimeType));
+            writer.WriteNumber("bytes", file.Content.Length);
+            writer.WriteString("sha256", Convert.ToHexStringLower(SHA256.HashData(file.Content)));
+            writer.WriteEndObject();
+        }
+
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
 
     public void Prompt(string prompt) => Write("prompt", at: null, writer => writer.WriteString("text", Truncate(prompt)));
 

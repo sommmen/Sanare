@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using LibGit2Sharp;
 
@@ -66,9 +67,19 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <param name="schema">The schema the script returns.</param>
     /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
     /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
-    public StoredScript? Find(Uri url, JsonElement schema, string? template = null)
+    public StoredScript? Find(Uri url, JsonElement schema, string? template = null) => Find(url, schema, template, null);
+
+    /// <summary>Returns the committed script for <paramref name="schema"/> and the shape of <paramref name="inputs"/> on <paramref name="url"/>'s <paramref name="template"/>, or <see langword="null"/>.</summary>
+    /// <param name="url">The page being extracted.</param>
+    /// <param name="schema">The schema the script returns.</param>
+    /// <param name="inputs">The inputs of the extraction; only their shape and file input names select the script, never their values or file bytes.</param>
+    /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public StoredScript? Find(Uri url, JsonElement schema, ScriptInputs inputs, string? template) => Find(url, schema, template, inputs);
+
+    internal StoredScript? Find(Uri url, JsonElement schema, string? template, ScriptInputs? inputs)
     {
-        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template));
+        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs));
         lock (_gate)
         {
             // An unreadable repository or metadata counts as a miss, so the script is re-authored rather than run unchecked.
@@ -112,15 +123,25 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         string script,
         string? reason = null,
         string? template = null,
-        string? sessionId = null)
+        string? sessionId = null) => Save(url, schema, script, reason, template, sessionId, null);
+
+    internal StoredScript Save(
+        Uri url,
+        JsonElement schema,
+        string script,
+        string? reason,
+        string? template,
+        string? sessionId,
+        ScriptInputs? inputs)
     {
         ArgumentNullException.ThrowIfNull(url);
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
 
         var key = ScriptTemplate.KeyFor(url, template);
-        var name = FileName(url, schema, key);
+        var signature = ScriptInputSignature.For(inputs);
+        var name = FileName(url, schema, key, signature);
         var authoredAt = _time.GetUtcNow();
-        var metadata = new ScriptMetadata(url.ToString(), schema, authoredAt, key, [url.AbsoluteUri], authoredAt);
+        var metadata = new ScriptMetadata(url.ToString(), schema, authoredAt, key, [url.AbsoluteUri], authoredAt, InputSchema: ScriptInputSignature.Describe(inputs));
 
         return Write(repository =>
         {
@@ -143,12 +164,14 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// at most once a day, so pruning does not remove a script that is still working.
     /// </summary>
     /// <returns><see langword="true"/> when a commit was made.</returns>
-    public bool RecordVerification(Uri url, JsonElement schema, string? template = null)
+    public bool RecordVerification(Uri url, JsonElement schema, string? template = null) => RecordVerification(url, schema, null, template);
+
+    internal bool RecordVerification(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
         ArgumentNullException.ThrowIfNull(url);
 
         var key = ScriptTemplate.KeyFor(url, template);
-        var name = FileName(url, schema, key);
+        var name = FileName(url, schema, key, ScriptInputSignature.For(inputs));
 
         // Most runs change nothing, so decide from the local commit first and skip the lock and the remote entirely.
         if (!NeedsVerification(name, url))
@@ -290,9 +313,11 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     }
 
     /// <summary>Returns the commits that changed the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> or its verification, newest first.</summary>
-    public IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema, string? template = null)
+    public IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema, string? template = null) => History(url, schema, null, template);
+
+    internal IReadOnlyList<ScriptRevision> History(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
-        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template));
+        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs));
         lock (_gate)
         {
             if (!Repository.IsValid(Directory))
@@ -307,13 +332,18 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     }
 
     /// <summary>Counts how often the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> was rewritten since <paramref name="since"/>.</summary>
-    public int CountRewrites(Uri url, JsonElement schema, DateTimeOffset since, string? template = null) =>
-        History(url, schema, template)
+    public int CountRewrites(Uri url, JsonElement schema, DateTimeOffset since, string? template = null) => CountRewrites(url, schema, null, since, template);
+
+    internal int CountRewrites(Uri url, JsonElement schema, ScriptInputs? inputs, DateTimeOffset since, string? template) =>
+        History(url, schema, inputs, template)
             .Count(revision => revision.When >= since && revision.Message.StartsWith(RewriteSubject, StringComparison.Ordinal));
 
     /// <summary>Counts how often the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> was rewritten within the last <paramref name="window"/>, measured on the store's clock.</summary>
     public int CountRewrites(Uri url, JsonElement schema, TimeSpan window, string? template = null) =>
-        CountRewrites(url, schema, _time.GetUtcNow() - window, template);
+        CountRewrites(url, schema, null, _time.GetUtcNow() - window, template);
+
+    internal int CountRewrites(Uri url, JsonElement schema, ScriptInputs? inputs, TimeSpan window, string? template) =>
+        CountRewrites(url, schema, inputs, _time.GetUtcNow() - window, template);
 
     /// <summary>
     /// Gets the folder agent session transcripts go to by default: a <c>sessions</c> folder next to the repository (a store named
@@ -351,10 +381,15 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
         Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
 
-    internal static string FileName(Uri url, JsonElement schema, string? templateKey = null)
+    internal static string FileName(Uri url, JsonElement schema, string? templateKey = null, string? inputSignature = null)
     {
         var identity = templateKey is null ? url.AbsoluteUri : $"template:{templateKey}";
         var key = $"{identity}\n{JsonSerializer.Serialize(schema)}";
+        if (inputSignature is not null)
+        {
+            key += $"\ninputs:{inputSignature}";
+        }
+
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(key)))[..12];
         var name = UnsafeChars().Replace(templateKey ?? $"{url.Host}{url.AbsolutePath}", "-").Trim('-');
         return $"{(name.Length > 60 ? name[..60] : name)}-{hash}.csx";
@@ -634,7 +669,8 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         DateTimeOffset AuthoredAt,
         string? Template = null,
         IReadOnlyList<string>? VerifiedUrls = null,
-        DateTimeOffset? VerifiedAt = null);
+        DateTimeOffset? VerifiedAt = null,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] JsonElement? InputSchema = null);
 }
 
 /// <summary>A script kept in a <see cref="ScriptStore"/>.</summary>
