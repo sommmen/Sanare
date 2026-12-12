@@ -107,7 +107,10 @@ public sealed class ScriptInputs
 
         if (Schema is { } schema)
         {
-            var problems = JsonSchemaChecker.Check(Values, schema);
+            // Check treats value keywords on optional properties as soft, so Observe supplies the violations a caller's input must not have.
+            var problems = JsonSchemaChecker.Check(Values, schema)
+                .Concat(JsonSchemaChecker.Observe(Values, schema).Issues.Select(issue => $"{issue.Path}: {issue.Reason} ({issue.Keyword})"))
+                .ToList();
             if (problems.Count > 0)
             {
                 throw new ScriptInputException($"The input values do not match the input schema:\n{string.Join('\n', problems)}");

@@ -470,7 +470,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
     }
 
     [Fact]
-    public async Task ExtractAsync_WithInputs_RecordsTheValuesAndFileDigestsButNeverTheBytesInTheTranscript()
+    public async Task ExtractAsync_WithInputs_RecordsTheValueKindsAndFileDigestsButNeverTheBytesInTheTranscript()
     {
         var ct = TestContext.Current.CancellationToken;
         await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
@@ -488,7 +488,7 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
 
         var text = File.ReadAllText(Path.Combine(store.DefaultSessionDirectory, authored.SessionId + ".jsonl"));
         var start = JsonDocument.Parse(text.Split('\n')[0]).RootElement.GetProperty("inputs");
-        Assert.Equal("S", start.GetProperty("values").GetProperty("size").GetString());
+        Assert.Equal("String", start.GetProperty("values").GetProperty("size").GetString());
         var file = Assert.Single(start.GetProperty("files").EnumerateArray());
         Assert.Equal("drawing", file.GetProperty("name").GetString());
         Assert.Equal(content.Length, file.GetProperty("bytes").GetInt32());
