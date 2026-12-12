@@ -225,8 +225,12 @@ one keyed on its full canonical text) and the sorted names of the file inputs, s
 - Without inputs, or with empty ones, the key is exactly what it was before inputs existed, so existing scripts keep working.
 
 Health, decay and the rewrite budget belong to the script, so they are shared by every value of the same input shape. A run's
-inputs are returned in `ScriptedExtraction.Inputs`, and the authoring transcript records the values and, for files, name, size
-and SHA-256 (never the bytes), so a run can be reproduced.
+inputs are returned in `ScriptedExtraction.Inputs`, so the caller can keep them with the result to reproduce a run. The
+authoring transcript records only each value's name and JSON kind, since values may be personal data, and for files the name,
+size and SHA-256 (never the bytes).
+
+With an explicit `Schema`, `ScriptInputs` checks the values strictly before any work: unlike extraction output, a constraint
+(`enum`, bounds, `pattern`, lengths) on an optional property that is present must hold too.
 
 ### Authoring with inputs
 

@@ -103,6 +103,17 @@ public class ScriptInputsTests
     }
 
     [Fact]
+    public void Validate_RejectsAnOptionalValueThatBreaksItsConstraints()
+    {
+        var schema = SchemaJson.Parse("""{"type":"object","properties":{"size":{"enum":["S","L"]},"quantity":{"type":"integer","maximum":10}}}""");
+
+        Assert.Throws<ScriptInputException>(new ScriptInputs(SchemaJson.Parse("""{"size":"XL"}"""), schema).Validate);
+        Assert.Throws<ScriptInputException>(new ScriptInputs(SchemaJson.Parse("""{"quantity":11}"""), schema).Validate);
+        new ScriptInputs(SchemaJson.Parse("""{"quantity":3}"""), schema).Validate();
+        new ScriptInputs(SchemaJson.Parse("{}"), schema).Validate();
+    }
+
+    [Fact]
     public void ReadsGlobal_IsTrueOnlyForAScriptThatReadsTheGlobal()
     {
         Assert.True(ScriptCompiler.ReadsGlobal("""return Inputs.GetProperty("size").GetString();""", "Inputs"));
