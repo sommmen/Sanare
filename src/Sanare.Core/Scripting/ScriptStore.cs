@@ -205,10 +205,12 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
     /// <param name="schema">The schema the script returns.</param>
     /// <param name="template">The page template, or <see langword="null"/> for a script of this exact URL.</param>
     /// <param name="fixtures">The fixture store whose files to remove, or <see langword="null"/> for the one in <see cref="DefaultFixtureDirectory"/>.</param>
-    public void Delete(Uri url, JsonElement schema, string? template, FixtureStore? fixtures)
+    public void Delete(Uri url, JsonElement schema, string? template, FixtureStore? fixtures) => Delete(url, schema, null, template, fixtures);
+
+    internal void Delete(Uri url, JsonElement schema, ScriptInputs? inputs, string? template, FixtureStore? fixtures)
     {
         var key = ScriptTemplate.KeyFor(url, template);
-        var name = FileName(url, schema, key);
+        var name = FileName(url, schema, key, ScriptInputSignature.For(inputs));
         if (!Repository.IsValid(Directory))
         {
             return;
@@ -378,8 +380,10 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         }
     }
 
-    internal string ScriptPath(Uri url, JsonElement schema, string? template = null) =>
-        Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
+    internal string ScriptPath(Uri url, JsonElement schema, string? template = null) => ScriptPath(url, schema, null, template);
+
+    internal string ScriptPath(Uri url, JsonElement schema, ScriptInputs? inputs, string? template) =>
+        Path.Combine(Directory, FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs)));
 
     internal static string FileName(Uri url, JsonElement schema, string? templateKey = null, string? inputSignature = null)
     {

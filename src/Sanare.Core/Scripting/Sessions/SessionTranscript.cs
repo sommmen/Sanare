@@ -75,7 +75,7 @@ internal sealed class SessionTranscript : IDisposable
         writer.WritePropertyName("inputs");
         writer.WriteStartObject();
         writer.WritePropertyName("values");
-        WriteLimited(writer, inputs.Values);
+        WriteValueKinds(writer, inputs.Values);
         writer.WriteStartArray("files");
         foreach (var (name, file) in inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal))
         {
@@ -89,6 +89,24 @@ internal sealed class SessionTranscript : IDisposable
         }
 
         writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    // Caller values may be credentials or personal data, so only their names and JSON kinds are logged.
+    private void WriteValueKinds(Utf8JsonWriter writer, JsonElement values)
+    {
+        if (values.ValueKind != JsonValueKind.Object)
+        {
+            writer.WriteStringValue(values.ValueKind.ToString());
+            return;
+        }
+
+        writer.WriteStartObject();
+        foreach (var property in values.EnumerateObject().OrderBy(property => property.Name, StringComparer.Ordinal))
+        {
+            writer.WriteString(Truncate(property.Name), property.Value.ValueKind.ToString());
+        }
+
         writer.WriteEndObject();
     }
 
