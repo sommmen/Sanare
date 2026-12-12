@@ -1,12 +1,12 @@
 {
   "assets": {
-    "x86_64-pc-windows-msvc": { "version": "0.13.14", "sha256": "6590eab7ee7abf178b34ac8213e3b9ecff61c79c04a4f84cc381481cd0269113" },
-    "aarch64-pc-windows-msvc": { "version": "0.13.14", "sha256": "9324c585d3f3def97fb20f5964bb30c10356243dc814c334e2b053e40ce3078f" },
-    "x86_64-unknown-linux-gnu": { "version": "0.13.14", "sha256": "7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595" },
-    "aarch64-unknown-linux-gnu": { "version": "0.13.14", "sha256": "491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc" },
-    "x86_64-unknown-linux-musl": { "version": "0.13.14", "sha256": "9d643b9d7195db774996f9d1eaf6a3ca9e0a48dded21572014cc0b24ef551c26" },
-    "aarch64-unknown-linux-musl": { "version": "0.13.14", "sha256": "1ab3f15aa9ab8bb856dc183edd2348e4e0f6ec26733d89e3ebd1de4f4611c66f" },
-    "x86_64-apple-darwin": { "version": "0.13.14", "sha256": "6d070845aa31c6733cc1e6e1900ffbbbfbaad6069a5a52a6ce5f745f179c9c3b" },
-    "aarch64-apple-darwin": { "version": "0.13.14", "sha256": "698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368" }
+    "x86_64-pc-windows-msvc": { "version": "0.13.15", "sha256": "acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c" },
+    "aarch64-pc-windows-msvc": { "version": "0.13.15", "sha256": "3992b7145b046670430ef0b7797c6df30072f934c944cc3cd0ef67630eef2055" },
+    "x86_64-unknown-linux-gnu": { "version": "0.13.15", "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab" },
+    "aarch64-unknown-linux-gnu": { "version": "0.13.15", "sha256": "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767" },
+    "x86_64-unknown-linux-musl": { "version": "0.13.15", "sha256": "9312d81a64fc84137f4dadcd7159dbe5d646abb5d1d409a7f3c5a3ba2f6eed3b" },
+    "aarch64-unknown-linux-musl": { "version": "0.13.15", "sha256": "eab6756903bfbaf27015064efa62cf673666824af90cae099f5ba309005fd133" },
+    "x86_64-apple-darwin": { "version": "0.13.15", "sha256": "75e3ab5a3697d6dcc63c1a164d22e1737b7f3d14f81ee0a139eae6727f95def5" },
+    "aarch64-apple-darwin": { "version": "0.13.15", "sha256": "fd5de59c5e2bb987ee79ecfc4176973a0ad0befa8a8833e2dbf09a17678a6c21" }
   }
 }
