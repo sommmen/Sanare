@@ -60,6 +60,8 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunner runner, ScriptStore store, ScriptHealthStore? healthStore = null)
 {
     private readonly ScriptHealthStore _health = healthStore ?? new ScriptHealthStore(store.DefaultHealthDirectory);
+    private const int MaxRejectionReasonLength = 1000;
+
     private readonly SessionLog _sessions = new(store.DefaultSessionDirectory);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
     private readonly ConcurrentDictionary<string, byte> _decayRepairsInFlight = [];
@@ -247,8 +249,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         try
         {
             var decayed = run.Health.Paths.Where(path => path.Status == ScriptHealthStatus.Decayed).ToList();
-            var decayedPaths = decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList();
-            var breakage = new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)));
+            var rejected = run.Health.RejectedReason;
+            var decayedPaths = rejected is null ? decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList() : null;
+            var breakage = rejected is null
+                ? new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)))
+                : new ScriptBrokenException(ScriptFailure.Rejected, ScriptHealth.RejectionPrefix + rejected);
             var repaired = await AuthorAsync(url, schema, inputs, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
             _failedDecayRepairs.TryRemove(key, out _);
             return repaired;
@@ -315,6 +320,74 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
     public ScriptHealth GetHealth(Uri url, JsonElement schema, ScriptInputs inputs, string? template) => HealthOf(url, schema, inputs, template);
 
+    /// <summary>Reports that the consumer rejected the data it got for <typeparamref name="T"/> from <paramref name="url"/>; see <see cref="ReportRejected(Uri, JsonElement, string?, string)"/>.</summary>
+    /// <param name="url">The page the rejected data was extracted from.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <param name="reason">Why the data was rejected; it is shown to the agent that rewrites the script.</param>
+    /// <returns><see langword="true"/> when a stored script was marked; <see langword="false"/> when none exists for that key.</returns>
+    public bool ReportRejected<T>(Uri url, string? template, string reason) => ReportRejected(url, SchemaJson.Create<T>(), template, reason);
+
+    /// <summary>Reports that the consumer rejected the data it got from <paramref name="url"/>, so the stored script no longer counts as working.</summary>
+    /// <param name="url">The page the rejected data was extracted from.</param>
+    /// <param name="schema">The JSON Schema the script returns.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <param name="reason">Why the data was rejected, for example <c>rate 39 is out of bounds</c>; it is shown to the agent that rewrites the script and kept to 1000 characters.</param>
+    /// <returns><see langword="true"/> when a stored script was marked; <see langword="false"/> when none exists for that key, which changes nothing.</returns>
+    /// <remarks>
+    /// The script's health becomes <see cref="ScriptHealthStatus.Decayed"/> with the reason <c>rejected by consumer: &lt;reason&gt;</c>, the page is removed from the pages the script is verified on, and
+    /// the next extraction through the script rewrites it as a decayed script is, under <see cref="RepairPolicy"/>. Reporting again before then only replaces the reason.
+    /// See <c>docs/extraction-health.md</c>.
+    /// </remarks>
+    /// <exception cref="ArgumentException"><paramref name="reason"/> is blank, or <paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public bool ReportRejected(Uri url, JsonElement schema, string? template, string reason) => ReportRejectedCore(url, schema, null, template, reason);
+
+    /// <summary>Reports that the consumer rejected the data it got from <paramref name="url"/> with <paramref name="inputs"/> of the shape of the script's; see <see cref="ReportRejected(Uri, JsonElement, string?, string)"/>.</summary>
+    /// <param name="url">The page the rejected data was extracted from.</param>
+    /// <param name="schema">The JSON Schema the script returns.</param>
+    /// <param name="inputs">Inputs of the script's shape; their values and files do not matter.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <param name="reason">Why the data was rejected.</param>
+    /// <returns><see langword="true"/> when a stored script was marked; <see langword="false"/> when none exists for that key.</returns>
+    public bool ReportRejected(Uri url, JsonElement schema, ScriptInputs inputs, string? template, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        return ReportRejectedCore(url, schema, inputs.IsEmpty ? null : inputs, template, reason);
+    }
+
+    private bool ReportRejectedCore(Uri url, JsonElement schema, ScriptInputs? inputs, string? template, string reason)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        var stored = store.Find(url, schema, template, inputs);
+        if (stored is null)
+        {
+            return false;
+        }
+
+        _health.Reject(Path.GetFileName(stored.Path), Truncate(reason.Trim()));
+        try
+        {
+            store.Unverify(url, schema, inputs, template);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LibGit2Sharp.LibGit2SharpException)
+        {
+            // Best effort: the verdict is recorded in the health, which is what triggers the repair.
+        }
+
+        return true;
+    }
+
+    private static string Truncate(string reason)
+    {
+        if (reason.Length <= MaxRejectionReasonLength)
+        {
+            return reason;
+        }
+
+        var length = char.IsHighSurrogate(reason[MaxRejectionReasonLength - 1]) ? MaxRejectionReasonLength - 1 : MaxRejectionReasonLength;
+        return reason[..length];
+    }
+
     private ScriptHealth HealthOf(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
         ArgumentNullException.ThrowIfNull(url);
@@ -377,9 +450,26 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         CancellationToken cancellationToken)
     {
         var run = await runner.RunScriptAsync(stored.Script, url, schema, inputs, timeout: null, cancellationToken).ConfigureAwait(false);
-        RecordVerification(url, schema, inputs, template);
+        if (!IsRejected(stored))
+        {
+            RecordVerification(url, schema, inputs, template);
+        }
+
         var quality = JsonSchemaChecker.Observe(run.Data, schema, _health.Rules);
         return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend, Inputs = inputs };
+    }
+
+    // A rejected script must not be counted as verified on the page again until it is rewritten.
+    private bool IsRejected(StoredScript script)
+    {
+        try
+        {
+            return _health.Get(Path.GetFileName(script.Path)).RejectedReason is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     // The data is already extracted; a health history that cannot be read or written must not fail the extraction.
@@ -444,14 +534,14 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         IReadOnlyList<DecayedPath>? decayedPaths,
         CancellationToken cancellationToken)
     {
-        var decayed = breakage?.Failure == ScriptFailure.Decayed;
+        var decayed = breakage?.Failure is ScriptFailure.Decayed or ScriptFailure.Rejected;
         var failure = breakage is null ? null : decayed ? breakage.Message : $"{breakage.Failure}: {breakage.Message}";
         var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions, inputs: inputs).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,
             authored.Script,
-            failure is null ? null : $"The previous script {(decayed ? "decayed" : "broke")} on {url}: {failure}",
+            failure is null ? null : $"The previous script {(breakage?.Failure == ScriptFailure.Rejected ? "was rejected" : decayed ? "decayed" : "broke")} on {url}: {failure}",
             template,
             authored.SessionId,
             inputs);

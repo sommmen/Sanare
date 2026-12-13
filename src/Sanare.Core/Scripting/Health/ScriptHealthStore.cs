@@ -118,7 +118,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             {
                 using var fileLock = AcquireFileLock();
                 var file = Load(path);
-                return file.Observations == 0 && file.Paths.Count == 0 ? null : Evaluate(file);
+                return file.Observations == 0 && file.Paths.Count == 0 && file.RejectedReason is null ? null : Evaluate(file);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -174,6 +174,26 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     internal TimeProvider Clock => _time;
 
+    /// <summary>Marks a script as <see cref="ScriptHealthStatus.Decayed"/> because its consumer rejected its data, until the script is rewritten.</summary>
+    /// <remarks>Reporting again before a rewrite replaces the reason and keeps <see cref="ScriptHealth.DecayedSince"/>, so it is safe to repeat.</remarks>
+    /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
+    /// <param name="reason">Why the consumer rejected the data.</param>
+    /// <returns>The script's health including the rejection.</returns>
+    internal ScriptHealth Reject(string scriptFile, string reason)
+    {
+        var path = PathFor(scriptFile);
+        lock (_gate)
+        {
+            System.IO.Directory.CreateDirectory(Directory);
+            using var fileLock = AcquireFileLock();
+            var file = Load(path);
+            file.RejectedReason = reason;
+            file.DecayedSince ??= _time.GetUtcNow();
+            Save(path, file);
+            return Evaluate(file);
+        }
+    }
+
     /// <summary>Forgets the recent values of every field of a script that was just rewritten, keeping the baselines, so the new script is judged on its own extractions.</summary>
     /// <remarks>Until a field has <see cref="ExtractionHealthOptions.MinSamples"/> values again it counts as healthy. Does nothing when nothing was recorded for the script.</remarks>
     /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
@@ -206,6 +226,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             }
 
             file.DecayedSince = null;
+            file.RejectedReason = null;
             Save(path, file);
         }
     }
@@ -364,7 +385,14 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
 
         var status = paths.Count == 0 ? ScriptHealthStatus.Healthy : paths.Max(path => path.Status);
-        return new ScriptHealth(status, [.. paths.SelectMany(path => path.Reasons)], paths, file.Observations, status == ScriptHealthStatus.Decayed ? file.DecayedSince : null);
+        var allReasons = paths.SelectMany(path => path.Reasons).ToList();
+        if (file.RejectedReason is { } rejected)
+        {
+            status = ScriptHealthStatus.Decayed;
+            allReasons.Insert(0, ScriptHealth.RejectionPrefix + rejected);
+        }
+
+        return new ScriptHealth(status, allReasons, paths, file.Observations, status == ScriptHealthStatus.Decayed ? file.DecayedSince : null, file.RejectedReason);
     }
 
     // The length of the newest run of distinct pages that returned one value, once it is long enough and the path used to vary.
@@ -474,6 +502,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         public int Observations { get; set; }
 
         public DateTimeOffset? DecayedSince { get; set; }
+
+        public string? RejectedReason { get; set; }
 
         public Dictionary<string, PathState> Paths { get; set; } = [];
     }

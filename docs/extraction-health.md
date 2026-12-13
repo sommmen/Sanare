@@ -161,3 +161,37 @@ path, when a decayed field is still empty there. The result has `Source = Repair
 cleared, so the new script is judged on its own pages; if the agent cannot write a script that fills
 the fields, the extraction keeps its data and the repair is not attempted again within `RewriteWindow`.
 Give the `ScriptHealthStore` and `ScriptStore` the same `TimeProvider` to test the delay.
+
+## Consumer verdicts
+
+Health is judged from the shape of the data, so it cannot see a result that is well formed but wrong: a
+rate of 39 instead of 3.9, a duplicated record or an empty list. Only the application that uses the data
+can tell. When it rejects an extraction, it reports that and the script counts as broken:
+
+```csharp
+var result = await extractor.ExtractAsync(url, schema, template, ct);
+if (!Plausible(result.Data))
+{
+    extractor.ReportRejected(url, schema, template, "rate 39 is out of bounds");
+}
+```
+
+`ReportRejected` (plus a typed `ReportRejected<T>(url, template, reason)` and an overload taking
+`ScriptInputs`) finds the stored script for that key and:
+
+- marks its health `Decayed` with the reason `rejected by consumer: <reason>` (`ScriptHealth.RejectedReason` carries
+  the bare reason) and starts the decay clock, `DecayedSince`, if it was not running;
+- removes the page from the script's verified pages, in a commit of its own;
+- makes the next extraction through the script rewrite it, within [`RepairPolicy`](#repairing-decay):
+  `MaxRewrites`, `RepairOnDecay`, `RepairDelay` and `ShouldRepair` all apply, and the agent is told the reason
+  and given the script to patch. The result has `Source = Repaired` and `Breakage.Failure = ScriptFailure.Rejected`.
+
+It returns `true` when a script was marked and `false`, changing nothing, when none is stored for that key. Reporting
+again before the rewrite only replaces the reason, so it is safe to repeat; a blank reason throws `ArgumentException`
+and a reason is kept to 1000 characters. When the repair is not allowed (budget spent, `RepairOnDecay` off, delay not
+over, vetoed), the stored script keeps running and its health stays `Decayed`; the rewrite clears the verdict, so the
+new script is judged on its own pages.
+
+Sanare does not judge the rules and never accepts a rejected result on its own; deciding what is implausible stays
+with the consumer. Report only a rejection that cannot be a real change in the data, because each report that is
+followed by a rewrite spends one of the script's `MaxRewrites`.
