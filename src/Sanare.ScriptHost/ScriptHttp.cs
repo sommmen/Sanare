@@ -64,7 +64,7 @@ public sealed class ScriptHttp
             throw new InvalidOperationException($"The site answered {fetched.Status} for {final}, which is not a document.");
         }
 
-        return await Task.Run(() => PdfTextReader.Read(final, fetched.Body, _cancellationToken), _cancellationToken).ConfigureAwait(false);
+        return await Task.Run(() => PdfTextReader.Read(final, fetched.Body, _cancellationToken), _cancellationToken).WaitAsync(_cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<(Uri Url, HttpFetch Fetched)> SendAsync(string url, int maxBytes)
