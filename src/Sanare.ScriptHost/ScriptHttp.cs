@@ -80,7 +80,9 @@ public sealed class ScriptHttp
             }
 
             var fetched = await _fetch(current, maxBytes, _cancellationToken).WaitAsync(_cancellationToken).ConfigureAwait(false);
-            var sample = Encoding.UTF8.GetString(fetched.Body, 0, Math.Min(fetched.Body.Length, ScriptProtocol.PageTextLimit * 4));
+            var sample = IsBinary(fetched.Headers)
+                ? string.Empty
+                : Encoding.UTF8.GetString(fetched.Body, 0, Math.Min(fetched.Body.Length, ScriptProtocol.PageTextLimit * 4));
             var blocked = await _gate.ReportAsync(current, fetched.Status, fetched.Headers, Truncate(sample), _cancellationToken).ConfigureAwait(false);
             if (blocked is not null)
             {
@@ -103,6 +105,14 @@ public sealed class ScriptHttp
             return (current, fetched);
         }
     }
+
+    private static bool IsBinary(IReadOnlyDictionary<string, string> headers) =>
+        headers.TryGetValue("content-type", out var contentType)
+        && contentType.Split(';')[0].Trim() is { Length: > 0 } mediaType
+        && !mediaType.StartsWith("text/", StringComparison.OrdinalIgnoreCase)
+        && !mediaType.Contains("json", StringComparison.OrdinalIgnoreCase)
+        && !mediaType.Contains("xml", StringComparison.OrdinalIgnoreCase)
+        && !mediaType.Contains("javascript", StringComparison.OrdinalIgnoreCase);
 
     private static Uri Parse(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
@@ -130,6 +140,7 @@ public sealed class ScriptHttp
         return text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
     }
 }
+
 /// <summary>One response as the request API returned it, without following redirects.</summary>
 internal sealed record HttpFetch(int Status, IReadOnlyDictionary<string, string> Headers, byte[] Body);
 
