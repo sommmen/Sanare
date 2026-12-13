@@ -32,6 +32,9 @@ public enum ScriptFailure
     /// incomplete and the page has probably changed.
     /// </summary>
     RequiredFieldEmpty,
+
+    /// <summary>The script ran, but the consumer rejected its data and reported it with <see cref="ScriptedExtractor.ReportRejected(System.Uri, System.Text.Json.JsonElement, string?, string)"/>; only ever the <see cref="ScriptedExtraction{T}.Breakage"/> of a repaired script, never thrown.</summary>
+    Rejected,
 }
 
 /// <summary>Thrown when an extraction script no longer produces data for its schema.</summary>

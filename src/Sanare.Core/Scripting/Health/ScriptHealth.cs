@@ -19,13 +19,17 @@ public enum ScriptHealthStatus
 /// <param name="Paths">The health of every field that has been seen.</param>
 /// <param name="Observations">How many extractions have been recorded for the script.</param>
 /// <param name="DecayedSince">When the script was first seen <see cref="ScriptHealthStatus.Decayed"/> in its current spell of decay, or <see langword="null"/> while it is not; see <see cref="ScriptRepairPolicy.RepairDelay"/>.</param>
+/// <param name="RejectedReason">Why the consumer rejected the script's data, when it reported that with <see cref="ScriptedExtractor.ReportRejected(System.Uri, System.Text.Json.JsonElement, string?, string)"/> and the script has not been rewritten since; otherwise <see langword="null"/>. A rejection makes the status <see cref="ScriptHealthStatus.Decayed"/>.</param>
 public sealed record ScriptHealth(
     ScriptHealthStatus Status,
     IReadOnlyList<string> Reasons,
     IReadOnlyList<PathHealth> Paths,
     int Observations,
-    DateTimeOffset? DecayedSince = null)
+    DateTimeOffset? DecayedSince = null,
+    string? RejectedReason = null)
 {
+    internal const string RejectionPrefix = "rejected by consumer: ";
+
     /// <summary>Gets the health of a script nothing has been recorded for, which is also what a result carries when its health could not be read or written.</summary>
     public static ScriptHealth Healthy { get; } = new(ScriptHealthStatus.Healthy, [], [], 0);
 }

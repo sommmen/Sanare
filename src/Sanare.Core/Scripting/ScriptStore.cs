@@ -197,6 +197,33 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         });
     }
 
+    /// <summary>Removes <paramref name="url"/> from the pages the script is verified on, in a commit of its own, so a page whose data was rejected is not counted as one the script works on.</summary>
+    /// <returns><see langword="true"/> when a commit was made; <see langword="false"/> when there is no script or it was not verified on the page.</returns>
+    public bool Unverify(Uri url, JsonElement schema, string? template = null) => Unverify(url, schema, null, template);
+
+    internal bool Unverify(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
+    {
+        ArgumentNullException.ThrowIfNull(url);
+
+        var name = FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs));
+        if (!Repository.IsValid(Directory))
+        {
+            return false;
+        }
+
+        return Write(repository =>
+        {
+            if (ReadMetadata(repository, name) is not { } metadata || !(metadata.VerifiedUrls ?? []).Contains(url.AbsoluteUri, StringComparer.Ordinal))
+            {
+                return false;
+            }
+
+            WriteMetadata(name, metadata with { VerifiedUrls = [.. metadata.VerifiedUrls!.Where(verified => verified != url.AbsoluteUri)] });
+            Commit(repository, [MetadataName(name)], $"Unverify script on {url}");
+            return true;
+        });
+    }
+
     /// <summary>Removes and commits the removal of the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/>, if any.</summary>
     public void Delete(Uri url, JsonElement schema, string? template = null) => Delete(url, schema, template, null);
 
