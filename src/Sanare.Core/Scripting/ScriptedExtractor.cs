@@ -377,7 +377,16 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         return true;
     }
 
-    private static string Truncate(string reason) => reason.Length <= MaxRejectionReasonLength ? reason : reason[..MaxRejectionReasonLength];
+    private static string Truncate(string reason)
+    {
+        if (reason.Length <= MaxRejectionReasonLength)
+        {
+            return reason;
+        }
+
+        var length = char.IsHighSurrogate(reason[MaxRejectionReasonLength - 1]) ? MaxRejectionReasonLength - 1 : MaxRejectionReasonLength;
+        return reason[..length];
+    }
 
     private ScriptHealth HealthOf(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
@@ -441,9 +450,26 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         CancellationToken cancellationToken)
     {
         var run = await runner.RunScriptAsync(stored.Script, url, schema, inputs, timeout: null, cancellationToken).ConfigureAwait(false);
-        RecordVerification(url, schema, inputs, template);
+        if (!IsRejected(stored))
+        {
+            RecordVerification(url, schema, inputs, template);
+        }
+
         var quality = JsonSchemaChecker.Observe(run.Data, schema, _health.Rules);
         return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend, Inputs = inputs };
+    }
+
+    // A rejected script must not be counted as verified on the page again until it is rewritten.
+    private bool IsRejected(StoredScript script)
+    {
+        try
+        {
+            return _health.Get(Path.GetFileName(script.Path)).RejectedReason is not null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     // The data is already extracted; a health history that cannot be read or written must not fail the extraction.
