@@ -59,7 +59,7 @@ internal static class PdfTextReader
         // Words sit on a row by their baseline and font size, not their glyph box: a hyphen's box floats above the baseline.
         var words = page.GetWords()
             .Where(word => !string.IsNullOrWhiteSpace(word.Text) && word.Letters.Count > 0)
-            .Select(word => (Word: word, Baseline: word.Letters.Average(letter => letter.StartBaseLine.Y), Size: Math.Max(word.Letters.Max(letter => (double)letter.PointSize), 1)))
+            .Select(word => (Word: word, Baseline: word.Letters.Average(letter => letter.StartBaseLine.Y), Size: Math.Max(word.Letters.Max(letter => letter.PointSize), 1)))
             .ToList();
         var rows = new List<(double Baseline, double Size, List<(Word Word, double Size)> Words)>();
         foreach (var (word, baseline, size) in words.OrderByDescending(word => word.Baseline))
