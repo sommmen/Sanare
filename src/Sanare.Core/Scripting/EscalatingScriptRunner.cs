@@ -113,14 +113,25 @@ public sealed class EscalatingScriptRunner : IScriptRunner
     }
 
     /// <inheritdoc />
-    public async Task<ScriptRun> RunScriptAsync(
+    public Task<ScriptRun> RunScriptAsync(
         string script,
         Uri url,
         JsonElement schema,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunScriptAsync(script, url, schema, null, timeout, cancellationToken);
+
+    /// <inheritdoc />
+    public async Task<ScriptRun> RunScriptAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        ScriptInputs? inputs,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
+        inputs?.Validate();
 
         var failures = new List<Exception>();
         ScriptBrokenException? challenge = null;
@@ -156,7 +167,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             challenge = null;
             try
             {
-                return await runner.RunScriptAsync(script, url, schema, timeout, cancellationToken).ConfigureAwait(false);
+                return await runner.RunScriptAsync(script, url, schema, inputs, timeout, cancellationToken).ConfigureAwait(false);
             }
             catch (PooledScriptRunner.BackendUnavailableException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -273,6 +284,9 @@ public sealed class EscalatingScriptRunner : IScriptRunner
     {
         public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
             runner.RunScriptAsync(script, url, schema, timeout, cancellationToken);
+
+        public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken) =>
+            runner.RunScriptAsync(script, url, schema, inputs, timeout, cancellationToken);
 
         public async ValueTask DisposeAsync()
         {

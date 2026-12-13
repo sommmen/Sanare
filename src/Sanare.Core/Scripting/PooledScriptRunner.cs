@@ -7,7 +7,10 @@ namespace Sanare.Core.Scripting;
 // Leases the backend's pooled browser for one run; disposing it leaves the pool and its browsers to the pool's owner.
 internal sealed class PooledScriptRunner(BrowserPool pool, BrowserBackend backend, IChallengeDetector? challengeDetector) : IScriptRunner
 {
-    public async Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+    public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
+        RunScriptAsync(script, url, schema, null, timeout, cancellationToken);
+
+    public async Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken)
     {
         BrowserLease lease;
         try
@@ -22,7 +25,7 @@ internal sealed class PooledScriptRunner(BrowserPool pool, BrowserBackend backen
         try
         {
             return await new PlaywrightScriptRunner(lease.Session, challengeDetector, pool.RateLimiter)
-                .RunScriptAsync(script, url, schema, timeout, cancellationToken).ConfigureAwait(false);
+                .RunScriptAsync(script, url, schema, inputs, timeout, cancellationToken).ConfigureAwait(false);
         }
         catch (ScriptBrokenException exception) when (BrowserUnavailable(exception))
         {

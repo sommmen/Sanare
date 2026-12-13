@@ -11,7 +11,25 @@ namespace Sanare.ScriptHost;
 /// <param name="Firefox">A Firefox to launch for this run, for browsers Playwright cannot attach to.</param>
 /// <param name="InspectNavigation">Whether to read the last navigation's response headers and the page's title and text once the run ends.</param>
 /// <param name="PaceNavigations">Whether the host paces every page navigation through the application's gate, for a browser that cannot be throttled from outside.</param>
-internal sealed record ScriptRequest(string? Endpoint, string Url, string Script, int TimeoutMilliseconds, FirefoxLaunch? Firefox = null, bool InspectNavigation = false, bool PaceNavigations = false);
+/// <param name="Inputs">The values the script reads from <see cref="ScriptGlobals.Inputs"/>, a JSON object.</param>
+/// <param name="Files">The files the script may attach to file inputs by name; bytes only, never a host path.</param>
+internal sealed record ScriptRequest(
+    string? Endpoint,
+    string Url,
+    string Script,
+    int TimeoutMilliseconds,
+    FirefoxLaunch? Firefox = null,
+    bool InspectNavigation = false,
+    bool PaceNavigations = false,
+    JsonElement? Inputs = null,
+    IReadOnlyList<ScriptFilePayload>? Files = null);
+
+/// <summary>A file handed to the script, held in memory.</summary>
+/// <param name="Name">The name the script attaches it by.</param>
+/// <param name="FileName">The file name the page sees.</param>
+/// <param name="MimeType">The MIME type the page sees.</param>
+/// <param name="Content">The file bytes.</param>
+internal sealed record ScriptFilePayload(string Name, string FileName, string MimeType, byte[] Content);
 
 /// <summary>How to start a Firefox-based browser through Playwright's Firefox launcher.</summary>
 /// <param name="ExecutablePath">The browser executable.</param>

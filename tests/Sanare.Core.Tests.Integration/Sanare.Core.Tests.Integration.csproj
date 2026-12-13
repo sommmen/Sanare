@@ -18,6 +18,7 @@
   <ItemGroup>
     <Compile Include="..\Sanare.Core.Tests.Unit\Support\ScriptedChatClient.cs" Link="Support\ScriptedChatClient.cs" />
     <Compile Include="..\Sanare.Core.Tests.Unit\Support\Stealth\*.cs" LinkBase="Support\Stealth" />
+    <Compile Include="..\..\samples\Sanare.Sample\ConfiguratorPage.cs" Link="Samples\ConfiguratorPage.cs" />
   </ItemGroup>
 
   <ItemGroup>

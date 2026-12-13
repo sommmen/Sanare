@@ -14,13 +14,24 @@ internal sealed class ScriptedChatClient(params Func<IReadOnlyList<ChatMessage>,
     public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
 
     /// <summary>A reply that calls <paramref name="tool"/> with a <c>script</c> argument, reporting <paramref name="usage"/> if given.</summary>
-    public static Func<IReadOnlyList<ChatMessage>, ChatResponse> CallsTool(string tool, string script, UsageDetails? usage = null) =>
+    public static Func<IReadOnlyList<ChatMessage>, ChatResponse> CallsTool(string tool, string script, UsageDetails? usage = null, object? alternateInputs = null) =>
         _ => new ChatResponse(new ChatMessage(
             ChatRole.Assistant,
-            [new FunctionCallContent($"call-{Guid.NewGuid():N}", tool, new Dictionary<string, object?> { ["script"] = script })]))
+            [new FunctionCallContent($"call-{Guid.NewGuid():N}", tool, ToolArguments(script, alternateInputs))]))
         {
             Usage = usage,
         };
+
+    private static Dictionary<string, object?> ToolArguments(string script, object? alternateInputs)
+    {
+        var arguments = new Dictionary<string, object?> { ["script"] = script };
+        if (alternateInputs is not null)
+        {
+            arguments["alternate_inputs"] = alternateInputs;
+        }
+
+        return arguments;
+    }
 
     /// <summary>A reply that only says <paramref name="text"/>, ending the agent's turn.</summary>
     public static Func<IReadOnlyList<ChatMessage>, ChatResponse> Says(string text, UsageDetails? usage = null) =>

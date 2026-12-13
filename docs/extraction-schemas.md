@@ -183,3 +183,101 @@ of piling up passes. Cancelling the token stops it, whether it is waiting or ext
 `OperationCanceledException`. The scheduler keeps nothing between process runs: for a schedule that survives restarts
 or follows a calendar, call `ExtractBatchAsync` from a hosted service or a cron job instead. Stored scripts make a
 pass cost no model tokens; only a page whose script broke costs a repair.
+
+## Script inputs
+
+A page that depends on what the caller picks, such as a configurator with a size, a colour or a quantity, needs the
+caller's values inside the script. Pass them next to the URL and the schema as `ScriptInputs`; the script reads them
+from the `Inputs` global (a `JsonElement`, `{}` when there are none):
+
+```csharp
+var schema = SchemaJson.Parse(json); // size and price
+var small = await extractor.ExtractAsync(url, schema, ScriptInputs.From(new { size = "S" }), template: null, ct);
+var large = await extractor.ExtractAsync(url, schema, ScriptInputs.From(new { size = "L" }), template: null, ct);
+// small.Source is Authored, large.Source is StoredScript: one script, one model call, and large.Inputs holds { size: "L" }.
+```
+
+`ExtractAsync<T>(url, inputs, template, ct)` is the typed form, and `ScriptedExtractor.GetHealth` and
+`ScriptStore.Find` have overloads that take inputs. A script then looks like:
+
+```csharp
+await Page.GotoAsync(Url);
+var size = Inputs.GetProperty("size").GetString()!;
+await Page.Locator("#size").SelectOptionAsync(size);
+return JsonSerializer.Serialize(new Dictionary<string, object?> { ["size"] = size, ["price"] = await Page.Locator("#price").InnerTextAsync() });
+```
+
+`Inputs` is only data. `ScriptGuard` still blocks file, process and network access, `Page.Context`, `Page.APIRequest`
+and reflection, so the script cannot do more with the values than drive the page.
+
+### The input schema and the store key
+
+A script is stored per page (or template), output schema and **input schema**. The input schema is `ScriptInputs.Schema` when
+you pass one (values are checked against it and a mismatch throws `ScriptInputException`), otherwise it is derived from the
+property names of the values, nested objects included; scalar types, `null` and array items are not part of it, so `"S"`, `5`,
+`true` and `null` for one property share a script, and so do `[]` and `["x"]`. The key adds the input schema (an explicit
+one keyed on its full canonical text) and the sorted names of the file inputs, so property order and whitespace do not matter.
+
+- Different values of one shape (`"S"` and `"L"`, `10` and `10.5`, `"1"` and `1`, `null`) share one script.
+- Another property name or other file input names get their own script.
+- When a script must differ by value type, pass an explicit `ScriptInputs.Schema`; the key then follows its full text.
+- Values, file names, MIME types and file bytes are never part of the key or the script's metadata, only the input schema.
+- Without inputs, or with empty ones, the key is exactly what it was before inputs existed, so existing scripts keep working.
+
+Health, decay and the rewrite budget belong to the script, so they are shared by every value of the same input shape. A run's
+inputs are returned in `ScriptedExtraction.Inputs`, so the caller can keep them with the result to reproduce a run. The
+authoring transcript records only each value's name and JSON kind, since values may be personal data, and for files the name,
+size and SHA-256 (never the bytes).
+
+With an explicit `Schema`, `ScriptInputs` checks the values strictly before any work: unlike extraction output, a constraint
+(`enum`, bounds, `pattern`, lengths) on an optional property that is present must hold too.
+
+### Authoring with inputs
+
+When inputs are given, the agent's prompt carries the input schema and this run's values, and the script is accepted only if
+it follows them:
+
+1. It must read `Inputs` (and `Files`, when files are given); a script that never touches them is rejected without a run.
+2. It runs with your values and must pass the usual checks.
+3. It runs a second time with other values: the `alternate_inputs` the agent submitted (they must match the input schema), or
+   values derived from yours (the next enum value, a number plus one inside its bounds, exclusive ones included, a negated
+   boolean; strings stay). `alternate_inputs` equal to your values count as missing. Its data must differ from the first run's,
+   otherwise it is rejected as ignoring its inputs. When no other value can be derived, or the sample does not match the input
+   schema, for example one free-text property, this step is skipped and only the static check applies. A derived sample that
+   fails on the page is ignored; one the agent chose that fails rejects the script.
+
+Prefer an explicit input schema with `enum`, `minimum`/`maximum` (or the exclusive variants) when the page only accepts certain values, so the second
+sample is always one the page offers.
+
+## File inputs
+
+A script can attach a file the caller provides to a file input, without ever touching a host file:
+
+```csharp
+var inputs = new ScriptInputs(JsonDocument.Parse("{}").RootElement)
+{
+    Files = { ["drawing"] = new ScriptFile("part.pdf", "application/pdf", File.ReadAllBytes(path)) },
+};
+await extractor.ExtractAsync(url, schema, inputs, template: null, ct);
+```
+
+The script attaches it by the name you gave it:
+
+```csharp
+await Page.GotoAsync(Url);
+await Files.AttachAsync(Page.Locator("input[type=file]"), "drawing");
+```
+
+- **Size.** A file is at most `ScriptInputs.MaxFileBytes` (5 MB). A larger one, a blank name or MIME type, or a file name
+  with a directory part (`/`, `\`) throws `ScriptInputException` before any browser or model work.
+- **Bytes only.** The file is held in memory and sent to the script host process as bytes inside the run request. `ScriptFiles`
+  exposes the names, never the content, and no path exists anywhere in the protocol, so no host path reaches the script
+  process. The page sees only the file name you gave it, and its `input.value` is the browser's fake path.
+- **The security boundary stays.** `SetInputFiles`/`SetInputFilesAsync`, `IFileChooser` and `IDownload` (and `SaveAsAsync`)
+  are still refused when written in a script. The one upload call lives in host code (`ScriptFiles.AttachAsync`), which is
+  outside the scripts the guard checks. The guard is a compile-time allow-list, not an operating-system sandbox, and the
+  script host still runs as the current user; still only run scripts this application wrote or a person reviewed.
+- **Store key.** Only the file input *names* are part of the key (see above), so a different file under the same name
+  reuses the script.
+
+The sample's `configure` command shows both: `dotnet run --project samples/Sanare.Sample -- configure --file README.md`.

@@ -85,17 +85,36 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
     /// <summary>Runs <paramref name="script"/> against <paramref name="url"/> and returns its output checked against <paramref name="schema"/>, with the backend of this runner's browser.</summary>
     /// <inheritdoc cref="RunAsync" path="/param"/>
     /// <exception cref="ScriptBrokenException">The script no longer produces data for the schema, or the site blocked it.</exception>
-    public async Task<ScriptRun> RunScriptAsync(
+    public Task<ScriptRun> RunScriptAsync(
         string script,
         Uri url,
         JsonElement schema,
         TimeSpan? timeout = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        RunScriptAsync(script, url, schema, null, timeout, cancellationToken);
+
+    /// <summary>Runs <paramref name="script"/> with <paramref name="inputs"/> available to it as <c>Inputs</c> and <c>Files</c>, and returns its output checked against <paramref name="schema"/>.</summary>
+    /// <param name="script">The script source.</param>
+    /// <param name="url">The page to extract from.</param>
+    /// <param name="schema">The JSON Schema the output must match.</param>
+    /// <param name="inputs">The inputs of the run, or <see langword="null"/> for none; validated before any browser is touched.</param>
+    /// <param name="timeout">How long the script may run; <see cref="DefaultTimeout"/> when omitted.</param>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    /// <exception cref="ScriptInputException"><paramref name="inputs"/> are invalid, for example a file over <see cref="ScriptInputs.MaxFileBytes"/>.</exception>
+    /// <exception cref="ScriptBrokenException">The script no longer produces data for the schema, or the site blocked it.</exception>
+    public async Task<ScriptRun> RunScriptAsync(
+        string script,
+        Uri url,
+        JsonElement schema,
+        ScriptInputs? inputs,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(script);
         ArgumentNullException.ThrowIfNull(url);
+        inputs?.Validate();
 
-        var output = await ExecuteAsync(script, url, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
+        var output = await ExecuteAsync(script, url, inputs, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
         return new ScriptRun(Validate(output, schema), BrowserLauncher.BackendOf(browser));
     }
 
@@ -137,9 +156,9 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         return result;
     }
 
-    private async Task<string?> ExecuteAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<string?> ExecuteAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var request = await CreateRequestAsync(script, url, timeout, cancellationToken).ConfigureAwait(false);
+        var request = await CreateRequestAsync(script, url, inputs, timeout, cancellationToken).ConfigureAwait(false);
         var throttleResponsesBefore = RateLimiter?.GetAllStatistics();
         var pausedBefore = RateLimiter is not null && LimiterOf(browser) == RateLimiter && RateLimiter.Cooldown(url) > RateLimiter.Options.MaxHold;
         var broker = new ScriptHttpBroker(RateLimiter, ChallengeDetector);
@@ -168,8 +187,12 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         return response.Output;
     }
 
-    private async Task<ScriptRequest> CreateRequestAsync(string script, Uri url, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<ScriptRequest> CreateRequestAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
     {
+        JsonElement? values = inputs is { IsEmpty: false } ? inputs.Values : null;
+        IReadOnlyList<ScriptFilePayload>? files = inputs is { Files.Count: > 0 }
+            ? [.. inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new ScriptFilePayload(pair.Key, pair.Value.FileName, pair.Value.MimeType, pair.Value.Content))]
+            : null;
         var milliseconds = (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue);
         switch (browser)
         {
@@ -181,11 +204,13 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                     script,
                     milliseconds,
                     new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()),
-                    InspectNavigation);
+                    InspectNavigation,
+                    Inputs: values,
+                    Files: files);
             case { Protocol: BrowserProtocol.Cdp }:
                 // The script host paces a Lightpanda page itself, so it attaches past the proxy that paces agent-browser.
                 var endpoint = browser is LightpandaBrowserSession lightpanda ? lightpanda.DirectEndpoint : browser.Endpoint;
-                return new ScriptRequest(endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession);
+                return new ScriptRequest(endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession, Inputs: values, Files: files);
             default:
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");
