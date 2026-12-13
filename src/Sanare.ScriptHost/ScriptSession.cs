@@ -149,7 +149,7 @@ internal static class ScriptSession
                     navigation = response;
                 }
             };
-            var http = new ScriptHttp((url, token) => FetchAsync(context, url, requestTimeout, token), gate, deadline);
+            var http = new ScriptHttp((url, maxBytes, token) => FetchAsync(context, url, maxBytes, requestTimeout, token), gate, deadline);
             var globals = new ScriptGlobals(page, request.Url, deadline, http, request.Inputs ?? EmptyInputs(), new ScriptFiles(request.Files ?? []));
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)
@@ -176,7 +176,7 @@ internal static class ScriptSession
     }
 
     // Redirects are followed by ScriptHttp itself so every hop is paced on its own host; the context shares the page's cookies.
-    private static async Task<HttpFetch> FetchAsync(IBrowserContext context, Uri url, float timeout, CancellationToken cancellationToken)
+    private static async Task<HttpFetch> FetchAsync(IBrowserContext context, Uri url, int maxBytes, float timeout, CancellationToken cancellationToken)
     {
         var response = await context.APIRequest.GetAsync(url.AbsoluteUri, new APIRequestContextOptions { MaxRedirects = 0, FailOnStatusCode = false, Timeout = timeout })
             .WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -184,9 +184,9 @@ internal static class ScriptSession
         {
             var headers = new Dictionary<string, string>(response.Headers, StringComparer.OrdinalIgnoreCase);
             // Best effort: a chunked or compressed response has no usable length, and Playwright buffers the whole body before it can be measured.
-            if (headers.TryGetValue("content-length", out var length) && long.TryParse(length, out var size) && size > ScriptHttp.MaxBodyBytes)
+            if (headers.TryGetValue("content-length", out var length) && long.TryParse(length, out var size) && size > maxBytes)
             {
-                throw new InvalidOperationException($"The response from {url} is larger than {ScriptHttp.MaxBodyBytes} bytes.");
+                throw new InvalidOperationException($"The response from {url} is larger than {maxBytes} bytes.");
             }
 
             var body = await response.BodyAsync().WaitAsync(cancellationToken).ConfigureAwait(false);

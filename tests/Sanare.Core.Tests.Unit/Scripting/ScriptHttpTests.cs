@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Time.Testing;
 using Sanare.Core.Scripting;
+using Sanare.Core.Tests.Unit.Support;
 using Sanare.Core.Throttling;
 using Sanare.ScriptHost;
 
@@ -147,7 +148,7 @@ public class ScriptHttpTests
         new(status, headers.ToDictionary(h => h.Name, h => h.Value, StringComparer.OrdinalIgnoreCase), System.Text.Encoding.UTF8.GetBytes(body));
 
     private static ScriptHttp Http(IHttpGate gate, Func<Uri, HttpFetch> fetch) =>
-        new((url, _) => Task.FromResult(fetch(url)), gate, TestContext.Current.CancellationToken);
+        new((url, _, _) => Task.FromResult(fetch(url)), gate, TestContext.Current.CancellationToken);
 
     [Fact]
     public async Task GetJsonAsync_AdmitsTheRequestThenReportsTheResponseAndReturnsTheParsedBody()
@@ -219,6 +220,102 @@ public class ScriptHttpTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetJsonAsync("https://shop.example/api"));
 
         Assert.Contains("larger", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_AdmitsTheRequestThenReportsTheResponseAndReturnsTheTextWithRowsAsLines()
+    {
+        var gate = new FakeGate();
+        var http = Http(gate, _ => new HttpFetch(200, new Dictionary<string, string>(), PdfFixtures.Table("Zone|Pallet|Price", "NL|1|45,00", "DE|2|89,50")));
+
+        var pdf = await http.GetPdfTextAsync("https://shop.example/Transportkosten.pdf");
+
+        Assert.Equal(["Zone\tPallet\tPrice", "NL\t1\t45,00", "DE\t2\t89,50"], pdf.Text.Split('\n'));
+        Assert.Single(pdf.Pages);
+        Assert.Equal(["admit https://shop.example/Transportkosten.pdf", "report https://shop.example/Transportkosten.pdf 200"], gate.Calls);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_KeepsACellWithOnlyAFloatingGlyphOnItsRow()
+    {
+        var http = Http(new FakeGate(), _ => new HttpFetch(200, new Dictionary<string, string>(), PdfFixtures.Table("Zone 3|-|12,50", "Typography|gypsy|7,00")));
+
+        var pdf = await http.GetPdfTextAsync("https://shop.example/t.pdf");
+
+        Assert.Equal(["Zone 3\t-\t12,50", "Typography\tgypsy\t7,00"], pdf.Text.Split('\n'));
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_PacesEveryRedirectHopOnItsOwnHost()
+    {
+        var gate = new FakeGate();
+        var pdf = PdfFixtures.Table("NL|45,00");
+        var http = Http(gate, url => url.Host == "shop.example"
+            ? Json("", 302, ("Location", "https://cdn.example/tariff.pdf"))
+            : new HttpFetch(200, new Dictionary<string, string>(), pdf));
+
+        var result = await http.GetPdfTextAsync("https://shop.example/tariff");
+
+        Assert.Equal("NL\t45,00", result.Text);
+        Assert.Equal(
+            ["admit https://shop.example/tariff", "report https://shop.example/tariff 302", "admit https://cdn.example/tariff.pdf", "report https://cdn.example/tariff.pdf 200"],
+            gate.Calls);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_RefusesADocumentOverTheCapButAllowsOneThatJsonWouldRefuse()
+    {
+        var http = Http(new FakeGate(), _ => new HttpFetch(200, new Dictionary<string, string>(), new byte[ScriptHttp.MaxDocumentBytes + 1]));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetPdfTextAsync("https://shop.example/big.pdf"));
+
+        Assert.Contains("larger than 10485760", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_FailsClearlyOnAPdfWithoutATextLayer()
+    {
+        var http = Http(new FakeGate(), _ => new HttpFetch(200, new Dictionary<string, string>(), PdfFixtures.Blank()));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetPdfTextAsync("https://shop.example/scan.pdf"));
+
+        Assert.Contains("no text layer", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_FailsOnAnAnswerThatIsNotAPdf()
+    {
+        var http = Http(new FakeGate(), _ => Json("<html>hi</html>"));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetPdfTextAsync("https://shop.example/page"));
+
+        Assert.Contains("not a PDF", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_FailsOnAnErrorStatusInsteadOfReadingItsBody()
+    {
+        var http = Http(new FakeGate(), _ => Json("not found", 404));
+
+        var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetPdfTextAsync("https://shop.example/gone.pdf"));
+
+        Assert.Contains("404", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_ThrowsWhenTheGateBlocksBeforeOrAfterTheRequest()
+    {
+        var sent = 0;
+        var pdf = PdfFixtures.Table("NL|45,00");
+        var refusing = Http(new FakeGate(admit: _ => "paused"), _ => { sent++; return new HttpFetch(200, new Dictionary<string, string>(), pdf); });
+        var blocking = Http(new FakeGate(report: _ => "challenge"), _ => new HttpFetch(200, new Dictionary<string, string>(), pdf));
+
+        var before = await Assert.ThrowsAsync<InvalidOperationException>(() => refusing.GetPdfTextAsync("https://shop.example/t.pdf"));
+        var after = await Assert.ThrowsAsync<InvalidOperationException>(() => blocking.GetPdfTextAsync("https://shop.example/t.pdf"));
+
+        Assert.Equal("paused", before.Message);
+        Assert.Equal(0, sent);
+        Assert.Equal("challenge", after.Message);
     }
 
     [Fact]

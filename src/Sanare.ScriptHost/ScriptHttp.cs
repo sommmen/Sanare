@@ -8,14 +8,22 @@ namespace Sanare.ScriptHost;
 /// <param name="Body">The parsed JSON body; undefined when a non-2xx answer carried no JSON.</param>
 public sealed record HttpJson(int Status, JsonElement Body);
 
+/// <summary>The answer to <see cref="ScriptHttp.GetPdfTextAsync"/>.</summary>
+/// <param name="Text">The text of every page, one line per row of text, pages separated by a blank line.</param>
+/// <param name="Pages">The text of each page, in order; a page without text is an empty string.</param>
+public sealed record PdfText(string Text, IReadOnlyList<string> Pages);
+
 /// <summary>
 /// The only way a script makes HTTP calls: GET requests that return JSON, sent through the browser context's request
 /// API so its cookies apply, and paced and judged by the host application's rate limiter like page loads.
 /// </summary>
 public sealed class ScriptHttp
 {
-    /// <summary>The largest response body, in bytes, a call accepts.</summary>
+    /// <summary>The largest response body, in bytes, <see cref="GetJsonAsync"/> accepts.</summary>
     public const int MaxBodyBytes = 2 * 1024 * 1024;
+
+    /// <summary>The largest document, in bytes, <see cref="GetPdfTextAsync"/> accepts.</summary>
+    public const int MaxDocumentBytes = 10 * 1024 * 1024;
 
     private const int MaxRedirects = 5;
 
@@ -37,6 +45,30 @@ public sealed class ScriptHttp
     /// <param name="url">An absolute <c>http</c> or <c>https</c> URL.</param>
     public async Task<HttpJson> GetJsonAsync(string url)
     {
+        var (final, fetched) = await SendAsync(url, MaxBodyBytes).ConfigureAwait(false);
+        return new HttpJson(fetched.Status, Body(final, fetched.Status, Encoding.UTF8.GetString(fetched.Body)));
+    }
+
+    /// <summary>
+    /// Sends a GET request to <paramref name="url"/> and returns the text of the PDF it answers with, one line per row of
+    /// text on the page, so a table row stays on one line with its columns separated by a tab. Redirects are followed, each hop
+    /// paced on its own host, and the call fails when the host is rate limiting or serving a challenge page, when the
+    /// answer is not a 2xx PDF of at most <see cref="MaxDocumentBytes"/> bytes, or when the PDF holds no text (a scanned image).
+    /// </summary>
+    /// <param name="url">An absolute <c>http</c> or <c>https</c> URL.</param>
+    public async Task<PdfText> GetPdfTextAsync(string url)
+    {
+        var (final, fetched) = await SendAsync(url, MaxDocumentBytes).ConfigureAwait(false);
+        if (fetched.Status is < 200 or >= 300)
+        {
+            throw new InvalidOperationException($"The site answered {fetched.Status} for {final}, which is not a document.");
+        }
+
+        return await Task.Run(() => PdfTextReader.Read(final, fetched.Body, _cancellationToken), _cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<(Uri Url, HttpFetch Fetched)> SendAsync(string url, int maxBytes)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
         var current = Parse(url);
         for (var redirects = 0; ; redirects++)
@@ -47,18 +79,17 @@ public sealed class ScriptHttp
                 throw new InvalidOperationException(refused);
             }
 
-            var fetched = await _fetch(current, _cancellationToken).WaitAsync(_cancellationToken).ConfigureAwait(false);
-            var oversized = fetched.Body.Length > MaxBodyBytes;
-            var text = Encoding.UTF8.GetString(fetched.Body, 0, oversized ? Math.Min(fetched.Body.Length, ScriptProtocol.PageTextLimit * 4) : fetched.Body.Length);
-            var blocked = await _gate.ReportAsync(current, fetched.Status, fetched.Headers, Truncate(text), _cancellationToken).ConfigureAwait(false);
+            var fetched = await _fetch(current, maxBytes, _cancellationToken).WaitAsync(_cancellationToken).ConfigureAwait(false);
+            var sample = Encoding.UTF8.GetString(fetched.Body, 0, Math.Min(fetched.Body.Length, ScriptProtocol.PageTextLimit * 4));
+            var blocked = await _gate.ReportAsync(current, fetched.Status, fetched.Headers, Truncate(sample), _cancellationToken).ConfigureAwait(false);
             if (blocked is not null)
             {
                 throw new InvalidOperationException(blocked);
             }
 
-            if (oversized)
+            if (fetched.Body.Length > maxBytes)
             {
-                throw new InvalidOperationException($"The response from {current} is larger than {MaxBodyBytes} bytes.");
+                throw new InvalidOperationException($"The response from {current} is larger than {maxBytes} bytes.");
             }
 
             if (fetched.Status is 301 or 302 or 303 or 307 or 308 && fetched.Headers.TryGetValue("location", out var location))
@@ -69,7 +100,7 @@ public sealed class ScriptHttp
                 continue;
             }
 
-            return new HttpJson(fetched.Status, Body(current, fetched.Status, text));
+            return (current, fetched);
         }
     }
 
@@ -99,11 +130,10 @@ public sealed class ScriptHttp
         return text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
     }
 }
-
 /// <summary>One response as the request API returned it, without following redirects.</summary>
 internal sealed record HttpFetch(int Status, IReadOnlyDictionary<string, string> Headers, byte[] Body);
 
-internal delegate Task<HttpFetch> HttpFetcher(Uri url, CancellationToken cancellationToken);
+internal delegate Task<HttpFetch> HttpFetcher(Uri url, int maxBytes, CancellationToken cancellationToken);
 
 /// <summary>
 /// The host application's say over every script HTTP call: it admits a request (waiting for the host's turn) and
