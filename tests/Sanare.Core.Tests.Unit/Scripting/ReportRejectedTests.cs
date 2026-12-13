@@ -114,12 +114,12 @@ public sealed class ReportRejectedTests : IDisposable
             ScriptedChatClient.Says("Submitted."),
             ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, FixedScript),
             ScriptedChatClient.Says("Fixed."));
-        var allow = false;
+        var allow = new System.Runtime.CompilerServices.StrongBox<bool>(false);
         var seen = new List<string?>();
         var policy = new ScriptRepairPolicy
         {
             RepairDelay = TimeSpan.FromHours(1),
-            ShouldRepair = health => { seen.Add(health.RejectedReason); return allow; },
+            ShouldRepair = health => { seen.Add(health.RejectedReason); return allow.Value; },
         };
         var (extractor, _) = Create(model, policy);
         await extractor.ExtractAsync(First, Schema, Template, ct);
@@ -128,7 +128,7 @@ public sealed class ReportRejectedTests : IDisposable
         Assert.Equal(ExtractionSource.StoredScript, (await extractor.ExtractAsync(First, Schema, Template, ct)).Source);
         _time.Advance(TimeSpan.FromHours(2));
         Assert.Equal(ExtractionSource.StoredScript, (await extractor.ExtractAsync(First, Schema, Template, ct)).Source);
-        allow = true;
+        allow.Value = true;
         var repaired = await extractor.ExtractAsync(First, Schema, Template, ct);
 
         Assert.Equal(ExtractionSource.Repaired, repaired.Source);
