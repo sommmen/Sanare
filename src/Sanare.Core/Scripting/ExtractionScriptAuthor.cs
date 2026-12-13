@@ -371,7 +371,9 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             return prompt;
         }
 
-        prompt += decayedPaths is { Count: > 0 }
+        prompt += previousFailure.StartsWith(ScriptHealth.RejectionPrefix, StringComparison.Ordinal)
+            ? $"\nThe previous script for this page still runs, but the application that uses its data rejected what it returned ({previousFailure}).\nIts selectors probably read the wrong elements or values; inspect the page again and make the script return correct data.\n"
+            : decayedPaths is { Count: > 0 }
             ? $"\nThe previous script for this page still runs but extracts less, or worse, data than it used to: {previousFailure}\n" +
               "The script must fill these fields again. Each was last filled and valid on the reference page named; compare it with the current page to see what changed:\n" +
               string.Join('\n', decayedPaths.Select(path => path.ReferenceUrl is null ? $"- {path.Path}" : $"- {path.Path}: {path.ReferenceUrl}")) + "\n"
