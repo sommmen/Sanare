@@ -45,6 +45,43 @@ public class ExtractionScriptAuthorTests
     }
 
     [Fact]
+    public void BuildPrompt_WithEmptyInputsIsIdenticalToThePromptWithoutInputs()
+    {
+        var schema = SchemaJson.Create<Product>();
+
+        Assert.Equal(
+            ExtractionScriptAuthor.BuildPrompt(Url, schema, previousFailure: null),
+            ExtractionScriptAuthor.BuildPrompt(Url, schema, previousFailure: null, inputs: ScriptInputs.None));
+        Assert.Equal(
+            ExtractionScriptAuthor.BuildPrompt(Url, schema, previousFailure: null),
+            ExtractionScriptAuthor.BuildPrompt(Url, schema, previousFailure: null, inputs: null));
+    }
+
+    [Fact]
+    public void BuildPrompt_WithInputsListsTheInputSchemaThisRunsValuesAndTheFilesButNotTheirBytes()
+    {
+        var inputs = new ScriptInputs(SchemaJson.Parse("""{"size":"S"}""")) { Files = { ["drawing"] = new ScriptFile("part.pdf", "application/pdf", new byte[2048]) } };
+
+        var prompt = ExtractionScriptAuthor.BuildPrompt(Url, SchemaJson.Create<Product>(), previousFailure: null, inputs: inputs);
+
+        Assert.Contains("Inputs", prompt, StringComparison.Ordinal);
+        Assert.Contains("\"size\"", prompt, StringComparison.Ordinal);
+        Assert.Contains("\"S\"", prompt, StringComparison.Ordinal);
+        Assert.Contains("drawing", prompt, StringComparison.Ordinal);
+        Assert.Contains("part.pdf", prompt, StringComparison.Ordinal);
+        Assert.Contains("application/pdf", prompt, StringComparison.Ordinal);
+        Assert.Contains("2048", prompt, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Instructions_DescribeInputsAndFilesAndKeepFileUploadsBlocked()
+    {
+        Assert.Contains("JsonElement Inputs", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.Contains("Files.AttachAsync", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.Contains("SetInputFiles", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void BuildPrompt_ForADecayNamesTheHealthReasonAndEachDecayedPathWithItsReferencePage()
     {
         var prompt = ExtractionScriptAuthor.BuildPrompt(

@@ -150,7 +150,7 @@ internal static class ScriptSession
                 }
             };
             var http = new ScriptHttp((url, token) => FetchAsync(context, url, requestTimeout, token), gate, deadline);
-            var globals = new ScriptGlobals(page, request.Url, deadline, http);
+            var globals = new ScriptGlobals(page, request.Url, deadline, http, request.Inputs ?? EmptyInputs(), new ScriptFiles(request.Files ?? []));
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)
                 .WaitAsync(deadline).ConfigureAwait(false);
@@ -167,6 +167,12 @@ internal static class ScriptSession
             await CompleteAsync(pacing).ConfigureAwait(false);
             return await WithNavigationAsync(Failed(HostFailure.Runtime, $"The script failed: {exception.GetType().Name}: {exception.Message}"), request, page, navigation).ConfigureAwait(false);
         }
+    }
+
+    private static JsonElement EmptyInputs()
+    {
+        using var document = JsonDocument.Parse("{}");
+        return document.RootElement.Clone();
     }
 
     // Redirects are followed by ScriptHttp itself so every hop is paced on its own host; the context shares the page's cookies.

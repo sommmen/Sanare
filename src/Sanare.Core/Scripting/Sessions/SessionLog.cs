@@ -75,7 +75,7 @@ public sealed class SessionLog
         return removed;
     }
 
-    internal SessionTranscript Start(Uri url, JsonElement schema, string? model, string? reason)
+    internal SessionTranscript Start(Uri url, JsonElement schema, string? model, string? reason, ScriptInputs? inputs = null)
     {
         var started = _time.GetUtcNow();
         var id = SessionId.Create(started);
@@ -109,7 +109,7 @@ public sealed class SessionLog
 
         Track(stream);
         var transcript = new SessionTranscript(id, stream, Options, _time, started);
-        transcript.WriteStart(url, schema, model, reason);
+        transcript.WriteStart(url, schema, model, reason, inputs);
         return transcript;
     }
 

@@ -42,6 +42,9 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
     /// <summary>Gets the id of the agent run that authored or repaired the script, which names its transcript and is in the script's commit as <c>Sanare-Session</c>; see <see cref="SessionLog"/>.</summary>
     /// <remarks><see langword="null"/> when a stored script ran or when built elsewhere.</remarks>
     public string? SessionId { get; init; }
+
+    /// <summary>Gets the inputs this extraction ran with; <see langword="null"/> when none were passed.</summary>
+    public ScriptInputs? Inputs { get; init; }
 }
 
 /// <summary>
@@ -94,7 +97,23 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         var result = await ExtractAsync(url, SchemaJson.Create<T>(), template, cancellationToken).ConfigureAwait(false);
         var data = result.Data.Deserialize<T>(SchemaJson.Options)
             ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
-        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend, SessionId = result.SessionId };
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend, SessionId = result.SessionId, Inputs = result.Inputs };
+    }
+
+    /// <summary>Extracts <typeparamref name="T"/> from <paramref name="url"/> with script inputs; one stored script serves every value of the same input shape.</summary>
+    /// <param name="url">The page to extract from.</param>
+    /// <param name="inputs">The values and files the script reads; see <see cref="ScriptInputs"/>.</param>
+    /// <param name="template">The page template whose script to reuse, or <see langword="null"/> for one script per exact URL.</param>
+    /// <param name="cancellationToken">Cancels extraction.</param>
+    /// <exception cref="ScriptInputException"><paramref name="inputs"/> are invalid, for example a file over <see cref="ScriptInputs.MaxFileBytes"/>; thrown before any browser or model work.</exception>
+    /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
+    /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
+    public async Task<ScriptedExtraction<T>> ExtractAsync<T>(Uri url, ScriptInputs inputs, string? template, CancellationToken cancellationToken)
+    {
+        var result = await ExtractAsync(url, SchemaJson.Create<T>(), inputs, template, cancellationToken).ConfigureAwait(false);
+        var data = result.Data.Deserialize<T>(SchemaJson.Options)
+            ?? throw new JsonException($"The extracted data could not be read as {typeof(T).Name}.");
+        return new ScriptedExtraction<T>(data, result.Source, result.Script, result.Breakage, result.Usage) { Quality = result.Quality, Health = result.Health, Backend = result.Backend, SessionId = result.SessionId, Inputs = result.Inputs };
     }
 
     /// <summary>Extracts data matching an arbitrary JSON <paramref name="schema"/> from <paramref name="url"/>.</summary>
@@ -110,21 +129,54 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     /// <param name="cancellationToken">Cancels extraction; required so a call passing only a token keeps binding to the overload without a template.</param>
     /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
     /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
-    public async Task<ScriptedExtraction<JsonElement>> ExtractAsync(
+    public Task<ScriptedExtraction<JsonElement>> ExtractAsync(
         Uri url,
         JsonElement schema,
+        string? template,
+        CancellationToken cancellationToken) =>
+        ExtractCoreAsync(url, schema, null, template, cancellationToken);
+
+    /// <summary>Extracts data matching <paramref name="schema"/> from <paramref name="url"/> with script inputs; one stored script serves every value of the same input shape.</summary>
+    /// <param name="url">The page to extract from.</param>
+    /// <param name="schema">The JSON Schema of the data to extract.</param>
+    /// <param name="inputs">The values and files the script reads; see <see cref="ScriptInputs"/>.</param>
+    /// <param name="template">The page template whose script to reuse, or <see langword="null"/> for one script per exact URL.</param>
+    /// <param name="cancellationToken">Cancels extraction.</param>
+    /// <exception cref="ScriptInputException"><paramref name="inputs"/> are invalid, for example a file over <see cref="ScriptInputs.MaxFileBytes"/>; thrown before any browser or model work.</exception>
+    /// <exception cref="ScriptBrokenException">The stored script broke and <see cref="RepairBrokenScripts"/> is off.</exception>
+    /// <exception cref="ScriptAuthoringException">The agent could not write a working script.</exception>
+    public Task<ScriptedExtraction<JsonElement>> ExtractAsync(
+        Uri url,
+        JsonElement schema,
+        ScriptInputs inputs,
+        string? template,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inputs);
+        return ExtractCoreAsync(url, schema, inputs, template, cancellationToken);
+    }
+
+    private async Task<ScriptedExtraction<JsonElement>> ExtractCoreAsync(
+        Uri url,
+        JsonElement schema,
+        ScriptInputs? inputs,
         string? template,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(url);
-
-        var stored = store.Find(url, schema, template);
-        if (stored is null)
+        inputs?.Validate();
+        if (inputs is { IsEmpty: true })
         {
-            return await AuthorAsync(url, schema, template, ExtractionSource.Authored, breakage: null, brokenScript: null, decayedPaths: null, cancellationToken).ConfigureAwait(false);
+            inputs = null;
         }
 
-        var (run, breakage) = await TryRunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
+        var stored = store.Find(url, schema, template, inputs);
+        if (stored is null)
+        {
+            return await AuthorAsync(url, schema, inputs, template, ExtractionSource.Authored, breakage: null, brokenScript: null, decayedPaths: null, cancellationToken).ConfigureAwait(false);
+        }
+
+        var (run, breakage) = await TryRunStoredAsync(stored, url, schema, inputs, template, cancellationToken).ConfigureAwait(false);
 
         // A blocked page says nothing about the script; rewriting it would cost a model call and replace a working script.
         if (breakage is { Failure: ScriptFailure.Throttled })
@@ -136,7 +188,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         // rewritten. Removed elements also surface this way, which is why a second failure does count as a change.
         if (run is null && !PageProbablyChanged(breakage!))
         {
-            (run, breakage) = await TryRunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false);
+            (run, breakage) = await TryRunStoredAsync(stored, url, schema, inputs, template, cancellationToken).ConfigureAwait(false);
             if (breakage is { Failure: ScriptFailure.Throttled })
             {
                 throw breakage;
@@ -145,15 +197,15 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
 
         if (run is not null)
         {
-            return await RepairDecayAsync(stored, run, url, schema, template, cancellationToken).ConfigureAwait(false);
+            return await RepairDecayAsync(stored, run, url, schema, inputs, template, cancellationToken).ConfigureAwait(false);
         }
 
-        if (BrowserUnavailable(breakage!) || RewriteBudgetSpent(url, schema, template))
+        if (BrowserUnavailable(breakage!) || RewriteBudgetSpent(url, schema, inputs, template))
         {
             throw breakage!;
         }
 
-        return await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths: null, cancellationToken).ConfigureAwait(false);
+        return await AuthorAsync(url, schema, inputs, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths: null, cancellationToken).ConfigureAwait(false);
     }
 
     // With repair off a breakage propagates from the first run.
@@ -161,12 +213,13 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         StoredScript stored,
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         string? template,
         CancellationToken cancellationToken)
     {
         try
         {
-            return (await RunStoredAsync(stored, url, schema, template, cancellationToken).ConfigureAwait(false), null);
+            return (await RunStoredAsync(stored, url, schema, inputs, template, cancellationToken).ConfigureAwait(false), null);
         }
         catch (ScriptBrokenException exception) when (RepairBrokenScripts)
         {
@@ -181,11 +234,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         ScriptedExtraction<JsonElement> run,
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         string? template,
         CancellationToken cancellationToken)
     {
         var key = Path.GetFileName(stored.Path);
-        if (!ShouldRepairDecay(stored, run.Health, url, schema, template) || !_decayRepairsInFlight.TryAdd(key, 0))
+        if (!ShouldRepairDecay(stored, run.Health, url, schema, inputs, template) || !_decayRepairsInFlight.TryAdd(key, 0))
         {
             return run;
         }
@@ -195,7 +249,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
             var decayed = run.Health.Paths.Where(path => path.Status == ScriptHealthStatus.Decayed).ToList();
             var decayedPaths = decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList();
             var breakage = new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)));
-            var repaired = await AuthorAsync(url, schema, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
+            var repaired = await AuthorAsync(url, schema, inputs, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
             _failedDecayRepairs.TryRemove(key, out _);
             return repaired;
         }
@@ -211,7 +265,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         }
     }
 
-    private bool ShouldRepairDecay(StoredScript stored, ScriptHealth health, Uri url, JsonElement schema, string? template)
+    private bool ShouldRepairDecay(StoredScript stored, ScriptHealth health, Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
         var policy = RepairPolicy;
         var now = _health.Clock.GetUtcNow();
@@ -221,7 +275,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
             && now - since >= policy.RepairDelay
             && !(_failedDecayRepairs.TryGetValue(Path.GetFileName(stored.Path), out var failedAt) && now - failedAt < policy.RewriteWindow)
             && PolicyAllowsRepair(policy, health)
-            && !RewriteBudgetSpent(url, schema, template);
+            && !RewriteBudgetSpent(url, schema, inputs, template);
     }
 
     // A throwing veto must not fail an extraction that already has its data, so it counts as "do not repair".
@@ -250,10 +304,21 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     /// <param name="template">The page template the script is stored under.</param>
     /// <returns>The recorded health, or <see cref="ScriptHealth.Healthy"/> when none was recorded yet.</returns>
     /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
-    public ScriptHealth GetHealth(Uri url, JsonElement schema, string? template = null)
+    public ScriptHealth GetHealth(Uri url, JsonElement schema, string? template = null) => HealthOf(url, schema, null, template);
+
+    /// <summary>Returns the health of the script that extracts <paramref name="schema"/> from <paramref name="url"/> with inputs of the shape of <paramref name="inputs"/>, as last recorded, without extracting.</summary>
+    /// <param name="url">A page of the template, or the page itself without one.</param>
+    /// <param name="schema">The JSON Schema the script returns.</param>
+    /// <param name="inputs">Inputs of the script's shape; their values and files do not matter.</param>
+    /// <param name="template">The page template the script is stored under.</param>
+    /// <returns>The recorded health, or <see cref="ScriptHealth.Healthy"/> when none was recorded yet.</returns>
+    /// <exception cref="ArgumentException"><paramref name="template"/> is a URL pattern that does not match <paramref name="url"/>.</exception>
+    public ScriptHealth GetHealth(Uri url, JsonElement schema, ScriptInputs inputs, string? template) => HealthOf(url, schema, inputs, template);
+
+    private ScriptHealth HealthOf(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
         ArgumentNullException.ThrowIfNull(url);
-        return _health.Get(ScriptStore.FileName(url, schema, ScriptTemplate.KeyFor(url, template)));
+        return _health.Get(ScriptStore.FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs)));
     }
 
     /// <summary>Extracts the same schema from each of <paramref name="urls"/> in turn, so one failing page does not stop the run.</summary>
@@ -299,21 +364,22 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
 
     private IAsyncDisposable? Hold() => Pool?.Hold();
 
-    private bool RewriteBudgetSpent(Uri url, JsonElement schema, string? template) =>
+    private bool RewriteBudgetSpent(Uri url, JsonElement schema, ScriptInputs? inputs, string? template) =>
         RepairPolicy.MaxRewrites is { } limit
-        && store.CountRewrites(url, schema, RepairPolicy.RewriteWindow, template) >= limit;
+        && store.CountRewrites(url, schema, inputs, RepairPolicy.RewriteWindow, template) >= limit;
 
     private async Task<ScriptedExtraction<JsonElement>> RunStoredAsync(
         StoredScript stored,
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         string? template,
         CancellationToken cancellationToken)
     {
-        var run = await runner.RunScriptAsync(stored.Script, url, schema, timeout: null, cancellationToken).ConfigureAwait(false);
-        RecordVerification(url, schema, template);
+        var run = await runner.RunScriptAsync(stored.Script, url, schema, inputs, timeout: null, cancellationToken).ConfigureAwait(false);
+        RecordVerification(url, schema, inputs, template);
         var quality = JsonSchemaChecker.Observe(run.Data, schema, _health.Rules);
-        return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend };
+        return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend, Inputs = inputs };
     }
 
     // The data is already extracted; a health history that cannot be read or written must not fail the extraction.
@@ -343,11 +409,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     }
 
     // The data is already extracted; failing to note which pages the script works on must not fail the extraction.
-    private void RecordVerification(Uri url, JsonElement schema, string? template)
+    private void RecordVerification(Uri url, JsonElement schema, ScriptInputs? inputs, string? template)
     {
         try
         {
-            store.RecordVerification(url, schema, template);
+            store.RecordVerification(url, schema, inputs, template);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or LibGit2Sharp.LibGit2SharpException)
         {
@@ -370,6 +436,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     private async Task<ScriptedExtraction<JsonElement>> AuthorAsync(
         Uri url,
         JsonElement schema,
+        ScriptInputs? inputs,
         string? template,
         ExtractionSource source,
         ScriptBrokenException? breakage,
@@ -379,14 +446,15 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     {
         var decayed = breakage?.Failure == ScriptFailure.Decayed;
         var failure = breakage is null ? null : decayed ? breakage.Message : $"{breakage.Failure}: {breakage.Message}";
-        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions).ConfigureAwait(false);
+        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions, inputs: inputs).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,
             authored.Script,
             failure is null ? null : $"The previous script {(decayed ? "decayed" : "broke")} on {url}: {failure}",
             template,
-            authored.SessionId);
+            authored.SessionId,
+            inputs);
         var quality = JsonSchemaChecker.Observe(authored.SampleData, schema, _health.Rules);
         if (source == ExtractionSource.Repaired)
         {
@@ -399,6 +467,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
             Health = RecordHealth(saved, quality, url),
             Backend = authored.Backend,
             SessionId = authored.SessionId,
+            Inputs = inputs,
         };
     }
 }

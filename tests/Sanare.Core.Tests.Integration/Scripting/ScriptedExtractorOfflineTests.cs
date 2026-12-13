@@ -5,6 +5,7 @@ using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
 using Sanare.Core.Tests.Integration.Throttling;
 using Sanare.Core.Tests.Support;
+using Sanare.Sample;
 using Sanare.Core.Throttling;
 
 namespace Sanare.Core.Tests.Integration.Scripting;
@@ -354,6 +355,146 @@ public sealed class ScriptedExtractorOfflineTests : IDisposable
         Assert.NotEmpty(repairing.Calls);
         Assert.NotNull(failed.LastRejection);
         Assert.DoesNotContain(ScriptFailure.Throttled.ToString(), failed.LastRejection, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithInputs_AuthorsOnceAndReusesTheScriptForOtherValuesOfTheSameShape()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse(ConfiguratorScripts.Schema);
+        var authoring = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ConfiguratorScripts.SubmitTool, ConfiguratorScripts.PriceForSize),
+            ScriptedChatClient.Says("Submitted."));
+
+        var small = await Extractor(authoring, chromium, store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { size = "S" }), null, ct);
+
+        Assert.Equal(ExtractionSource.Authored, small.Source);
+        Assert.Equal("€ 19.00", small.Data.GetProperty("price").GetString());
+        Assert.Equal("S", small.Inputs?.Values.GetProperty("size").GetString());
+
+        var unused = new ScriptedChatClient();
+        var large = await Extractor(unused, chromium, store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { size = "L" }), null, ct);
+
+        Assert.Equal(ExtractionSource.StoredScript, large.Source);
+        Assert.Equal("€ 39.00", large.Data.GetProperty("price").GetString());
+        Assert.Equal("L", large.Inputs?.Values.GetProperty("size").GetString());
+        Assert.Empty(unused.Calls);
+        Assert.Equal(2, authoring.Calls.Count);
+        Assert.Single(store.List());
+        Assert.Equal(small.Script.Path, large.Script.Path);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithADifferentInputShape_AuthorsASecondScriptAndKeepsTheFirst()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse(ConfiguratorScripts.Schema);
+        await Extractor(
+            new ScriptedChatClient(ScriptedChatClient.CallsTool(ConfiguratorScripts.SubmitTool, ConfiguratorScripts.PriceForSize), ScriptedChatClient.Says("Done.")),
+            chromium,
+            store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { size = "S" }), null, ct);
+
+        var second = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(
+                ConfiguratorScripts.SubmitTool,
+                ConfiguratorScripts.PriceForSize.Replace("Inputs.GetProperty(\"size\").GetString()!", "Inputs.GetProperty(\"model\").GetString()!", StringComparison.Ordinal)),
+            ScriptedChatClient.Says("Done."));
+        var other = await Extractor(second, chromium, store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { model = "M" }), null, ct);
+
+        Assert.Equal(ExtractionSource.Authored, other.Source);
+        Assert.Equal(2, store.List().Count);
+        Assert.Equal(ExtractionSource.StoredScript, (await Extractor(new ScriptedChatClient(), chromium, store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { size = "L" }), null, ct)).Source);
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithoutInputs_DoesNotReuseAScriptStoredForInputs()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var schema = SchemaJson.Parse(ConfiguratorScripts.Schema);
+        await Extractor(
+            new ScriptedChatClient(ScriptedChatClient.CallsTool(ConfiguratorScripts.SubmitTool, ConfiguratorScripts.PriceForSize), ScriptedChatClient.Says("Done.")),
+            chromium,
+            store).ExtractAsync(site.Url, schema, ScriptInputs.From(new { size = "S" }), null, ct);
+
+        Assert.Null(store.Find(site.Url, schema));
+        Assert.NotNull(store.Find(site.Url, schema, ScriptInputs.From(new { size = "L" }), null));
+    }
+
+    [Theory]
+    [InlineData(ConfiguratorScripts.IgnoresInputs, "never reads Inputs")]
+    [InlineData(ConfiguratorScripts.TouchesInputsButReturnsConstantData, "same data")]
+    public async Task ExtractAsync_WithInputs_RejectsAScriptThatDoesNotFollowThem(string script, string rejection)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var inputs = new ScriptInputs(
+            SchemaJson.Parse("""{"size":"S"}"""),
+            SchemaJson.Parse("""{"type":"object","properties":{"size":{"enum":["S","M","L"]}},"required":["size"]}"""));
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ConfiguratorScripts.SubmitTool, script),
+            ScriptedChatClient.Says("Giving up."));
+
+        var failed = await Assert.ThrowsAsync<ScriptAuthoringException>(
+            () => Extractor(model, chromium, store).ExtractAsync(site.Url, SchemaJson.Parse(ConfiguratorScripts.Schema), inputs, null, ct));
+
+        Assert.Contains(rejection, failed.LastRejection, StringComparison.Ordinal);
+        Assert.Empty(store.List());
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithAnOversizedFile_ThrowsBeforeTheModelOrTheStoreIsTouched()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(_scripts);
+        var model = new ScriptedChatClient();
+        var inputs = new ScriptInputs(ScriptInputs.None.Values) { Files = { ["drawing"] = new ScriptFile("big.bin", "application/octet-stream", new byte[ScriptInputs.MaxFileBytes + 1]) } };
+
+        await Assert.ThrowsAsync<ScriptInputException>(
+            () => Extractor(model, chromium, store).ExtractAsync(site.Url, SchemaJson.Parse(ConfiguratorScripts.Schema), inputs, null, ct));
+
+        Assert.Empty(model.Calls);
+        Assert.False(Directory.Exists(_scripts));
+    }
+
+    [Fact]
+    public async Task ExtractAsync_WithInputs_RecordsTheValueKindsAndFileDigestsButNeverTheBytesInTheTranscript()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = StaticPageServer.Start(ConfiguratorPage.Html);
+        await using var chromium = await ThrottledChromium.LaunchAsync(new() { MinDelay = TimeSpan.Zero, Jitter = TimeSpan.Zero });
+        var store = new ScriptStore(Path.Combine(_scripts, "scripts"));
+        var content = System.Text.Encoding.UTF8.GetBytes("top secret drawing");
+        var inputs = new ScriptInputs(SchemaJson.Parse("""{"size":"S"}"""), SchemaJson.Parse("""{"type":"object","properties":{"size":{"enum":["S","M","L"]}},"required":["size"]}"""))
+        {
+            Files = { ["drawing"] = new ScriptFile("part.txt", "text/plain", content) },
+        };
+        var script = ConfiguratorScripts.PriceForSize.Replace("await Page.GotoAsync(Url);", "await Page.GotoAsync(Url);\nvar attached = Files.Names.Count;", StringComparison.Ordinal);
+        var model = new ScriptedChatClient(ScriptedChatClient.CallsTool(ConfiguratorScripts.SubmitTool, script), ScriptedChatClient.Says("Done."));
+
+        var authored = await Extractor(model, chromium, store).ExtractAsync(site.Url, SchemaJson.Parse(ConfiguratorScripts.Schema), inputs, null, ct);
+
+        var text = File.ReadAllText(Path.Combine(store.DefaultSessionDirectory, authored.SessionId + ".jsonl"));
+        var start = JsonDocument.Parse(text.Split('\n')[0]).RootElement.GetProperty("inputs");
+        Assert.Equal("String", start.GetProperty("values").GetProperty("size").GetString());
+        var file = Assert.Single(start.GetProperty("files").EnumerateArray());
+        Assert.Equal("drawing", file.GetProperty("name").GetString());
+        Assert.Equal(content.Length, file.GetProperty("bytes").GetInt32());
+        Assert.Equal(Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(content)), file.GetProperty("sha256").GetString());
+        Assert.DoesNotContain("top secret drawing", text, StringComparison.Ordinal);
+        Assert.DoesNotContain(Convert.ToBase64String(content), text, StringComparison.Ordinal);
     }
 
     private static ScriptedExtractor Extractor(ScriptedChatClient model, ThrottledChromium chromium, ScriptStore store, IChallengeDetector? detector = null)

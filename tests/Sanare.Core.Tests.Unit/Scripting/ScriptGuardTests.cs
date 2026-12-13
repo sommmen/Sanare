@@ -47,6 +47,32 @@ public class ScriptGuardTests
     public void Compile_StillRefusesPlaywrightRequestAccess(string script) =>
         Assert.NotEmpty(PlaywrightScriptRunner.Compile(script));
 
+    [Theory]
+    [InlineData("""await Page.Locator("input").SetInputFilesAsync(new FilePayload { Name = "a.txt", MimeType = "text/plain", Buffer = new byte[] { 1 } }); return "{}";""", "SetInputFilesAsync")]
+    [InlineData("""await Page.Locator("input").SetInputFilesAsync("secret.txt"); return "{}";""", "SetInputFilesAsync")]
+    [InlineData("""await Page.SetInputFilesAsync("input", new FilePayload { Name = "a.txt", MimeType = "text/plain", Buffer = new byte[] { 1 } }); return "{}";""", "SetInputFilesAsync")]
+    [InlineData("""var chooser = await Page.WaitForFileChooserAsync(); return "{}";""", "IFileChooser")]
+    [InlineData("""IFileChooser chooser = null; return "{}";""", "IFileChooser")]
+    [InlineData("""var download = await Page.WaitForDownloadAsync(); return "{}";""", "IDownload")]
+    [InlineData("""IDownload download = null; await download.SaveAsAsync("x"); return "{}";""", "IDownload")]
+    public void Compile_StillRefusesFileUploadsAndDownloadsWrittenInTheScript(string script, string api)
+    {
+        var problems = PlaywrightScriptRunner.Compile(script);
+
+        Assert.Contains(problems, problem => problem.Contains(api, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Compile_AllowsInputsAndAttachingANamedFile() =>
+        Assert.Empty(PlaywrightScriptRunner.Compile("""
+            await Page.GotoAsync(Url);
+            var size = Inputs.GetProperty("size").GetString();
+            await Page.Locator("#size").SelectOptionAsync(size!);
+            await Files.AttachAsync(Page.Locator("input[type=file]"), "drawing");
+            var names = string.Join(",", Files.Names);
+            return JsonSerializer.Serialize(new Dictionary<string, object?> { ["size"] = size, ["files"] = names });
+            """));
+
     [Fact]
     public void Compile_AllowsTypicalExtractionCode() =>
         Assert.Empty(PlaywrightScriptRunner.Compile("""
