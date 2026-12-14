@@ -1,5 +1,5 @@
 {
-  "name": "Copilot review for default branch",
+  "name": "main",
   "target": "branch",
   "enforcement": "active",
   "conditions": {
@@ -12,7 +12,7 @@
   },
   "bypass_actors": [
     {
-      "actor_id": 4,
+      "actor_id": 5,
       "actor_type": "RepositoryRole",
       "bypass_mode": "always"
     }

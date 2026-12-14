@@ -1,6 +1,5 @@
 {
   "platform": "github",
-  "ignorePrAuthor": true,
   "repositories": [
     "sommmen/Sanare"
   ]
