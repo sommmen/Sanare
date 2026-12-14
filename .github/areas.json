@@ -3,13 +3,13 @@
   "areas": [
     {
       "name": "browser",
-      "description": "Pluggable browser backends (CloakBrowser, Scrapling, Camoufox, external) and browser tooling install/update",
+      "description": "Pluggable browser backends (CloakBrowser, Scrapling, Camoufox, external) and their tooling",
       "paths": ["src/Sanare.Core/Browser/**"],
       "themes": ["pluggable backends with fallback", "tools auto-install and auto-update"]
     },
     {
       "name": "scripting",
-      "description": "Agent-written Playwright scripts, the out-of-process ScriptHost, script store, health tracking and scheduling",
+      "description": "Agent-written Playwright scripts, the ScriptHost, script store, health tracking and scheduling",
       "paths": ["src/Sanare.Core/Scripting/**", "src/Sanare.ScriptHost/**"],
       "themes": ["script written once, rerun with no model call", "self-healing repair of broken scripts"]
     },
