@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Playwright;
 using Sanare.Core.Extraction;
 using Sanare.Core.Scripting;
+using Sanare.Core.Tests.Unit.Support;
 using Sanare.Core.Tests.Integration.Throttling;
 using Sanare.Core.Throttling;
 
@@ -132,5 +133,48 @@ public sealed class ScriptHttpTests
             """, site.Url, Schema, cancellationToken: ct));
 
         Assert.Equal(ScriptFailure.Throttled, broken.Failure);
+    }
+
+    private static readonly JsonElement TariffSchema = SchemaJson.Parse("""
+        {"type":"object","required":["rows"],"properties":{"rows":{"type":"array","items":{"type":"string"}}}}
+        """);
+
+    private const string PdfScript = """
+        await Page.GotoAsync(Url);
+        var pdf = await Http.GetPdfTextAsync(Url + "doc.pdf");
+        return JsonSerializer.Serialize(new { rows = pdf.Text.Split('\n') });
+        """;
+
+    [Fact]
+    public async Task GetPdfTextAsync_ReadsTableRowsAsLinesAndIsPacedLikeAPageLoad()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = JsonApiSite.Start();
+        site.Document = PdfFixtures.Table("Zone|Pallet|Price", "NL|1|45,00", "DE|2|89,50");
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast);
+        var limiter = chromium.Throttle.Limiter;
+        await using var runner = new PlaywrightScriptRunner(chromium.Session, TextChallengeDetector.Default, limiter);
+
+        var data = await runner.RunAsync(PdfScript, site.Url, TariffSchema, cancellationToken: ct);
+
+        Assert.Equal(["Zone\tPallet\tPrice", "NL\t1\t45,00", "DE\t2\t89,50"], data.GetProperty("rows").EnumerateArray().Select(row => row.GetString()));
+        Assert.Equal(["/", "/doc.pdf"], site.Hits.Select(hit => hit.Path));
+        Assert.Equal(2, limiter.GetStatistics(site.Url).Requests);
+        Assert.InRange(site.Hits[1].At - site.Hits[0].At, Fast.MinDelay - TimeSpan.FromMilliseconds(150), TimeSpan.MaxValue);
+    }
+
+    [Fact]
+    public async Task GetPdfTextAsync_FailsTheRunWithAClearErrorForAPdfWithoutText()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var site = JsonApiSite.Start();
+        site.Document = PdfFixtures.Blank();
+        await using var chromium = await ThrottledChromium.LaunchAsync(Fast);
+        await using var runner = new PlaywrightScriptRunner(chromium.Session, TextChallengeDetector.Default, chromium.Throttle.Limiter);
+
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunAsync(PdfScript, site.Url, TariffSchema, cancellationToken: ct));
+
+        Assert.Equal(ScriptFailure.Runtime, broken.Failure);
+        Assert.Contains("no text layer", broken.Message, StringComparison.Ordinal);
     }
 }

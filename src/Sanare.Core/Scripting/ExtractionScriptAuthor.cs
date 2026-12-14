@@ -488,6 +488,10 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
           CancellationToken CancellationToken
           ScriptHttp Http             - Http.GetJsonAsync(url) sends a GET (http or https only) and returns HttpJson with
                                         int Status and JsonElement Body; it shares the page's cookies
+          Http.GetPdfTextAsync(url)   - returns PdfText with string Text (one line per row of text, the cells of a table row
+                                        separated by a tab, pages separated by a blank line) and IReadOnlyList<string> Pages;
+                                        use it when the page links a PDF whose text holds the data. It fails on a PDF over
+                                        10 MB and on one without a text layer (a scan), so never expect text from an image
           JsonElement Inputs          - the caller's input values, a JSON object ({} without inputs); read every value the
                                         page depends on from here, never hard-code the values you see today
           ScriptFiles Files           - the caller's files: Files.Names, and await Files.AttachAsync(Page.Locator("input[type=file]"), "name")
@@ -515,8 +519,9 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         - Use locator.CountAsync() before reading optional elements, so a missing element yields null, not an error.
         - If the page's own network traffic shows a JSON endpoint that returns the data (watch the requests the page makes
           while it loads), prefer Http.GetJsonAsync on it over driving the UI. Load the page first when the endpoint needs
-          the cookies it sets. Http is GET and JSON only, answers over 2 MB fail, and its calls are rate limited like page
-          loads, so call it sparingly. The result must still fill every required field.
+          the cookies it sets. Http.GetJsonAsync is GET and JSON only and answers over 2 MB fail; Http.GetPdfTextAsync is the only
+          way to read a linked document (read the link's href from the page, resolve it against Url, parse the rows with
+          Regex); both are rate limited like page loads, so call them sparingly. The result must still fill every required field.
         - Only use Page, Http and the imported text, JSON, regex, LINQ and collection APIs. Anything else (files, processes,
           other network access such as HttpClient or Page.APIRequest, reflection, Environment, Type, Console, dynamic,
           unsafe code, #r/#load) is rejected when the script is compiled.

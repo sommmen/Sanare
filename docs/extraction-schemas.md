@@ -281,3 +281,35 @@ await Files.AttachAsync(Page.Locator("input[type=file]"), "drawing");
   reuses the script.
 
 The sample's `configure` command shows both: `dotnet run --project samples/Sanare.Sample -- configure --file README.md`.
+
+## Reading a linked PDF
+
+A page often links a document that holds the data, such as a transport tariff as a PDF. A script reads its text with the `Http` global:
+
+```csharp
+await Page.GotoAsync(Url);
+var href = await Page.Locator("a[href$='.pdf']").First.GetAttributeAsync("href");
+var pdf = await Http.GetPdfTextAsync(new Uri(new Uri(Url), href).AbsoluteUri);
+var rows = pdf.Text.Split('\n')
+    .Select(line => line.Split('\t'))
+    .Where(cells => cells.Length >= 2)
+    .Select(cells => new { zone = cells[0], price = cells[^1] });
+return JsonSerializer.Serialize(new { rows });
+```
+
+- **Lines.** `PdfText.Text` holds one line per row of text on a page, pages separated by a blank line, and `Pages` the text of each
+  page. Words on one row are joined by a space, and a wide gap, as between table columns, by a tab, so a table row stays one
+  line and its cells can be split. Layout is reconstructed from word positions, so a cell that wraps over several lines is
+  several lines.
+- **Limits.** Only `http` and `https`, GET only, redirects at most 5 hops, the answer must be 2xx and at most
+  `ScriptHttp.MaxDocumentBytes` (10 MB), and the call fails when the answer is not a PDF.
+- **No text layer.** A scanned PDF holds only images, so the call fails with an error saying it has no text layer instead of returning
+  empty text. There is no OCR. The error surfaces as a `ScriptFailure.Runtime` failure of the run.
+- **Rate limits.** Each hop waits for its host's turn on the same `HostRateLimiter` as page loads and is counted there; a 429, 403,
+  5xx or challenge ends the run as `ScriptFailure.Throttled` (see [DEVELOPMENT.md](../DEVELOPMENT.md#rate-limiting)).
+- **The security boundary stays.** The script gets text only. The download goes through the host-provided call, and PDF parsing
+  runs inside the script host, so `System.IO`, `HttpClient`, PdfPig and every other file or download API stay refused by `ScriptGuard`.
+- **Authoring.** The agent's prompt describes `Http.GetPdfTextAsync`, so a schema whose data sits in a linked PDF can be authored
+  like any other; the stored script reruns with no model call.
+
+The sample's `pdf` command shows it without a model: `dotnet run --project samples/Sanare.Sample -- pdf <url of a PDF>`.

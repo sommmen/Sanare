@@ -9,6 +9,7 @@ SampleCommand[] commands =
     ScheduleCommand.Command,
     TemplateCommand.Command,
     ConfigureCommand.Command,
+    PdfCommand.Command,
     CatalogCommand.Command,
     BrowserCommand.Command,
     AgentCommand.Command,

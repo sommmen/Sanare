@@ -37,6 +37,9 @@ internal sealed class JsonApiSite : IAsyncDisposable
 
     public string? ApiRetryAfter { get; set; }
 
+    /// <summary>Gets or sets the PDF the <c>/doc.pdf</c> endpoint serves.</summary>
+    public byte[] Document { get; set; } = [];
+
     public IReadOnlyList<(string Path, TimeSpan At)> Hits => [.. _hits];
 
     public static JsonApiSite Start()
@@ -114,6 +117,12 @@ internal sealed class JsonApiSite : IAsyncDisposable
             var body = ApiBody ?? $$"""{"cookie":"{{cookie}}","items":[1,2,3]}""";
             var retry = ApiRetryAfter is null ? "" : $"Retry-After: {ApiRetryAfter}\r\n";
             return Encoding.UTF8.GetBytes($"HTTP/1.1 {ApiStatus} Scripted\r\nContent-Type: application/json\r\n{retry}Content-Length: {Encoding.UTF8.GetByteCount(body)}\r\nConnection: close\r\n\r\n{body}");
+        }
+
+        if (path.StartsWith("/doc.pdf", StringComparison.Ordinal))
+        {
+            var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {Document.Length}\r\nConnection: close\r\n\r\n");
+            return [.. header, .. Document];
         }
 
         const string Page = "<!doctype html><html><head><title>Shop</title></head><body>shop</body></html>";

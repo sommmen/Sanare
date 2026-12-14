@@ -31,7 +31,7 @@ namespace Sanare.Core.Scripting;
 /// <see cref="EscalatingScriptRunner"/> retry the run on the next browser backend.
 /// </para>
 /// <para>
-/// A script may also call <c>Http.GetJsonAsync(url)</c> (GET, JSON only). Playwright's request API runs in the driver, not
+/// A script may also call <c>Http.GetJsonAsync(url)</c> (GET, JSON only) or <c>Http.GetPdfTextAsync(url)</c> (GET, the text of a PDF). Playwright's request API runs in the driver, not
 /// in the browser, so the browser's navigation interception never sees it; the host process therefore asks this runner
 /// before and after each call. The call waits for its host's turn on the <see cref="RateLimiter"/> and is counted there,
 /// its status is recorded, and a 429, 403, 5xx or challenge body pauses the host and ends the run as
