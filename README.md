@@ -79,4 +79,5 @@ known-good versions and every environment variable.
 
 ## License
 
-[MIT](LICENSE)
+The source is licensed under [Apache-2.0](LICENSE). Official binaries are covered by the
+[Open Source Maintenance Fee EULA](OSMFEULA.txt).
