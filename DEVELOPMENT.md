@@ -197,7 +197,15 @@ status. The call is bounded by the script's timeout and `CancellationToken`.
 wholesale; only this wrapper reaches them. Extraction health and required-field
 rules apply unchanged to data filled this way, and the author prompt tells the
 agent to prefer a JSON endpoint seen in the page's network traffic over driving
-the UI. See Rate limiting for how the calls are paced. The host still
+the UI. See Rate limiting for how the calls are paced.
+
+The same global reads a linked PDF: `await Http.GetPdfTextAsync(url)` returns `PdfText` (`Text`, and `Pages`, one string per
+page). The script never sees the bytes or a path, because the download and the PDF parsing (PdfPig) both happen inside the
+host. Text comes back as lines, one per row of text on the page, with the cells of a table row separated by a tab. It follows
+the same rules as `GetJsonAsync` (GET, redirects of at most 5 hops each paced on its own host, throttle statuses and challenges
+end the run as `ScriptFailure.Throttled`), except that the answer must be 2xx and a PDF of at most 10 MB, and a PDF without
+a text layer (a scan) fails with an error saying so rather than returning empty text. `ScriptGuard` still refuses
+`System.IO`, `HttpClient` and PdfPig itself, so no raw download or file API reaches a script. Docs: [Reading a linked PDF](docs/extraction-schemas.md#reading-a-linked-pdf). The host still
 runs as the current user, so this limits what a script can reach and for how
 long but is not an operating-system sandbox; run Sanare in a container or as a
 low-privilege account where scripts must be fully contained, and only run
@@ -297,7 +305,7 @@ the backoff keeps doubling instead of being reset by the 200) and the run ends a
 `ScriptFailure.Throttled`, so it is never mistaken for a changed page. The runner
 uses the limiter of its browser session unless one is passed in.
 
-A script's `Http.GetJsonAsync` calls are paced by the same limiter although they
+A script's `Http.GetJsonAsync` and `Http.GetPdfTextAsync` calls are paced by the same limiter although they
 bypass `BrowserThrottle`: Playwright's request API is performed by the Playwright
 driver, not by the browser's network stack, so the CDP interception (and the
 Firefox extension) never sees it. The script host therefore asks the Sanare

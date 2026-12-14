@@ -74,6 +74,13 @@ public class ExtractionScriptAuthorTests
     }
 
     [Fact]
+    public void Instructions_DescribeReadingALinkedPdfAsTextThatMayHaveNoTextLayer()
+    {
+        Assert.Contains("Http.GetPdfTextAsync(url)", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+        Assert.Contains("without a text layer", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Instructions_DescribeInputsAndFilesAndKeepFileUploadsBlocked()
     {
         Assert.Contains("JsonElement Inputs", ExtractionScriptAuthor.Instructions, StringComparison.Ordinal);

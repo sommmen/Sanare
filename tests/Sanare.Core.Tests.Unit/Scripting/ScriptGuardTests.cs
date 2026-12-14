@@ -40,6 +40,30 @@ public class ScriptGuardTests
     public void Compile_AllowsJsonGetWrapper() =>
         Assert.Empty(PlaywrightScriptRunner.Compile("var response = await Http.GetJsonAsync(Url); return response.Body.GetRawText();"));
 
+    [Fact]
+    public void Compile_AllowsReadingTheTextOfAPdfThroughTheHostApi() =>
+        Assert.Empty(PlaywrightScriptRunner.Compile("var pdf = await Http.GetPdfTextAsync(Url); return JsonSerializer.Serialize(new { rows = pdf.Text.Split('\\n').Length, pages = pdf.Pages.Count });"));
+
+    [Fact]
+    public void Compile_AllowsTheDocumentedPdfTariffScript() =>
+        Assert.Empty(PlaywrightScriptRunner.Compile("""
+            await Page.GotoAsync(Url);
+            var href = await Page.Locator("a[href$='.pdf']").First.GetAttributeAsync("href");
+            var pdf = await Http.GetPdfTextAsync(new Uri(new Uri(Url), href).AbsoluteUri);
+            var rows = pdf.Text.Split('\n')
+                .Select(line => line.Split('\t'))
+                .Where(cells => cells.Length >= 2)
+                .Select(cells => new { zone = cells[0], price = cells[^1] });
+            return JsonSerializer.Serialize(new { rows });
+            """));
+
+    [Theory]
+    [InlineData("var bytes = System.IO.File.ReadAllBytes(\"tariff.pdf\"); return \"{}\";")]
+    [InlineData("using var document = UglyToad.PdfPig.PdfDocument.Open(\"tariff.pdf\"); return \"{}\";")]
+    [InlineData("var bytes = await new System.Net.Http.HttpClient().GetByteArrayAsync(Url); return \"{}\";")]
+    public void Compile_StillRefusesRawFileAndDownloadAccessForDocuments(string script) =>
+        Assert.NotEmpty(PlaywrightScriptRunner.Compile(script));
+
     [Theory]
     [InlineData("var request = Page.APIRequest; return \"{}\";")]
     [InlineData("var context = Page.Context; return \"{}\";")]
