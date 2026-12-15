@@ -172,7 +172,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     {
         var entries = new List<Observation>();
         var seen = new HashSet<(DateTimeOffset At, string? Page)>();
-        foreach (var state in states)
+        foreach (var state in states.Where(state => state.Valid.Count > 0))
         {
             var stamped = state.Stamps.Count == state.Fill.Count && state.Valid.Count == state.Fill.Count;
             for (var i = 0; i < state.Fill.Count; i++)
