@@ -135,17 +135,15 @@ public class ExtractionScriptAuthorLoggingTests
     public async Task AuthorAsync_EmitsNoActivitiesUnlessOpenTelemetryIsEnabledAndThenEmitsOnTheSanareSource()
     {
         var activities = new List<Activity>();
-        using var listener = new ActivityListener
+        using var listener = new ActivityListener();
+        listener.ShouldListenTo = source => source.Name == "Sanare";
+        listener.Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded;
+        listener.ActivityStopped = activity =>
         {
-            ShouldListenTo = source => source.Name == "Sanare",
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStopped = activity =>
+            lock (activities)
             {
-                lock (activities)
-                {
-                    activities.Add(activity);
-                }
-            },
+                activities.Add(activity);
+            }
         };
         ActivitySource.AddActivityListener(listener);
 

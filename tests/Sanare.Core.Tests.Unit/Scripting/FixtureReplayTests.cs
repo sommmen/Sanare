@@ -127,12 +127,12 @@ public class FixtureReplayTests
 
     [Fact]
     public void FixtureNetworkBlockedMessage_IsTheTextTheHostReports() =>
-        Assert.Equal(Sanare.ScriptHost.ScriptProtocol.OfflineMessage, ScriptBrokenException.FixtureNetworkBlockedMessage);
+        Assert.Equal(ScriptHost.ScriptProtocol.OfflineMessage, ScriptBrokenException.FixtureNetworkBlockedMessage);
 
     [Fact]
     public void ToFixtureRun_ReturnsValidatedDataWithTheAbortCount()
     {
-        var response = new Sanare.ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, null, null, AbortedRequests: 3);
+        var response = new ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, null, null, AbortedRequests: 3);
 
         var run = PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object","properties":{"name":{"type":"string"}}}"""));
 
@@ -143,7 +143,7 @@ public class FixtureReplayTests
     [Fact]
     public void ToFixtureRun_FailsAsFixtureNetworkBlockedEvenWhenTheScriptSucceeded()
     {
-        var response = new Sanare.ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, null, null, AbortedRequests: 2, OfflineBlocked: true);
+        var response = new ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, null, null, AbortedRequests: 2, OfflineBlocked: true);
 
         var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object"}""")));
 
@@ -155,7 +155,7 @@ public class FixtureReplayTests
     [Fact]
     public void ToFixtureRun_PrefersTheBlockOverTheScriptsOwnFailure()
     {
-        var response = new Sanare.ScriptHost.ScriptResponse(null, Sanare.ScriptHost.HostFailure.Runtime, "The script failed: net::ERR_FAILED", null, null, AbortedRequests: 1, OfflineBlocked: true);
+        var response = new ScriptHost.ScriptResponse(null, ScriptHost.HostFailure.Runtime, "The script failed: net::ERR_FAILED", null, null, AbortedRequests: 1, OfflineBlocked: true);
 
         var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object"}""")));
 
@@ -168,7 +168,7 @@ public class FixtureReplayTests
     [InlineData("Timeout", ScriptFailure.Timeout)]
     public void ToFixtureRun_KeepsTheEstablishedCategoryOfOrdinaryFailures(string host, ScriptFailure expected)
     {
-        var response = new Sanare.ScriptHost.ScriptResponse(null, Enum.Parse<Sanare.ScriptHost.HostFailure>(host), "boom", null, null, AbortedRequests: 4);
+        var response = new ScriptHost.ScriptResponse(null, Enum.Parse<ScriptHost.HostFailure>(host), "boom", null, null, AbortedRequests: 4);
 
         var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object"}""")));
 
@@ -179,7 +179,7 @@ public class FixtureReplayTests
     [Fact]
     public void ToFixtureRun_KeepsTheCategoryAndCountWhenTheOutputIsInvalid()
     {
-        var response = new Sanare.ScriptHost.ScriptResponse("not json", null, null, null, null, AbortedRequests: 5);
+        var response = new ScriptHost.ScriptResponse("not json", null, null, null, null, AbortedRequests: 5);
 
         var exception = Assert.Throws<ScriptBrokenException>(() => PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object"}""")));
 
@@ -190,7 +190,7 @@ public class FixtureReplayTests
     [Fact]
     public void ToFixtureRun_IgnoresAThrottleStatusBecauseNothingWasFetched()
     {
-        var response = new Sanare.ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, 429, "http://shop.example/products/1");
+        var response = new ScriptHost.ScriptResponse("""{"name":"Widget"}""", null, null, 429, "http://shop.example/products/1");
 
         var run = PlaywrightScriptRunner.ToFixtureRun(response, SchemaJson.Parse("""{"type":"object"}"""));
 
