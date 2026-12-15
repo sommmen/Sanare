@@ -29,23 +29,30 @@ public sealed partial class ScriptStore
         {
             lock (_gate)
             {
-                try
-                {
-                    if (Repository.IsValid(Directory))
-                    {
-                        using var repository = new Repository(Directory);
-                        CollectPeerHealth(repository, ReadMachineId(), peers);
-                    }
-                }
-                catch (Exception exception) when (exception is LibGit2SharpException or IOException or UnauthorizedAccessException)
-                {
-                    // An unreadable branch counts as no peers, so the report falls back to this machine's own health.
-                    peers.Clear();
-                }
+                TryCollectPeerHealth(peers);
             }
         }
 
         return peers.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value, StringComparer.Ordinal);
+    }
+
+    private void TryCollectPeerHealth(Dictionary<string, List<string>> peers)
+    {
+        try
+        {
+            if (!Repository.IsValid(Directory))
+            {
+                return;
+            }
+
+            using var repository = new Repository(Directory);
+            CollectPeerHealth(repository, ReadMachineId(), peers);
+        }
+        catch (Exception exception) when (exception is LibGit2SharpException or IOException or UnauthorizedAccessException)
+        {
+            // An unreadable branch counts as no peers, so the report falls back to this machine's own health.
+            peers.Clear();
+        }
     }
 
     private static void CollectPeerHealth(Repository repository, string? ownMachine, Dictionary<string, List<string>> peers)
@@ -142,6 +149,7 @@ public sealed partial class ScriptStore
         var options = new PushOptions { OnPushStatusError = error => LastSyncError = error.Message };
         repository.Network.Push(repository.Network.Remotes[RemoteName], $"refs/heads/{HealthBranch}:refs/heads/{HealthBranch}", options);
     }
+
     private string? ReadMachineId() =>
         File.Exists(DefaultMachineIdFile) && Guid.TryParse(File.ReadAllText(DefaultMachineIdFile).Trim(), out var id) ? id.ToString("D") : null;
 
