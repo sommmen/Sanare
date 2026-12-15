@@ -27,7 +27,7 @@ namespace Sanare.Core.Scripting;
 /// <para>
 /// Writes are safe across threads, store instances and processes on the same folder: each takes a lock file inside
 /// <c>.git</c> first. Reads are lock-free. With a <c>remote</c>, every write first merges what the remote has and then
-/// pushes, and <see cref="Sync"/> does the same on demand; sync never fails a write, see <see cref="LastSyncError"/>.
+/// pushes, and <see cref="Sync()"/> does the same on demand; sync never fails a write, see <see cref="LastSyncError"/>.
 /// </para>
 /// </remarks>
 /// <param name="directory">The repository folder.</param>
@@ -330,15 +330,19 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
         });
     }
 
+    /// <summary>Merges what the remote has and pushes what it lacks. Does nothing without a remote; a failure is reported in <see cref="LastSyncError"/>. With <see cref="SyncHealth"/> it also shares the health in <see cref="DefaultHealthDirectory"/>.</summary>
+    public void Sync() => Sync(null);
+
     /// <summary>Merges what the remote has and pushes what it lacks. Does nothing without a remote; a failure is reported in <see cref="LastSyncError"/>.</summary>
-    public void Sync()
+    /// <param name="health">The health store whose files <see cref="SyncHealth"/> shares, or <see langword="null"/> for the one in <see cref="DefaultHealthDirectory"/>; ignored while <see cref="SyncHealth"/> is off.</param>
+    public void Sync(ScriptHealthStore? health)
     {
         if (remote is null)
         {
             return;
         }
 
-        Write(_ => true);
+        Write(_ => true, SyncHealth ? health ?? new ScriptHealthStore(DefaultHealthDirectory) : null);
     }
 
     /// <summary>Returns the commits that changed the script for <paramref name="schema"/> on <paramref name="url"/>'s <paramref name="template"/> or its verification, newest first.</summary>
@@ -453,7 +457,7 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
 
     // Opens the repository for a write while holding the in-process and the cross-process lock, after bringing it up to
     // date with the remote, and pushes the result.
-    private T Write<T>(Func<Repository, T> action)
+    private T Write<T>(Func<Repository, T> action, ScriptHealthStore? shareHealth = null)
     {
         lock (_gate)
         {
@@ -470,6 +474,10 @@ public sealed partial class ScriptStore(string directory, string? remote = null,
             if (remote is not null)
             {
                 Push(repository);
+                if (shareHealth is not null)
+                {
+                    SyncHealthBranch(repository, shareHealth);
+                }
             }
 
             return result;
