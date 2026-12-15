@@ -88,7 +88,48 @@ One JSON object per line, flushed as it is written. Every line has a `type` and,
 `store prune <days> --sessions` calls it next to `ScriptStore.Prune`. Pruning scripts never touches transcripts
 otherwise, so a transcript can outlive its script until `MaxSessions` removes it.
 
-## Not built yet
+## Logging and tracing
 
-Standard logging (`ILogger`) and OpenTelemetry tracing of the agent are not part of this first slice; the transcript
-file is the only sink. They are tracked on [#135](https://github.com/sommmen/Sanare/issues/135).
+The transcript is one sink. Standard logging and OpenTelemetry tracing are separate opt-ins that work with
+`SessionLog.None` too, and neither is on unless you set it: with no `LoggerFactory` set nothing is logged, whatever
+other loggers the host has configured, and with `EnableOpenTelemetry` off no activity is created.
+
+```csharp
+using var loggers = LoggerFactory.Create(builder => builder.AddConsole().SetMinimumLevel(LogLevel.Debug));
+var author = new ExtractionScriptAuthor(agents, browser, runner, SessionLog.None)
+{
+    LoggerFactory = loggers,
+    EnableOpenTelemetry = true,
+};
+```
+
+`LoggerFactory` is a `Microsoft.Extensions.Logging.ILoggerFactory`; Sanare references only the logging abstractions, so
+the host picks and references the providers. Each run logs under the category
+`Sanare.Scripting.ExtractionScriptAuthor` and carries the same session id as the transcript, so a log line and a
+transcript, a commit's `Sanare-Session` line and `AuthoredScript.SessionId` all name one run. A `ScriptedExtractor`
+has no logger of its own; it logs through the author it was given.
+
+| Level | Event |
+| --- | --- |
+| Information | Session started (session id and the page's host only), session ended (`accepted`, `failed` or `cancelled`, and elapsed ms; logged once, also on failure and cancellation) and token usage (input, output and total, when the harness reports them) |
+| Warning | A `run_script` or `submit_script` call that was `rejected` or `blocked` (tool name and that category only) |
+| Debug | Every tool call: the host tools `run_script` and `submit_script` as they run, and the harness's own tools, such as agent-browser, read from the response after the run (the name and `host` or `harness` only) |
+
+Never logged, at any level: the full URL (only its host), the script or a draft, the prompt, the schema, caller input values
+or files, tool arguments or results, rejection or failure text, and exception messages or exception objects. These can
+hold page content or caller secrets; the transcript is where a maintainer opts into them.
+
+`EnableOpenTelemetry = true` wraps the agent with Microsoft Agent Framework's OpenTelemetry instrumentation under the
+activity source `Sanare`; the library adds no OpenTelemetry package and creates no exporter, so the host owns both:
+
+```csharp
+using var tracing = Sdk.CreateTracerProviderBuilder()
+    .AddSource("Sanare")
+    .AddOtlpExporter()
+    .Build();
+```
+
+The instrumentation records spans for the agent run and, where the agent exposes them, its model calls and tool calls,
+with metadata such as the model and tool names. Sensitive data capture stays off, so message content is not added to the
+spans. What a Copilot-harness agent adds to those spans has not been checked against a live gateway; the offline tests
+only cover an agent over a chat client.

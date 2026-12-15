@@ -30,6 +30,7 @@ public sealed class ScriptHttp
     private readonly HttpFetcher _fetch;
     private readonly IHttpGate _gate;
     private readonly CancellationToken _cancellationToken;
+    private readonly FixtureRouter? _offline;
 
     internal ScriptHttp(HttpFetcher fetch, IHttpGate gate, CancellationToken cancellationToken)
     {
@@ -37,6 +38,16 @@ public sealed class ScriptHttp
         _gate = gate;
         _cancellationToken = cancellationToken;
     }
+
+    private ScriptHttp(FixtureRouter offline, CancellationToken cancellationToken)
+        : this(
+            (_, _, _) => throw new InvalidOperationException(ScriptProtocol.OfflineMessage),
+            new RefusingGate(),
+            cancellationToken) =>
+        _offline = offline;
+
+    /// <summary>Creates the <c>Http</c> global of a fixture run, whose every call fails before anything is validated, admitted or fetched.</summary>
+    internal static ScriptHttp Offline(FixtureRouter router, CancellationToken cancellationToken) => new(router, cancellationToken);
 
     /// <summary>
     /// Sends a GET request to <paramref name="url"/> and returns the status and the parsed JSON body. Redirects are
@@ -69,6 +80,12 @@ public sealed class ScriptHttp
 
     private async Task<(Uri Url, HttpFetch Fetched)> SendAsync(string url, int maxBytes)
     {
+        if (_offline is not null)
+        {
+            _offline.Block();
+            throw new InvalidOperationException($"{ScriptProtocol.OfflineMessage}: Http calls need the network, so a fixture run cannot make them.");
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(url);
         var current = Parse(url);
         for (var redirects = 0; ; redirects++)
@@ -139,6 +156,15 @@ public sealed class ScriptHttp
         var length = ScriptProtocol.PageTextLimit;
         return text.Length <= length ? text : text[..(char.IsHighSurrogate(text[length - 1]) ? length - 1 : length)];
     }
+}
+
+/// <summary>A gate that is never reached: a fixture run refuses an <c>Http</c> call before it asks.</summary>
+internal sealed class RefusingGate : IHttpGate
+{
+    public Task<string?> AdmitAsync(Uri url, CancellationToken cancellationToken) => Task.FromResult<string?>(ScriptProtocol.OfflineMessage);
+
+    public Task<string?> ReportAsync(Uri url, int status, IReadOnlyDictionary<string, string> headers, string text, CancellationToken cancellationToken) =>
+        Task.FromResult<string?>(ScriptProtocol.OfflineMessage);
 }
 
 /// <summary>One response as the request API returned it, without following redirects.</summary>

@@ -61,8 +61,16 @@ internal static class ScriptGuard
         "RouteFromHARAsync", "RouteFromHAR", "SaveAsAsync", "ExposeBindingAsync", "ExposeFunctionAsync",
     };
 
+    // A page route takes precedence over the fixture's context route and its ContinueAsync goes to the network.
+    private static readonly HashSet<string> OfflineDeniedMembers = new(StringComparer.Ordinal)
+    {
+        "RouteAsync", "RouteWebSocketAsync", "UnrouteAsync", "UnrouteAllAsync",
+    };
+
     /// <summary>Returns why <paramref name="compilation"/> is refused, empty when it only touches allowed APIs.</summary>
-    public static IReadOnlyList<string> Check(Compilation compilation)
+    /// <param name="compilation">The compiled script.</param>
+    /// <param name="offline">Whether the script runs on a fixture, where page-level routing is refused as well.</param>
+    public static IReadOnlyList<string> Check(Compilation compilation, bool offline = false)
     {
         var problems = new List<string>();
         foreach (var tree in compilation.SyntaxTrees)
@@ -96,7 +104,7 @@ internal static class ScriptGuard
                         {
                             problems.Add(Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts."));
                         }
-                        else if (IsDeniedPlaywrightMember(symbol))
+                        else if (IsDeniedPlaywrightMember(symbol) || offline && IsOfflineDeniedMember(symbol))
                         {
                             problems.Add(Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts."));
                         }
@@ -168,6 +176,9 @@ internal static class ScriptGuard
 
         return DeniedPlaywrightMembers.Contains(symbol.Name) || symbol.Name.Contains("Path", StringComparison.Ordinal);
     }
+
+    private static bool IsOfflineDeniedMember(ISymbol symbol) =>
+        symbol.ContainingType?.ContainingNamespace?.ToDisplayString() == PlaywrightNamespace && symbol is not ITypeSymbol && OfflineDeniedMembers.Contains(symbol.Name);
 
     private static string Describe(SyntaxNode node, string problem)
     {

@@ -16,10 +16,15 @@ internal static class ScriptSession
 
     public static async Task<ScriptResponse> RunAsync(ScriptRequest request, IHttpGate gate)
     {
-        var errors = ScriptCompiler.Prepare(request.Script, out var prepared);
+        var errors = ScriptCompiler.Prepare(request.Script, out var prepared, offline: request.Fixture is not null);
         if (errors.Count > 0)
         {
             return Failed(HostFailure.Compilation, $"The script does not compile:\n{string.Join('\n', errors)}");
+        }
+
+        if (request.Fixture is not null && request.Firefox is not null)
+        {
+            return Failed(HostFailure.Runtime, "Fixture replay needs a CDP browser; a launched Firefox is not supported.");
         }
 
         var timeout = TimeSpan.FromMilliseconds(request.TimeoutMilliseconds);
@@ -33,7 +38,7 @@ internal static class ScriptSession
             {
                 playwright = await Playwright.CreateAsync().WaitAsync(deadline.Token).ConfigureAwait(false);
                 browser = await OpenBrowserAsync(playwright, request, deadline.Token).ConfigureAwait(false);
-                context = await browser.NewContextAsync(request.Firefox is null ? null : new BrowserNewContextOptions { ViewportSize = ViewportSize.NoViewport })
+                context = await browser.NewContextAsync(ContextOptions(request))
                     .WaitAsync(deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
@@ -52,6 +57,13 @@ internal static class ScriptSession
             await CleanUpAsync(playwright, browser, context).ConfigureAwait(false);
         }
     }
+
+    private static BrowserNewContextOptions? ContextOptions(ScriptRequest request) => request switch
+    {
+        { Fixture: not null } => new BrowserNewContextOptions { ServiceWorkers = ServiceWorkerPolicy.Block },
+        { Firefox: not null } => new BrowserNewContextOptions { ViewportSize = ViewportSize.NoViewport },
+        _ => null,
+    };
 
     private static async Task<IBrowser> OpenBrowserAsync(IPlaywright playwright, ScriptRequest request, CancellationToken deadline)
     {
@@ -122,12 +134,24 @@ internal static class ScriptSession
 
     private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, IHttpGate gate, TimeSpan timeout, CancellationToken deadline)
     {
+        var router = request.Fixture is { } fixture ? new FixtureRouter(fixture) : null;
+        var response = await RunScriptAsync(context, script, request, gate, router, timeout, deadline).ConfigureAwait(false);
+        return router is null ? response : response with { AbortedRequests = router.AbortedRequests, OfflineBlocked = router.OfflineBlocked };
+    }
+
+    private static async Task<ScriptResponse> RunScriptAsync(IBrowserContext context, Microsoft.CodeAnalysis.Scripting.Script<string> script, ScriptRequest request, IHttpGate gate, FixtureRouter? router, TimeSpan timeout, CancellationToken deadline)
+    {
         IResponse? navigation = null;
         IPage? page = null;
         NavigationPacing? pacing = null;
         try
         {
-            if (request.PaceNavigations)
+            if (router is not null)
+            {
+                await context.RouteAsync(static _ => true, router.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
+                await context.RouteWebSocketAsync(static _ => true, route => _ = router.RouteWebSocketAsync(route)).WaitAsync(deadline).ConfigureAwait(false);
+            }
+            else if (request.PaceNavigations)
             {
                 pacing = new NavigationPacing(gate, deadline);
                 await context.RouteAsync("**/*", pacing.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
@@ -149,7 +173,9 @@ internal static class ScriptSession
                     navigation = response;
                 }
             };
-            var http = new ScriptHttp((url, maxBytes, token) => FetchAsync(context, url, maxBytes, requestTimeout, token), gate, deadline);
+            var http = router is null
+                ? new ScriptHttp((url, maxBytes, token) => FetchAsync(context, url, maxBytes, requestTimeout, token), gate, deadline)
+                : ScriptHttp.Offline(router, deadline);
             var globals = new ScriptGlobals(page, request.Url, deadline, http, request.Inputs ?? EmptyInputs(), new ScriptFiles(request.Files ?? []));
 
             var state = await script.RunAsync(globals, cancellationToken: deadline)

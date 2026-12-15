@@ -13,6 +13,7 @@ namespace Sanare.ScriptHost;
 /// <param name="PaceNavigations">Whether the host paces every page navigation through the application's gate, for a browser that cannot be throttled from outside.</param>
 /// <param name="Inputs">The values the script reads from <see cref="ScriptGlobals.Inputs"/>, a JSON object.</param>
 /// <param name="Files">The files the script may attach to file inputs by name; bytes only, never a host path.</param>
+/// <param name="Fixture">A recorded page to replay offline: the host answers it from memory and aborts every other request, and never paces or calls the application's gate.</param>
 internal sealed record ScriptRequest(
     string? Endpoint,
     string Url,
@@ -22,7 +23,8 @@ internal sealed record ScriptRequest(
     bool InspectNavigation = false,
     bool PaceNavigations = false,
     JsonElement? Inputs = null,
-    IReadOnlyList<ScriptFilePayload>? Files = null);
+    IReadOnlyList<ScriptFilePayload>? Files = null,
+    FixturePayload? Fixture = null);
 
 /// <summary>A file handed to the script, held in memory.</summary>
 /// <param name="Name">The name the script attaches it by.</param>
@@ -30,6 +32,19 @@ internal sealed record ScriptRequest(
 /// <param name="MimeType">The MIME type the page sees.</param>
 /// <param name="Content">The file bytes.</param>
 internal sealed record ScriptFilePayload(string Name, string FileName, string MimeType, byte[] Content);
+
+/// <summary>A recorded page and its captured same-origin responses, answered from memory in place of the network.</summary>
+/// <param name="Url">The URL the page was recorded at, which the script's navigation to it is answered for.</param>
+/// <param name="Html">The page's HTML.</param>
+/// <param name="Responses">Captured GET responses of the same origin, answered by exact URL.</param>
+internal sealed record FixturePayload(string Url, string Html, IReadOnlyList<FixtureResponsePayload>? Responses = null);
+
+/// <summary>One captured response of a <see cref="FixturePayload"/>.</summary>
+/// <param name="Url">The exact URL, query included.</param>
+/// <param name="ContentType">The <c>Content-Type</c> to answer with.</param>
+/// <param name="Status">The status to answer with.</param>
+/// <param name="Body">The body bytes, serialized as base64.</param>
+internal sealed record FixtureResponsePayload(string Url, string ContentType, int Status, byte[] Body);
 
 /// <summary>How to start a Firefox-based browser through Playwright's Firefox launcher.</summary>
 /// <param name="ExecutablePath">The browser executable.</param>
@@ -67,6 +82,8 @@ internal enum HostFailure
 /// <param name="NavigationHeaders">The response headers of that navigation, when the request asked to inspect it.</param>
 /// <param name="PageTitle">The page's title when the run ended, when the request asked to inspect the navigation.</param>
 /// <param name="PageText">The first <see cref="ScriptProtocol.PageTextLimit"/> characters of the page's visible text when the run ended, when the request asked to inspect the navigation.</param>
+/// <param name="AbortedRequests">How many browser requests a fixture run refused; zero for a live run.</param>
+/// <param name="OfflineBlocked">Whether a fixture run tried to leave the fixture: a navigation elsewhere or an <c>Http</c> call, even one the script caught.</param>
 internal sealed record ScriptResponse(
     string? Output,
     HostFailure? Failure,
@@ -75,7 +92,9 @@ internal sealed record ScriptResponse(
     string? NavigationUrl,
     IReadOnlyDictionary<string, string>? NavigationHeaders = null,
     string? PageTitle = null,
-    string? PageText = null);
+    string? PageText = null,
+    int AbortedRequests = 0,
+    bool OfflineBlocked = false);
 
 /// <summary>
 /// A script's HTTP call asking the host application for a decision, written as one JSON line after
@@ -112,4 +131,6 @@ internal static class ScriptProtocol
     public const string HttpMarker = "SANARE-HTTP:";
 
     public const int PageTextLimit = 4000;
+
+    public const string OfflineMessage = "blocked: no network in fixture mode";
 }

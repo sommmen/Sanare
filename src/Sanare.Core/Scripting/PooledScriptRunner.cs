@@ -44,7 +44,7 @@ internal sealed class PooledScriptRunner(BrowserPool pool, BrowserBackend backen
     internal sealed class BackendUnavailableException(Exception inner) : Exception(inner.Message, inner);
 
     // A dead browser fails every later run on it, so the pool must start a new one.
-    private static bool BrowserUnavailable(ScriptBrokenException exception) =>
+    internal static bool BrowserUnavailable(ScriptBrokenException exception) =>
         exception.Failure is ScriptFailure.Runtime or ScriptFailure.Timeout
         && exception.Message.StartsWith("The browser ", StringComparison.Ordinal);
 }
