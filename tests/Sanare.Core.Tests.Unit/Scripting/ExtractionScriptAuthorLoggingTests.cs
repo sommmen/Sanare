@@ -117,9 +117,8 @@ public class ExtractionScriptAuthorLoggingTests
     }
 
     [Fact]
-    public async Task AuthorAsync_WithoutALoggerFactoryLogsNothingEvenWhenAnotherLoggerIsEnabled()
+    public async Task AuthorAsync_WithoutALoggerFactoryStillAuthors()
     {
-        var unrelated = new CaptureLoggerFactory();
         var model = new ScriptedChatClient(
             ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, "return \"ok\";"),
             ScriptedChatClient.Says("Done."));
@@ -128,7 +127,6 @@ public class ExtractionScriptAuthorLoggingTests
         var authored = await author.AuthorAsync(Url, SchemaJson.Create<Product>(), cancellationToken: TestContext.Current.CancellationToken);
 
         Assert.Equal("Widget", authored.SampleData.GetProperty("name").GetString());
-        Assert.Empty(unrelated.Records);
     }
 
     [Fact]

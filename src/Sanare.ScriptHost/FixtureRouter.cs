@@ -106,7 +106,7 @@ internal sealed class FixtureRouter
         {
             await route.CloseAsync().ConfigureAwait(false);
         }
-        catch (Exception exception) when (exception is PlaywrightException or ObjectDisposedException or IOException)
+        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
         }
     }
