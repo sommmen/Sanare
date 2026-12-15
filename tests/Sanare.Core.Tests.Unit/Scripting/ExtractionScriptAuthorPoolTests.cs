@@ -98,35 +98,22 @@ public sealed class ExtractionScriptAuthorPoolTests
         Assert.False(held.Session is FakeSession { Disposed: true });
     }
 
-    [Fact]
-    public async Task AuthorAsync_DiscardsALeaseWhoseBrowserDiedSoTheNextLeaseLaunchesAnew()
+    [Theory]
+    [InlineData("The browser has closed.", true)]
+    [InlineData("Locator not found.", false)]
+    public async Task AuthorAsync_DiscardsALeaseOnlyWhenItsBrowserDied(string failure, bool discarded)
     {
         await using var pool = Pool();
-        var runner = new FakeRunner(_ => throw new ScriptBrokenException(ScriptFailure.Runtime, "The browser has closed."));
+        var runner = new FakeRunner(_ => throw new ScriptBrokenException(ScriptFailure.Runtime, failure));
         var author = PooledAuthor(pool, runner, Submit("return 1;"), Says());
 
         await Assert.ThrowsAsync<ScriptAuthoringException>(() => author.AuthorAsync(Url, SchemaJson.Create<Product>(), cancellationToken: Ct));
 
-        Assert.True(_sessions[0].Disposed);
+        Assert.Equal(discarded, _sessions[0].Disposed);
         await using var next = await pool.LeaseAsync(Ct).WaitAsync(Wait, Ct);
-        Assert.Equal(2, _sessions.Count);
-        Assert.False(next.Reused);
+        Assert.Equal(!discarded, next.Reused);
+        Assert.Equal(discarded ? 2 : 1, _sessions.Count);
     }
-
-    [Fact]
-    public async Task AuthorAsync_KeepsTheBrowserWhenOnlyTheScriptWasBad()
-    {
-        await using var pool = Pool();
-        var runner = new FakeRunner(_ => throw new ScriptBrokenException(ScriptFailure.Runtime, "Locator not found."));
-        var author = PooledAuthor(pool, runner, Submit("return 1;"), Says());
-
-        await Assert.ThrowsAsync<ScriptAuthoringException>(() => author.AuthorAsync(Url, SchemaJson.Create<Product>(), cancellationToken: Ct));
-
-        Assert.False(_sessions[0].Disposed);
-        await using var next = await pool.LeaseAsync(Ct).WaitAsync(Wait, Ct);
-        Assert.True(next.Reused);
-    }
-
     [Fact]
     public async Task AuthorAsync_DoesNotDisposeThePoolOrTheLeasedBrowser()
     {
@@ -193,10 +180,7 @@ public sealed class ExtractionScriptAuthorPoolTests
             return this;
         }
 
-        public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, TimeSpan? timeout = null, CancellationToken cancellationToken = default) =>
-            RunScriptAsync(script, url, schema, null, timeout, cancellationToken);
-
-        public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken)
+        public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, TimeSpan? timeout = null, CancellationToken cancellationToken = default)
         {
             Runs++;
             return Task.FromResult(new ScriptRun(PlaywrightScriptRunner.Validate(output(script), schema), BrowserBackend.Camoufox));

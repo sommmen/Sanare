@@ -195,12 +195,11 @@ public class FixtureRouterTests
 
 public class OfflineScriptHttpTests
 {
-    private sealed class ThrowingGate : IHttpGate
+    private sealed class ThrowingWriter : TextWriter
     {
-        public Task<string?> AdmitAsync(Uri url, CancellationToken cancellationToken) => throw new InvalidOperationException("the gate was asked");
+        public override System.Text.Encoding Encoding => System.Text.Encoding.UTF8;
 
-        public Task<string?> ReportAsync(Uri url, int status, IReadOnlyDictionary<string, string> headers, string text, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("the gate was asked");
+        public override Task WriteLineAsync(string? value) => throw new InvalidOperationException("the gate was asked");
     }
 
     [Fact]
@@ -241,7 +240,7 @@ public class OfflineScriptHttpTests
     [Fact]
     public async Task ALiveScriptHttpStillGoesThroughItsGate()
     {
-        var http = new ScriptHttp((_, _, _) => throw new InvalidOperationException("fetch"), new ThrowingGate(), CancellationToken.None);
+        var http = new ScriptHttp((_, _, _) => throw new InvalidOperationException("fetch"), new StdioHttpGate(TextReader.Null, new ThrowingWriter()), CancellationToken.None);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() => http.GetJsonAsync("http://shop.example/api"));
 

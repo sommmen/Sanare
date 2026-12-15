@@ -13,6 +13,16 @@ internal readonly record struct FixtureDecision(bool Fulfil, int Status = 0, str
     public static FixtureDecision Abort => default;
 }
 
+/// <summary>A browser request as a fixture run sees it.</summary>
+/// <param name="Url">The requested URL.</param>
+/// <param name="Method">The HTTP method.</param>
+/// <param name="IsNavigation">Whether the request is a navigation.</param>
+/// <param name="IsMainFrame">Whether the request comes from the main frame.</param>
+internal readonly record struct FixtureRequest(string Url, string Method, bool IsNavigation, bool IsMainFrame)
+{
+    public bool IsMainFrameNavigation => IsNavigation && IsMainFrame;
+}
+
 /// <summary>
 /// Decides every browser request of a fixture run: the recorded page and its captured responses are answered from memory
 /// and anything else is aborted and counted, so nothing reaches the network. A main-frame navigation that is aborted, or an
@@ -45,16 +55,18 @@ internal sealed class FixtureRouter
 
     public bool OfflineBlocked => _blocked;
 
-    public FixtureDecision Decide(string url, string method, bool isNavigation, bool isMainFrame)
+    public FixtureDecision Decide(string url, string method, bool isNavigation, bool isMainFrame) =>
+        Decide(new FixtureRequest(url, method, isNavigation, isMainFrame));
+
+    public FixtureDecision Decide(FixtureRequest request)
     {
-        var isMainFrameNavigation = isNavigation && isMainFrame;
-        if (TryAnswer(url, method, isNavigation, isMainFrameNavigation, out var answer))
+        if (TryAnswer(request, out var answer))
         {
             return answer;
         }
 
         Interlocked.Increment(ref _aborted);
-        if (isMainFrameNavigation)
+        if (request.IsMainFrameNavigation)
         {
             _blocked = true;
         }
@@ -62,21 +74,21 @@ internal sealed class FixtureRouter
         return FixtureDecision.Abort;
     }
 
-    private bool TryAnswer(string url, string method, bool isNavigation, bool isMainFrameNavigation, out FixtureDecision answer)
+    private bool TryAnswer(FixtureRequest request, out FixtureDecision answer)
     {
         answer = default;
-        if (Normalize(url) is not { } normalized || !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+        if (Normalize(request.Url) is not { } normalized || !string.Equals(request.Method, "GET", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        if (isNavigation && normalized == _page)
+        if (request.IsNavigation && normalized == _page)
         {
             answer = new FixtureDecision(true, 200, HtmlContentType, Encoding.UTF8.GetBytes(_html));
             return true;
         }
 
-        if (!isMainFrameNavigation && _responses.TryGetValue(normalized, out var response))
+        if (!request.IsMainFrameNavigation && _responses.TryGetValue(normalized, out var response))
         {
             answer = new FixtureDecision(true, response.Status, response.ContentType, response.Body);
             return true;
@@ -93,7 +105,7 @@ internal sealed class FixtureRouter
         try
         {
             var request = route.Request;
-            var decision = Decide(request.Url, request.Method, request.IsNavigationRequest, request.Frame.ParentFrame is null);
+            var decision = Decide(new FixtureRequest(request.Url, request.Method, request.IsNavigationRequest, request.Frame.ParentFrame is null));
             if (decision.Fulfil)
             {
                 await route.FulfillAsync(new RouteFulfillOptions { Status = decision.Status, ContentType = decision.ContentType, BodyBytes = decision.Body }).ConfigureAwait(false);

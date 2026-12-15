@@ -34,6 +34,26 @@ public class FixtureReplayTests
     private static string Describe(HostStatistics statistics) =>
         $"requests={statistics.Requests} throttle={string.Join(",", statistics.ThrottleResponses.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}x{pair.Value}"))} challenges={statistics.Challenges} pauses={statistics.Pauses} retries={statistics.Retries} escalations={statistics.Escalations} blocks={statistics.Blocks}";
 
+    private static void AssertServed(FixtureRun run, Uri url)
+    {
+        Assert.Equal("Widget", run.Data.GetProperty("name").GetString());
+        Assert.Equal(url.AbsoluteUri, run.Data.GetProperty("url").GetString());
+        Assert.Equal(0, run.AbortedRequests);
+    }
+
+    private static void AssertBlocked(ScriptBrokenException broken)
+    {
+        Assert.Equal(ScriptFailure.FixtureNetworkBlocked, broken.Failure);
+        Assert.StartsWith("blocked: no network in fixture mode", broken.Message, StringComparison.Ordinal);
+        Assert.True(broken.AbortedRequests > 0);
+    }
+
+    private static void AssertFailedWithoutAborts(ScriptBrokenException broken, ScriptFailure failure)
+    {
+        Assert.Equal(failure, broken.Failure);
+        Assert.Equal(0, broken.AbortedRequests);
+    }
+
     [Fact]
     public async Task RunOnFixtureAsync_OnAThrottledSessionServesTheFixtureWithoutPacingRecordingOrReachingTheServer()
     {
@@ -52,10 +72,8 @@ public class FixtureReplayTests
         stopwatch.Stop();
 
         TestContext.Current.TestOutputHelper?.WriteLine($"isolation: elapsed {stopwatch.ElapsedMilliseconds} ms for two replays, limiter {Describe(before)} -> {Describe(limiter.GetStatistics(site.Url))}, server requests {site.RequestCount - requestsBefore}");
-        Assert.Equal("Widget", first.Data.GetProperty("name").GetString());
-        Assert.Equal(site.Url.AbsoluteUri, first.Data.GetProperty("url").GetString());
-        Assert.Equal(0, first.AbortedRequests);
-        Assert.Equal("Widget", second.Data.GetProperty("name").GetString());
+        AssertServed(first, site.Url);
+        AssertServed(second, site.Url);
         Assert.Equal(requestsBefore, site.RequestCount);
         Assert.Equal(Describe(before), Describe(limiter.GetStatistics(site.Url)));
     }
@@ -144,9 +162,7 @@ public class FixtureReplayTests
         var broken = await Assert.ThrowsAsync<ScriptBrokenException>(
             () => runner.RunOnFixtureAsync(script, new FixtureReplay(site.Url, Html), AnySchema, cancellationToken: ct));
 
-        Assert.Equal(ScriptFailure.FixtureNetworkBlocked, broken.Failure);
-        Assert.StartsWith("blocked: no network in fixture mode", broken.Message, StringComparison.Ordinal);
-        Assert.True(broken.AbortedRequests > 0);
+        AssertBlocked(broken);
         Assert.Equal(0, site.RequestCount);
         Assert.Equal(before, Describe(limiter.GetStatistics(site.Url)));
     }
@@ -231,10 +247,8 @@ public class FixtureReplayTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => runner.RunOnFixtureAsync(
             ReadNameScript, fixture, AnySchema, cancellationToken: new CancellationToken(true)));
 
-        Assert.Equal(ScriptFailure.Runtime, runtime.Failure);
-        Assert.Equal(0, runtime.AbortedRequests);
-        Assert.Equal(ScriptFailure.InvalidOutput, noData.Failure);
-        Assert.Equal(0, noData.AbortedRequests);
+        AssertFailedWithoutAborts(runtime, ScriptFailure.Runtime);
+        AssertFailedWithoutAborts(noData, ScriptFailure.InvalidOutput);
         Assert.Equal(0, site.RequestCount);
     }
 
