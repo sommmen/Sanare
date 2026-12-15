@@ -104,21 +104,29 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     /// <summary>Returns the health recorded for a script, or <see langword="null"/> when nothing has been recorded for it yet, which includes an unreadable file.</summary>
     /// <param name="scriptFile">The script's file name in its <see cref="ScriptStore"/>.</param>
-    public ScriptHealth? Find(string scriptFile)
+    public ScriptHealth? Find(string scriptFile) => Find(scriptFile, []);
+
+    private ScriptHealth? Find(string scriptFile, IReadOnlyList<string> peerFiles)
     {
         var path = PathFor(scriptFile);
         lock (_gate)
         {
-            if (!System.IO.Directory.Exists(Directory))
-            {
-                return null;
-            }
-
             try
             {
-                using var fileLock = AcquireFileLock();
-                var file = Load(path);
-                return file.Observations == 0 && file.Paths.Count == 0 && file.RejectedReason is null ? null : Evaluate(file);
+                var peers = peerFiles.Select(Parse).Where(HasData).ToList();
+                HealthFile file;
+                if (System.IO.Directory.Exists(Directory))
+                {
+                    using var fileLock = AcquireFileLock();
+                    file = Load(path);
+                }
+                else
+                {
+                    file = new HealthFile();
+                }
+
+                file = Merged(file, peers);
+                return HasData(file) ? Evaluate(file) : null;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -127,19 +135,98 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         }
     }
 
+    private static bool HasData(HealthFile file) => file.Observations > 0 || file.Paths.Count > 0 || file.RejectedReason is not null;
+
+    // This machine's file stays the source of truth for its own state; the other machines add their recent observations to the window.
+    private HealthFile Merged(HealthFile own, List<HealthFile> peers)
+    {
+        if (peers.Count == 0)
+        {
+            return own;
+        }
+
+        var merged = new HealthFile
+        {
+            Observations = own.Observations + peers.Sum(peer => peer.Observations),
+            DecayedSince = own.DecayedSince,
+            RejectedReason = own.RejectedReason,
+        };
+        var paths = own.Paths.Keys.Concat(peers.SelectMany(peer => peer.Paths.Keys)).Distinct(StringComparer.Ordinal);
+        foreach (var path in paths)
+        {
+            var states = new List<PathState>();
+            if (own.Paths.TryGetValue(path, out var ownState))
+            {
+                states.Add(ownState);
+            }
+
+            states.AddRange(peers.Select(peer => peer.Paths.GetValueOrDefault(path)).OfType<PathState>());
+            merged.Paths[path] = Union(states);
+        }
+
+        return merged;
+    }
+
+    // Observations are de-duplicated by timestamp and page; a state recorded before stamps existed keeps its values as the oldest.
+    private PathState Union(List<PathState> states)
+    {
+        var entries = new List<Observation>();
+        var seen = new HashSet<(DateTimeOffset At, string? Page)>();
+        foreach (var state in states)
+        {
+            var stamped = state.Stamps.Count == state.Fill.Count && state.Valid.Count == state.Fill.Count;
+            for (var i = 0; i < state.Fill.Count; i++)
+            {
+                var stamp = stamped ? state.Stamps[i] : new Stamp { At = DateTimeOffset.MinValue };
+                if (stamp.At == DateTimeOffset.MinValue || seen.Add((stamp.At, stamp.Page)))
+                {
+                    entries.Add(new Observation(stamp.At, stamp.Page, state.Fill[i], state.Valid[Math.Min(i, state.Valid.Count - 1)]));
+                }
+            }
+        }
+
+        var window = entries.OrderBy(entry => entry.At).TakeLast(_options.WindowSize).ToList();
+        var pages = new List<PageValue>();
+        foreach (var page in states.SelectMany(state => state.Pages).OrderBy(page => page.At ?? DateTimeOffset.MinValue))
+        {
+            pages.RemoveAll(existing => existing.Page == page.Page);
+            pages.Add(page);
+        }
+
+        return new PathState
+        {
+            Seen = states.Sum(state => state.Seen),
+            Fill = [.. window.Select(entry => entry.Fill)],
+            Valid = [.. window.Select(entry => entry.Valid)],
+            Stamps = [.. window.Select(entry => new Stamp { At = entry.At, Page = entry.Page })],
+            BaselineFill = states.Select(state => state.BaselineFill).FirstOrDefault(value => value is not null),
+            BaselineValid = states.Select(state => state.BaselineValid).FirstOrDefault(value => value is not null),
+            BaselineVariety = states.Select(state => state.BaselineVariety).FirstOrDefault(value => value is not null),
+            Fingerprints = [.. states.SelectMany(state => state.Fingerprints).Distinct(StringComparer.Ordinal).TakeLast(MaxFingerprints)],
+            ReferenceUrls = [.. states.SelectMany(state => state.ReferenceUrls).Distinct(StringComparer.Ordinal).TakeLast(MaxReferenceUrls)],
+            Pages = [.. pages.TakeLast(_options.WindowSize)],
+        };
+    }
+
+    private readonly record struct Observation(DateTimeOffset At, string? Page, double Fill, double Valid);
+
     /// <summary>Joins the scripts of <paramref name="store"/> with their recorded health, grouped by host.</summary>
-    /// <remarks>A script nothing was recorded for is listed without health rather than reported healthy. Reading never fails on a missing, locked or corrupt health file.</remarks>
+    /// <remarks>
+    /// A script nothing was recorded for is listed without health rather than reported healthy. Reading never fails on a missing, locked or corrupt health file.
+    /// With <see cref="ScriptStore.SyncHealth"/>, the health the other machines shared at the last <see cref="ScriptStore.Sync()"/> is unioned with this machine's own.
+    /// </remarks>
     /// <param name="store">The script store to report on.</param>
     public ScriptHealthReport GetReport(ScriptStore store)
     {
         ArgumentNullException.ThrowIfNull(store);
+        var peers = store.ReadPeerHealth();
         var hosts = store.List()
             .GroupBy(script => script.Host, StringComparer.Ordinal)
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => new HostHealthReport(
                 group.Key,
                 [.. group
-                    .Select(script => new ScriptHealthEntry(script, Find(script.File)))
+                    .Select(script => new ScriptHealthEntry(script, Find(script.File, peers.GetValueOrDefault(script.File) ?? [])))
                     .OrderByDescending(entry => entry.Status ?? ScriptHealthStatus.Healthy)
                     .ThenBy(entry => entry.Health is null ? 1 : 0)
                     .ThenBy(entry => entry.Script.Key, StringComparer.Ordinal)
@@ -218,6 +305,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             {
                 state.Fill.Clear();
                 state.Valid.Clear();
+                state.Stamps.Clear();
                 state.Pages.Clear();
                 if (state.BaselineFill is null)
                 {
@@ -248,7 +336,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             observed.Add(field.Path);
             var state = StateOf(file, field.Path);
             var reference = field.Filled == field.Count && field.Valid >= field.Count ? url?.AbsoluteUri : null;
-            Add(state, (double)field.Filled / field.Count, Math.Min(1d, (double)field.Valid / field.Count), field.Fingerprint, reference);
+            Add(state, (double)field.Filled / field.Count, Math.Min(1d, (double)field.Valid / field.Count), field.Fingerprint, reference, url);
             // A list's own fingerprint hashes only its length, so equal sizes would read as one constant value; its items are judged at their own paths.
             if (field.Filled > 0 && !allPaths.Any(other => other.StartsWith(field.Path + "[]", StringComparison.Ordinal)))
             {
@@ -259,7 +347,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         // A field the script stopped returning at all is empty; one inside a list that came back empty says nothing.
         foreach (var path in file.Paths.Keys.Where(path => !observed.Contains(path) && InNonEmptyList(path, observed)).ToList())
         {
-            Add(file.Paths[path], 0d, 1d, fingerprint: null, reference: null);
+            Add(file.Paths[path], 0d, 1d, fingerprint: null, reference: null, url);
         }
     }
 
@@ -286,11 +374,17 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         return state;
     }
 
-    private void Add(PathState state, double fill, double valid, string? fingerprint, string? reference)
+    private void Add(PathState state, double fill, double valid, string? fingerprint, string? reference, Uri? url)
     {
         state.Seen++;
+        while (state.Stamps.Count < state.Fill.Count)
+        {
+            state.Stamps.Insert(0, new Stamp { At = DateTimeOffset.MinValue });
+        }
+
         Push(state.Fill, fill);
         Push(state.Valid, valid);
+        Push(state.Stamps, new Stamp { At = _time.GetUtcNow(), Page = url is null ? null : Hash(url.AbsoluteUri) });
         if (fingerprint is not null && (state.Fingerprints.Count == 0 || state.Fingerprints[^1] != fingerprint))
         {
             state.Fingerprints.Add(fingerprint);
@@ -321,7 +415,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
         var page = Hash(url.AbsoluteUri);
         state.Pages.RemoveAll(entry => entry.Page == page);
-        state.Pages.Add(new PageValue { Page = page, Value = $"{field.Fingerprint}.{field.LengthBucket?.ToString(CultureInfo.InvariantCulture) ?? "-"}" });
+        state.Pages.Add(new PageValue { Page = page, At = _time.GetUtcNow(), Value = $"{field.Fingerprint}.{field.LengthBucket?.ToString(CultureInfo.InvariantCulture) ?? "-"}" });
         Trim(state.Pages, _options.WindowSize);
         if (state.BaselineVariety is null && state.Pages.Count >= _options.MinSamples)
         {
@@ -450,7 +544,19 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
                 return new HealthFile();
             }
 
-            var file = JsonSerializer.Deserialize<HealthFile>(File.ReadAllText(path), FileOptions);
+            return Parse(File.ReadAllText(path));
+        }
+        catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
+        {
+            return new HealthFile();
+        }
+    }
+
+    private static HealthFile Parse(string json)
+    {
+        try
+        {
+            var file = JsonSerializer.Deserialize<HealthFile>(json, FileOptions);
             return file is { Version: FileVersion, Paths: not null } && file.Paths.Values.All(IsComplete) ? file : new HealthFile();
         }
         catch (Exception exception) when (exception is JsonException or NotSupportedException or InvalidOperationException)
@@ -460,7 +566,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     }
 
     private static bool IsComplete(PathState? state) =>
-        state is { Fill: not null, Valid: not null, Fingerprints: not null, ReferenceUrls: not null, Pages: not null }
+        state is { Fill: not null, Valid: not null, Stamps: not null, Fingerprints: not null, ReferenceUrls: not null, Pages: not null }
         && state.Pages.All(page => page is { Page: not null, Value: not null });
 
     private static void Save(string path, HealthFile file)
@@ -516,6 +622,8 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
         public List<double> Valid { get; set; } = [];
 
+        public List<Stamp> Stamps { get; set; } = [];
+
         public double? BaselineFill { get; set; }
 
         public double? BaselineValid { get; set; }
@@ -529,9 +637,18 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         public List<PageValue> Pages { get; set; } = [];
     }
 
+    private sealed class Stamp
+    {
+        public DateTimeOffset At { get; set; }
+
+        public string? Page { get; set; }
+    }
+
     private sealed class PageValue
     {
         public string? Page { get; set; }
+
+        public DateTimeOffset? At { get; set; }
 
         public string? Value { get; set; }
     }

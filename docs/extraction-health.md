@@ -119,8 +119,9 @@ nothing was recorded for, or whose health file is missing or corrupt, is listed 
 reported healthy, and the report never throws for it. `ScriptHealthReport.HasDecay` says whether any script
 is `Decayed`. Reading needs no browser and no model.
 
-The sample prints it with `store health [--store <dir>] [--health <dir>] [--remote <url>] [--fail-on-decay]`;
-`--fail-on-decay` exits non-zero when any script is `Decayed`, and `--remote` syncs the scripts first:
+The sample prints it with `store health [--store <dir>] [--health <dir>] [--remote <url>] [--sync-health] [--fail-on-decay]`;
+`--fail-on-decay` exits non-zero when any script is `Decayed`, and `--remote` syncs the scripts first (and the health too with
+`--sync-health`, see [Sharing health between machines](#sharing-health-between-machines)):
 
 ```text
 a.example: 2 scripts, 1 healthy, 1 degraded, 0 decayed, 0 no health yet
@@ -136,6 +137,40 @@ b.example: 2 scripts, 0 healthy, 0 degraded, 1 decayed, 1 no health yet
 
 `ScriptStore.Prune` deletes the health file of every script it removes, so a pruned script's history does not
 outlive it; pass the `ScriptHealthStore` you use, or leave it out for the store's default health folder.
+
+## Sharing health between machines
+
+Health is kept per machine, in files outside the script repository. When several machines share one script store
+through a remote, `ScriptStore.SyncHealth` (sample: `--sync-health`) lets them share what they saw too, so a report
+on one machine also covers the pages another one extracted. It is off by default: with it off, `ScriptStore.Sync()`
+does exactly what it did before and creates no extra branch or commit.
+
+```csharp
+var store = new ScriptStore(".sanare/scripts", remote) { SyncHealth = true };
+store.Sync();                                   // scripts, then health
+var report = new ScriptHealthStore(store.DefaultHealthDirectory).GetReport(store);
+```
+
+- **Branch layout.** With the option on, `Sync()` additionally fetches, merges and pushes an orphan branch named
+  `sanare-health` (`ScriptStore.HealthBranch`), which shares no history with the script branch, so the scripts'
+  history stays clean. Each machine writes only its own files, `health/<machine-id>/<script-file>.health.json`, so
+  machines never edit each other's files and the branch only ever fast-forwards or merges trivially.
+- **Machine id.** `<machine-id>` is a GUID created on the first health sync and kept in `.sanare/machine-id` (a sibling
+  of the script store, `ScriptStore.DefaultMachineIdFile`). Delete the file and the machine gets a new id and a new folder.
+- **Reading.** For each script, `GetReport` unions the machines' recent observations (de-duplicated by timestamp and
+  page), recomputes the rolling window over the union and judges the status on that. This machine's own file stays the
+  source of truth for its own state; the other machines' files are read as of the last health sync, so run `Sync()`
+  first for fresh numbers. Only scripts still in the store are reported.
+- **When it is written.** Health is committed to the branch only by an explicit `Sync()` or `store sync --sync-health`,
+  never per extraction, so a run still makes no commit. A sync makes at most one health commit and none when nothing changed.
+- **Pruning.** `Prune` deletes the local health file; the next health sync deletes this machine's file for the pruned
+  script from the branch.
+- **Failures.** Any failure of the health branch (an unreachable remote, a rejected push) is reported in
+  `ScriptStore.LastSyncError`; `Sync()` never throws and no write fails because of it.
+
+Health files written before this option (without per-observation timestamps) keep working: their observations count as the
+oldest in a union, and new ones are timestamped from the next extraction on.
+
 ## Repairing decay
 
 `ScriptedExtractor.RepairPolicy` (a `ScriptRepairPolicy`) says when a script is rewritten
