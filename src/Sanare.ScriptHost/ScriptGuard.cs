@@ -61,8 +61,16 @@ internal static class ScriptGuard
         "RouteFromHARAsync", "RouteFromHAR", "SaveAsAsync", "ExposeBindingAsync", "ExposeFunctionAsync",
     };
 
+    // A page route takes precedence over the fixture's context route and its ContinueAsync goes to the network.
+    private static readonly HashSet<string> OfflineDeniedMembers = new(StringComparer.Ordinal)
+    {
+        "RouteAsync", "RouteWebSocketAsync", "UnrouteAsync", "UnrouteAllAsync",
+    };
+
     /// <summary>Returns why <paramref name="compilation"/> is refused, empty when it only touches allowed APIs.</summary>
-    public static IReadOnlyList<string> Check(Compilation compilation)
+    /// <param name="compilation">The compiled script.</param>
+    /// <param name="offline">Whether the script runs on a fixture, where page-level routing is refused as well.</param>
+    public static IReadOnlyList<string> Check(Compilation compilation, bool offline = false)
     {
         var problems = new List<string>();
         foreach (var tree in compilation.SyntaxTrees)
@@ -80,33 +88,48 @@ internal static class ScriptGuard
 
             foreach (var node in root.DescendantNodes())
             {
-                if (node is UnsafeStatementSyntax or FixedStatementSyntax or PointerTypeSyntax or FunctionPointerTypeSyntax)
+                if (Problem(node, model, offline) is { } problem)
                 {
-                    problems.Add(Describe(node, "unsafe code is not allowed."));
-                }
-                else if (node is SimpleNameSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax)
-                {
-                    if (model.GetTypeInfo(node).Type is { TypeKind: TypeKind.Dynamic })
-                    {
-                        problems.Add(Describe(node, "'dynamic' is not allowed."));
-                    }
-                    else if (model.GetSymbolInfo(node).Symbol is { } symbol)
-                    {
-                        if (TypeOf(symbol) is { } type && !IsAllowed(type))
-                        {
-                            problems.Add(Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts."));
-                        }
-                        else if (IsDeniedPlaywrightMember(symbol))
-                        {
-                            problems.Add(Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts."));
-                        }
-                    }
+                    problems.Add(problem);
                 }
             }
         }
 
         return [.. problems.Distinct(StringComparer.Ordinal)];
     }
+
+    private static string? Problem(SyntaxNode node, SemanticModel model, bool offline)
+    {
+        if (node is UnsafeStatementSyntax or FixedStatementSyntax or PointerTypeSyntax or FunctionPointerTypeSyntax)
+        {
+            return Describe(node, "unsafe code is not allowed.");
+        }
+
+        if (node is not (SimpleNameSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax))
+        {
+            return null;
+        }
+
+        if (model.GetTypeInfo(node).Type is { TypeKind: TypeKind.Dynamic })
+        {
+            return Describe(node, "'dynamic' is not allowed.");
+        }
+
+        if (model.GetSymbolInfo(node).Symbol is not { } symbol)
+        {
+            return null;
+        }
+
+        if (TypeOf(symbol) is { } type && !IsAllowed(type))
+        {
+            return Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts.");
+        }
+
+        return IsDeniedMember(symbol, offline) ? Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts.") : null;
+    }
+
+    private static bool IsDeniedMember(ISymbol symbol, bool offline) =>
+        IsDeniedPlaywrightMember(symbol) || (offline && IsOfflineDeniedMember(symbol));
 
     private static ITypeSymbol? TypeOf(ISymbol symbol) => symbol switch
     {
@@ -168,6 +191,9 @@ internal static class ScriptGuard
 
         return DeniedPlaywrightMembers.Contains(symbol.Name) || symbol.Name.Contains("Path", StringComparison.Ordinal);
     }
+
+    private static bool IsOfflineDeniedMember(ISymbol symbol) =>
+        symbol.ContainingType?.ContainingNamespace?.ToDisplayString() == PlaywrightNamespace && symbol is not ITypeSymbol && OfflineDeniedMembers.Contains(symbol.Name);
 
     private static string Describe(SyntaxNode node, string problem)
     {

@@ -18,16 +18,19 @@ internal static class ScheduleCommand
         "schedule",
         "Re-extract a set of pages every interval with ExtractionScheduler; Ctrl+C stops it.",
         $"""
-        schedule [url ...] [--interval <seconds>] [--runs <n>] [--schema <file.schema.json>] [--template <pattern>] [--fail-on-decay] [common options]
+        schedule [url ...] [--interval <seconds>] [--runs <n>] [--schema <file.schema.json>] [--template <pattern>] [--fail-on-decay] [--reuse-browser] [common options]
           url         the pages to extract on every pass, default two book pages on books.toscrape.com
           --interval  seconds from the start of one pass to the start of the next, default 30
           --runs      how many passes to run before stopping, default 3
           --schema    a JSON Schema file; default is the BookInfo record
           --template  page template whose script the pages share, default {DefaultTemplate}
           --fail-on-decay  exit non-zero when any pass finds a script Decayed, see docs/extraction-health.md
+          --reuse-browser  keep one pooled browser open across authoring and every pass instead of launching one per run; the
+                           author leases it exclusively and never escalates to another backend, runs of stored scripts do;
+                           a pinned --browser list launches the first backend that starts and never escalates
         """,
         ["--interval", "--runs", "--schema", "--template", .. CommandLine.CommonValues],
-        [.. CommandLine.CommonFlags, "--fail-on-decay"],
+        [.. CommandLine.CommonFlags, "--fail-on-decay", "--reuse-browser"],
         RunAsync);
 
     private static async Task<int> RunAsync(CommandLine command, CancellationToken cancellationToken)

@@ -1,9 +1,12 @@
 using System.Text.Json;
 using GitHub.Copilot;
+using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Sanare.Core.Agents;
 using Sanare.Core.Browser;
 using Sanare.Core.Extraction;
+using Sanare.Core.Throttling;
 using Sanare.ScriptHost;
 
 namespace Sanare.Core.Scripting;
@@ -13,15 +16,51 @@ namespace Sanare.Core.Scripting;
 /// page with agent-browser, tries drafts with <c>run_script</c> (which runs them for real and checks the output against
 /// the schema) and hands over the final script with <c>submit_script</c>, which only accepts a script that passes.
 /// </summary>
-/// <param name="agents">Creates the agent.</param>
-/// <param name="browser">The browser the agent inspects pages with.</param>
-/// <param name="runner">Runs the agent's drafts.</param>
-/// <param name="sessions">
-/// Where each run's transcript is written, see <see cref="SessionLog"/>; <see langword="null"/> records nothing when the author is used
-/// on its own, and a <see cref="ScriptedExtractor"/> then records next to its <see cref="ScriptStore"/>. Pass <see cref="SessionLog.None"/> to record nothing there too.
-/// </param>
-public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, IScriptRunner runner, SessionLog? sessions = null)
+public sealed class ExtractionScriptAuthor
 {
+    private readonly IAgentFactory _agents;
+    private readonly IBrowserSession? _browser;
+    private readonly IScriptRunner? _runner;
+    private readonly BrowserPool? _pool;
+    private readonly IChallengeDetector? _challengeDetector;
+
+    /// <summary>Initializes a new instance of the <see cref="ExtractionScriptAuthor"/> class that inspects and runs drafts on one fixed browser.</summary>
+    /// <param name="agents">Creates the agent.</param>
+    /// <param name="browser">The browser the agent inspects pages with.</param>
+    /// <param name="runner">Runs the agent's drafts.</param>
+    /// <param name="sessions">
+    /// Where each run's transcript is written, see <see cref="SessionLog"/>; <see langword="null"/> records nothing when the author is used
+    /// on its own, and a <see cref="ScriptedExtractor"/> then records next to its <see cref="ScriptStore"/>. Pass <see cref="SessionLog.None"/> to record nothing there too.
+    /// </param>
+    public ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession browser, IScriptRunner runner, SessionLog? sessions = null)
+    {
+        ArgumentNullException.ThrowIfNull(agents);
+        ArgumentNullException.ThrowIfNull(browser);
+        ArgumentNullException.ThrowIfNull(runner);
+        _agents = agents;
+        _browser = browser;
+        _runner = runner;
+        Sessions = sessions;
+    }
+
+    /// <summary>
+    /// Initializes a new instance of the <see cref="ExtractionScriptAuthor"/> class that leases a browser from <paramref name="pool"/> for each
+    /// <see cref="AuthorAsync(Uri, JsonElement, string?, string?, CancellationToken)"/> call: the agent inspects the page and every draft and check runs
+    /// on that one leased browser, which is returned when the call ends. Authoring does not escalate to another backend.
+    /// </summary>
+    /// <param name="agents">Creates the agent.</param>
+    /// <param name="pool">The pool to lease from; the caller owns it and the author never disposes it.</param>
+    /// <param name="sessions">Where each run's transcript is written; see the other constructor.</param>
+    /// <param name="challengeDetector">Recognises a challenge page served with a 200 while running drafts, or <see langword="null"/> for none.</param>
+    public ExtractionScriptAuthor(IAgentFactory agents, BrowserPool pool, SessionLog? sessions = null, IChallengeDetector? challengeDetector = null)
+    {
+        ArgumentNullException.ThrowIfNull(agents);
+        ArgumentNullException.ThrowIfNull(pool);
+        _agents = agents;
+        _pool = pool;
+        _challengeDetector = challengeDetector;
+        Sessions = sessions;
+    }
     internal const string RunToolName = "run_script";
     internal const string SubmitToolName = "submit_script";
 
@@ -46,8 +85,23 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         }
         """);
 
+    /// <summary>
+    /// Gets the factory that creates the logger of each run's lifecycle: Information for session start, end and token usage, Warning
+    /// for a rejected or blocked tool outcome and Debug for each tool call, under the category <c>Sanare.Scripting.ExtractionScriptAuthor</c>.
+    /// <see langword="null"/> logs nothing. It is independent of <see cref="Sessions"/>, and no page content, script, input or error text is ever logged.
+    /// </summary>
+    public ILoggerFactory? LoggerFactory { get; init; }
+
+    /// <summary>
+    /// Gets a value indicating whether the agent is instrumented with OpenTelemetry under the activity source name <c>Sanare</c>; the host
+    /// adds <c>.AddSource("Sanare")</c> to its tracer provider and owns the exporter. Off by default, and sensitive data is never recorded.
+    /// </summary>
+    public bool EnableOpenTelemetry { get; init; }
+
+    internal Func<IBrowserSession, IScriptRunner>? RunnerFactory { get; init; }
+
     /// <summary>Gets where each run's transcript is written, or <see langword="null"/> when none was given.</summary>
-    public SessionLog? Sessions { get; } = sessions;
+    public SessionLog? Sessions { get; }
 
     /// <summary>Writes and verifies a script that extracts <paramref name="schema"/> from <paramref name="url"/>.</summary>
     /// <param name="url">The page the script must extract from.</param>
@@ -79,18 +133,20 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         ScriptInputs? inputs = null)
     {
         ArgumentNullException.ThrowIfNull(url);
-        inputs?.Validate();
-        if (inputs is { IsEmpty: true })
-        {
-            inputs = null;
-        }
+        inputs = ValidatedInputs(inputs);
 
-        var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, agents.Model, previousFailure, inputs);
+        var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, _agents.Model, previousFailure, inputs);
+        var log = new AuthorLog(LoggerFactory?.CreateLogger(AuthorLog.Category), transcript.Id);
+        var startedAt = transcript.Now();
+        log.Started(url);
         var outcome = SessionTranscript.OutcomeFailed;
         string? error = null;
+        BrowserLease? lease = null;
         try
         {
-            var authored = await AuthorCoreAsync(transcript, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
+            lease = _pool is null ? null : await _pool.LeaseAsync(cancellationToken).ConfigureAwait(false);
+            var (browser, runner) = BrowserAndRunner(lease);
+            var authored = await AuthorCoreAsync(transcript, log, browser, runner, lease, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
             outcome = SessionTranscript.OutcomeAccepted;
             return authored;
         }
@@ -107,8 +163,35 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
         }
         finally
         {
+            await EndSessionAsync(lease, log, transcript, startedAt, outcome, error).ConfigureAwait(false);
+        }
+    }
+
+    private static ScriptInputs? ValidatedInputs(ScriptInputs? inputs)
+    {
+        inputs?.Validate();
+        return inputs is { IsEmpty: true } ? null : inputs;
+    }
+
+    private (IBrowserSession Browser, IScriptRunner Runner) BrowserAndRunner(BrowserLease? lease) =>
+        lease is null
+            ? (_browser!, _runner!)
+            : (lease.Session, RunnerFactory?.Invoke(lease.Session) ?? new PlaywrightScriptRunner(lease.Session, _challengeDetector, _pool!.RateLimiter));
+
+    private static async Task EndSessionAsync(BrowserLease? lease, AuthorLog log, SessionTranscript transcript, long startedAt, string outcome, string? error)
+    {
+        try
+        {
+            if (lease is not null)
+            {
+                await lease.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
             try
             {
+                log.Ended(outcome, transcript.ElapsedMs(startedAt));
                 transcript.End(outcome, error);
             }
             finally
@@ -117,9 +200,12 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             }
         }
     }
-
     private async Task<AuthoredScript> AuthorCoreAsync(
         SessionTranscript transcript,
+        AuthorLog log,
+        IBrowserSession browser,
+        IScriptRunner runner,
+        BrowserLease? lease,
         Uri url,
         JsonElement schema,
         ScriptInputs? inputs,
@@ -144,7 +230,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             {
                 var data = (await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false)).Data;
                 blocked = null;
-                return await CheckDecayedAsync(script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
+                return await CheckDecayedAsync(runner, script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}"
                     : $"ok: the script returned {data.GetRawText()}";
             }
@@ -156,6 +242,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             catch (ScriptBrokenException exception)
             {
                 blocked = null;
+                DiscardIfBrowserDied(exception);
                 return $"failed ({exception.Failure}): {exception.Message}";
             }
         }
@@ -182,12 +269,12 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
                 var run = await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false);
                 var data = run.Data;
                 blocked = null;
-                if (await CheckDecayedAsync(script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
+                if (await CheckDecayedAsync(runner, script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
                     return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
                 }
 
-                if (inputs is { HasValues: true } && await CheckSecondSampleAsync(script, url, schema, inputs, data, AlternateInputs(arguments), ct).ConfigureAwait(false) is { } unchanged)
+                if (inputs is { HasValues: true } && await CheckSecondSampleAsync(runner, script, url, schema, inputs, data, AlternateInputs(arguments), ct).ConfigureAwait(false) is { } unchanged)
                 {
                     return lastRejection = $"rejected: {unchanged} Fix the script and submit again.";
                 }
@@ -203,30 +290,44 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             catch (ScriptBrokenException exception)
             {
                 blocked = null;
+                DiscardIfBrowserDied(exception);
                 return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.";
             }
         }
 
+        void DiscardIfBrowserDied(ScriptBrokenException exception)
+        {
+            if (PooledScriptRunner.BrowserUnavailable(exception))
+            {
+                lease?.Discard();
+            }
+        }
+
         var mcpServers = new Dictionary<string, McpServerConfig>();
-        if (agents.SupportsMcpServers)
+        if (_agents.SupportsMcpServers)
         {
             mcpServers[AgentBrowserMcp.ServerName] = await AgentBrowserMcp
                 .CreateManagedServerConfigAsync(browser.Endpoint, $"sanare-{Guid.NewGuid():N}", cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        var agent = await agents.CreateAsync(
+        var agent = await _agents.CreateAsync(
             Instructions,
             mcpServers,
             [
-                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, Recorded(transcript, RunToolName, RunDraftAsync)),
-                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", SubmitParameters, Recorded(transcript, SubmitToolName, SubmitAsync)),
+                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, Recorded(transcript, log, RunToolName, RunDraftAsync)),
+                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", SubmitParameters, Recorded(transcript, log, SubmitToolName, SubmitAsync)),
             ],
             cancellationToken).ConfigureAwait(false);
+        if (EnableOpenTelemetry)
+        {
+            agent = agent.AsBuilder().UseOpenTelemetry("Sanare").Build();
+        }
 
         var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths, inputs);
         transcript.Prompt(prompt);
         var response = await agent.RunAsync(prompt, cancellationToken: cancellationToken).ConfigureAwait(false);
+        log.Response(response, [RunToolName, SubmitToolName]);
         transcript.RecordResponse(response, [RunToolName, SubmitToolName]);
 
         if (accepted is null && blocked is not null)
@@ -244,10 +345,12 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
 
     private static Func<JsonElement, CancellationToken, Task<string>> Recorded(
         SessionTranscript transcript,
+        AuthorLog log,
         string tool,
         Func<JsonElement, CancellationToken, Task<string>> handle) =>
         async (arguments, cancellationToken) =>
         {
+            log.ToolCalled(tool, SessionTranscript.SourceHost);
             transcript.ToolCall(tool, arguments, SessionTranscript.SourceHost);
             var started = transcript.Now();
             string result;
@@ -267,6 +370,7 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             }
 
             var outcome = SessionTranscript.ToolOutcome(result);
+            log.ToolResult(tool, outcome);
             transcript.ToolResult(tool, result, outcome, transcript.ElapsedMs(started), SessionTranscript.SourceHost);
             if (TryGetScript(arguments, out var script))
             {
@@ -283,7 +387,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
     private const int MaxReferencePagesChecked = 3;
 
     // A reference page that cannot be run says nothing about the draft, so only a field left empty where the script ran rejects it.
-    private async Task<string?> CheckDecayedAsync(
+    private static async Task<string?> CheckDecayedAsync(
+        IScriptRunner runner,
         string script,
         Uri url,
         JsonElement schema,
@@ -405,7 +510,8 @@ public sealed class ExtractionScriptAuthor(IAgentFactory agents, IBrowserSession
             : null;
 
     // A script that ignores its inputs passes with the caller's values, so it is run again with other valid ones and must answer differently.
-    private async Task<string?> CheckSecondSampleAsync(
+    private static async Task<string?> CheckSecondSampleAsync(
+        IScriptRunner runner,
         string script,
         Uri url,
         JsonElement schema,

@@ -10,6 +10,8 @@ internal sealed class StaticPageServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _loop;
+    private readonly Lock _log = new();
+    private readonly List<string> _requests = [];
 
     private StaticPageServer(TcpListener listener, string html)
     {
@@ -22,6 +24,30 @@ internal sealed class StaticPageServer : IAsyncDisposable
     public Uri Url { get; }
 
     public string Html { get; set; }
+
+    /// <summary>Gets the paths of the requests read so far, in arrival order; a connection that never sent a request line is not listed.</summary>
+    public IReadOnlyList<string> Requests
+    {
+        get
+        {
+            lock (_log)
+            {
+                return [.. _requests];
+            }
+        }
+    }
+
+    /// <summary>Gets how many requests have been read so far.</summary>
+    public int RequestCount
+    {
+        get
+        {
+            lock (_log)
+            {
+                return _requests.Count;
+            }
+        }
+    }
 
     /// <summary>Gets or sets a function from the request path (such as <c>/tablets/3</c>) to the page to serve; <see cref="Html"/> is served when it is not set.</summary>
     public Func<string, string>? PageFor { get; set; }
@@ -68,7 +94,13 @@ internal sealed class StaticPageServer : IAsyncDisposable
                 var read = await stream.ReadAsync(buffer, timeout.Token);
                 if (read > 0)
                 {
-                    await stream.WriteAsync(Response(PageFor?.Invoke(RequestPath(buffer.AsSpan(0, read))) ?? Html), timeout.Token);
+                    var path = RequestPath(buffer.AsSpan(0, read));
+                    lock (_log)
+                    {
+                        _requests.Add(path);
+                    }
+
+                    await stream.WriteAsync(Response(PageFor?.Invoke(path) ?? Html), timeout.Token);
                 }
             }
             catch (Exception exception) when (exception is OperationCanceledException or IOException or SocketException or ObjectDisposedException)

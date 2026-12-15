@@ -45,13 +45,16 @@ internal static class ScriptCompiler
     }
 
     /// <summary>Compiles and guards the script once, returning the errors (empty when it is ready to run) and the compiled script.</summary>
-    public static IReadOnlyList<string> Prepare(string script, out Script<string> prepared)
+    /// <param name="script">The script source.</param>
+    /// <param name="prepared">The compiled script.</param>
+    /// <param name="offline">Whether the script will run on a fixture, which additionally refuses the page-level routing a script could use to reach past the fixture's interception.</param>
+    public static IReadOnlyList<string> Prepare(string script, out Script<string> prepared, bool offline = false)
     {
         prepared = CSharpScript.Create<string>(script, Options, typeof(ScriptGlobals));
         var errors = prepared.Compile()
             .Where(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
             .Select(diagnostic => diagnostic.ToString())
             .ToList();
-        return errors.Count > 0 ? errors : ScriptGuard.Check(prepared.GetCompilation());
+        return errors.Count > 0 ? errors : ScriptGuard.Check(prepared.GetCompilation(), offline);
     }
 }
