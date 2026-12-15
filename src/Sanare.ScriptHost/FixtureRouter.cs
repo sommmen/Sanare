@@ -55,7 +55,7 @@ internal sealed class FixtureRouter
                 return new FixtureDecision(true, 200, HtmlContentType, Encoding.UTF8.GetBytes(_html));
             }
 
-            if (_responses.TryGetValue(normalized, out var response))
+            if (!(isNavigation && isMainFrame) && _responses.TryGetValue(normalized, out var response))
             {
                 return new FixtureDecision(true, response.Status, response.ContentType, response.Body);
             }
