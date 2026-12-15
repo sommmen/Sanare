@@ -86,8 +86,13 @@ internal sealed class FixtureRouter
                 return;
             }
         }
+        catch (Exception exception) when (exception is PlaywrightException or ObjectDisposedException or TaskCanceledException)
+        {
+            CountAbort();
+        }
         catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
+            CountAbort();
             Block();
         }
 
