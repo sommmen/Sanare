@@ -567,6 +567,9 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
 
     private static bool IsComplete(PathState? state) =>
         state is { Fill: not null, Valid: not null, Stamps: not null, Fingerprints: not null, ReferenceUrls: not null, Pages: not null }
+        && state.Stamps.All(stamp => stamp is not null)
+        && state.Fingerprints.All(fingerprint => fingerprint is not null)
+        && state.ReferenceUrls.All(url => url is not null)
         && state.Pages.All(page => page is { Page: not null, Value: not null });
 
     private static void Save(string path, HealthFile file)
