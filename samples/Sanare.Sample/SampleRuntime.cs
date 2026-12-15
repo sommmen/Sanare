@@ -9,31 +9,59 @@ namespace Sanare.Sample;
 /// <summary>Everything a scripted extraction needs, built from the shared command line options.</summary>
 internal sealed class SampleRuntime : IAsyncDisposable
 {
-    private readonly IBrowserSession _browser;
+    private readonly IBrowserSession? _browser;
+    private readonly BrowserPool? _pool;
     private readonly CopilotAgentFactory _agents;
     private readonly IScriptRunner _runner;
     private readonly ExtractionScriptAuthor _author;
     private readonly CommandLine _command;
 
     private SampleRuntime(IBrowserSession browser, CommandLine command, HostRateLimiter? limiter)
+        : this(
+            command,
+            browser,
+            pool: null,
+            BrowserChoice.IsExplicit(command)
+                ? new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter)
+                : EscalatingScriptRunner.For(browser, BrowserChoice.Order(command), !command.Flag("--headed"), limiter, TextChallengeDetector.Default),
+            (agents, runner) => new ExtractionScriptAuthor(agents, browser, runner))
+    {
+    }
+
+    private SampleRuntime(BrowserPool pool, CommandLine command)
+        : this(
+            command,
+            browser: null,
+            pool,
+            BrowserChoice.IsExplicit(command)
+                ? new PinnedPoolRunner(pool, TextChallengeDetector.Default)
+                : pool.CreateRunner(TextChallengeDetector.Default),
+            (agents, _) => new ExtractionScriptAuthor(agents, pool, sessions: null, TextChallengeDetector.Default))
+    {
+    }
+
+    private SampleRuntime(
+        CommandLine command,
+        IBrowserSession? browser,
+        BrowserPool? pool,
+        IScriptRunner runner,
+        Func<CopilotAgentFactory, IScriptRunner, ExtractionScriptAuthor> createAuthor)
     {
         _browser = browser;
+        _pool = pool;
         Options = OmniRouteOptions.FromEnvironment();
         _agents = new CopilotAgentFactory(Options);
-        _runner = BrowserChoice.IsExplicit(command)
-            ? new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter)
-            : EscalatingScriptRunner.For(browser, BrowserChoice.Order(command), !command.Flag("--headed"), limiter, TextChallengeDetector.Default);
+        _runner = runner;
         _command = command;
-        _author = new ExtractionScriptAuthor(_agents, browser, _runner);
+        _author = createAuthor(_agents, runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
         SessionDirectory = Store.DefaultSessionDirectory;
         Extractor = CreateExtractor(repair: !command.Flag("--no-repair"));
     }
-
     /// <summary>Creates another extractor over the same browser, agent and store, with the command's rewrite budget.</summary>
     public ScriptedExtractor CreateExtractor(bool repair)
     {
-        var extractor = new ScriptedExtractor(_author, _runner, Store) { RepairBrokenScripts = repair };
+        var extractor = new ScriptedExtractor(_author, _runner, Store) { RepairBrokenScripts = repair, Pool = _pool };
         if (_command.Int("--max-rewrites") is { } maxRewrites)
         {
             extractor.RepairPolicy.MaxRewrites = maxRewrites;
@@ -54,6 +82,10 @@ internal sealed class SampleRuntime : IAsyncDisposable
 
     public ScriptStore Store { get; }
 
+    internal BrowserPool? Pool => _pool;
+
+    internal IScriptRunner Runner => _runner;
+
     public ScriptedExtractor Extractor { get; }
 
     public static Task<SampleRuntime> CreateAsync(CommandLine command, CancellationToken cancellationToken)
@@ -63,12 +95,30 @@ internal sealed class SampleRuntime : IAsyncDisposable
     }
 
     /// <summary>Builds the runtime with a browser paced by <paramref name="limiter"/>, which the caller keeps to read cooldowns from.</summary>
-    public static async Task<SampleRuntime> CreateAsync(CommandLine command, HostRateLimiter? limiter, CancellationToken cancellationToken)
+    public static Task<SampleRuntime> CreateAsync(CommandLine command, HostRateLimiter? limiter, CancellationToken cancellationToken) =>
+        CreateAsync(command, limiter, poolFactory: null, cancellationToken);
+
+    internal static async Task<SampleRuntime> CreateAsync(CommandLine command, HostRateLimiter? limiter, Func<BrowserPoolOptions, BrowserPool>? poolFactory, CancellationToken cancellationToken)
     {
         Validate(command);
+        if (command.Flag("--reuse-browser"))
+        {
+            return CreatePooled(command, limiter, poolFactory);
+        }
+
         var browser = await BrowserChoice.LaunchAsync(command, limiter, cancellationToken).ConfigureAwait(false);
         Console.WriteLine($"Browser: {browser.GetType().Name} ({browser.Protocol}) at {browser.Endpoint}");
         var runtime = new SampleRuntime(browser, command, limiter);
+        Console.WriteLine($"Script store {runtime.Store.Directory} (a git repository: open it in VS Code or run git -C <dir> log --stat), agent sessions {runtime.Store.DefaultSessionDirectory}");
+        return runtime;
+    }
+
+    private static SampleRuntime CreatePooled(CommandLine command, HostRateLimiter? limiter, Func<BrowserPoolOptions, BrowserPool>? poolFactory)
+    {
+        var options = new BrowserPoolOptions { Order = BrowserChoice.Order(command), Headless = !command.Flag("--headed"), RateLimiter = limiter };
+        var pool = poolFactory?.Invoke(options) ?? new BrowserPool(options);
+        Console.WriteLine($"Browser: pooled ({string.Join(", ", pool.Order)}), launched on first use and reused until idle");
+        var runtime = new SampleRuntime(pool, command);
         Console.WriteLine($"Script store {runtime.Store.Directory} (a git repository: open it in VS Code or run git -C <dir> log --stat), agent sessions {runtime.Store.DefaultSessionDirectory}");
         return runtime;
     }
@@ -129,7 +179,15 @@ internal sealed class SampleRuntime : IAsyncDisposable
             }
             finally
             {
-                await _browser.DisposeAsync().ConfigureAwait(false);
+                if (_browser is not null)
+                {
+                    await _browser.DisposeAsync().ConfigureAwait(false);
+                }
+
+                if (_pool is not null)
+                {
+                    await _pool.DisposeAsync().ConfigureAwait(false);
+                }
             }
         }
     }

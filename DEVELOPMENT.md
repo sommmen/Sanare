@@ -249,7 +249,22 @@ The store is a normal non-bare repository: open `.sanare/scripts` in VS Code or 
 `Sanare-Session: <id>` line at the end of its commit message, and the run's transcript is
 the JSONL file `.sanare/sessions/<id>.jsonl` (outside the repository, newest 200 kept).
 [docs/agent-sessions.md](docs/agent-sessions.md) has the event format, the limits and how
-to open a remote or bare clone.
+to open a remote or bare clone. Set `ExtractionScriptAuthor.LoggerFactory` for `ILogger` events
+(session start, end and token usage, warnings for rejected or blocked tool outcomes, debug tool
+calls) and `EnableOpenTelemetry` for spans on the `Sanare` source; neither depends on the transcript.
+
+### Offline fixture replay
+
+`PlaywrightScriptRunner.RunOnFixtureAsync(script, new FixtureReplay(url, html, responses), schema)` runs a script
+against a recorded page with no network and returns `FixtureRun(Data, AbortedRequests)`. The host answers the main
+navigation to `url` (so `Page.Url` and relative links resolve as recorded) and any listed same-origin GET
+`FixtureResponse` from memory, and aborts and counts every other browser request; service workers and WebSockets are
+blocked and page-level routing is refused at compile time. A script that navigates elsewhere or calls `Http` fails as
+`ScriptFailure.FixtureNetworkBlocked` (`blocked: no network in fixture mode`), even if it catches the error. Nothing is
+paced or recorded in a limiter and no challenge is looked for. It needs a Chromium over CDP; Camoufox, Lightpanda and
+BiDi browsers throw `NotSupportedException`. This is route-level isolation, not an operating-system network sandbox: no HTTP
+request or WebSocket reaches the network, but connections opened without a request (`preconnect` and `dns-prefetch` hints in the
+page, WebRTC) are not intercepted or counted.
 
 ### Fixture size limits
 
@@ -536,13 +551,37 @@ Isolation between runs does not depend on pooling:
 
 For Camoufox the pool saves the launch-options worker, the throttle extension install and
 the gate server, not the Firefox the script launches; CDP backends save the whole browser
-start. `ExtractionScriptAuthor` keeps the `IBrowserSession` it was given (agent-browser
-drives that browser), so authoring is not pooled.
+start.
+
+#### Pooled authoring
+
+`ExtractionScriptAuthor` can lease from a pool too, so authoring reuses the browser that stored-script runs use:
+
+```csharp
+var author = new ExtractionScriptAuthor(agents, pool, sessions: null, challengeDetector);
+var extractor = new ScriptedExtractor(author, pool.CreateRunner(challengeDetector), store) { Pool = pool };
+```
+
+- **One lease per `AuthorAsync` call.** The call leases the first backend of `pool.Order` that starts. agent-browser
+  inspects that browser, and every `run_script` draft, the `submit_script` verification and the decay and second-sample
+  checks run on it with `PlaywrightScriptRunner(lease.Session, challengeDetector, pool.RateLimiter)`. The lease is
+  returned when the call ends, whether it succeeded, threw or was cancelled; a lease that fails to start is never
+  released. A browser that died (the "The browser ..." failures) is discarded instead of returned.
+- **Single seat.** The lease is exclusive, so a concurrent author or runner on that backend waits for it. Never call
+  `pool.CreateRunner` or lease the same backend from inside authoring.
+- **No backend escalation while authoring.** A challenge page blocks the draft on the leased backend and the agent is
+  told so; only the next stored-script run, through `pool.CreateRunner`, escalates. With a fixed `IBrowserSession` and a
+  runner, authoring stays on that session, as before.
+- **Ownership.** The caller owns and disposes the pool; the author never disposes the pool or the leased browser.
+- **Sample.** `schedule --reuse-browser` builds a pool from `--browser`, `--headed` and the rate limit flags, authors
+  through it and runs stored scripts on it. Like the launch without a pool, a pinned `--browser` list uses the first backend
+  that starts and the stored-script runner never escalates; `auto` (or a list that starts with `lightpanda`) escalates
+  through the order. Without the flag the sample behaves as before.
 
 CloakBrowser seat: a pool holds a CloakBrowser's only seat for up to `IdleTimeout` after
-its last use, and `await pool.DisposeAsync()` frees it at once. On a free key an
-authoring session on CloakBrowser needs a second seat, so author on another backend or
-dispose the pool first.
+its last use, and `await pool.DisposeAsync()` frees it at once. A fixed-session author on
+a free key needs a second seat while a pool holds one, so author through the pool or on
+another backend, or dispose the pool first.
 
 ## Integration tests
 

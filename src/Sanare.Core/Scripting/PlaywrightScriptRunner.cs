@@ -118,6 +118,87 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         return new ScriptRun(Validate(output, schema), BrowserLauncher.BackendOf(browser));
     }
 
+    /// <summary>
+    /// Runs <paramref name="script"/> against a recorded page with no network and returns its output checked against <paramref name="schema"/>,
+    /// with how many other browser requests were refused.
+    /// </summary>
+    /// <param name="script">The script source.</param>
+    /// <param name="fixture">The recorded page, and the same-origin responses it may fetch.</param>
+    /// <param name="schema">The JSON Schema the output must match.</param>
+    /// <param name="inputs">The inputs of the run, or <see langword="null"/> for none.</param>
+    /// <param name="timeout">How long the script may run; <see cref="DefaultTimeout"/> when omitted.</param>
+    /// <param name="cancellationToken">Cancels the run.</param>
+    /// <remarks>
+    /// <para>
+    /// The browser answers the navigation to <see cref="FixtureReplay.Url"/> and the listed responses from memory and aborts every other request,
+    /// so no HTTP request reaches the network, and service workers and WebSockets are blocked. A script that navigates elsewhere or calls <c>Http</c>
+    /// fails as <see cref="ScriptFailure.FixtureNetworkBlocked"/>, even when it catches the error, and page-level routing is refused when the script compiles.
+    /// A redirect is not followed. This is route-level isolation in the browser, not an operating-system network namespace: connections the browser opens without a
+    /// request, such as <c>preconnect</c> and <c>dns-prefetch</c> hints in the page or WebRTC, are not intercepted and not counted.
+    /// </para>
+    /// <para>
+    /// Nothing is paced, counted or recorded in a rate limiter and no challenge is looked for: the run never touches the network. It needs a
+    /// Chromium over CDP; a <see cref="CamoufoxBrowserSession"/>, Lightpanda or any BiDi browser is refused.
+    /// </para>
+    /// <para>
+    /// A session's <see cref="BrowserThrottle"/> (CloakBrowser, Scrapling) is left attached: measured on a real Chromium, a fixture answered by the
+    /// context route is never seen by it, even while its host is paused, so it neither delays the replay nor changes the limiter's statistics. The
+    /// browser's other interceptors, such as an extension of an external browser, are not controlled.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException"><paramref name="fixture"/> is invalid, for example a response of another origin or a duplicate URL.</exception>
+    /// <exception cref="ScriptInputException"><paramref name="inputs"/> are invalid.</exception>
+    /// <exception cref="NotSupportedException">The browser cannot replay a fixture in isolation.</exception>
+    /// <exception cref="ScriptBrokenException">The script failed, tried to leave the fixture, or produced output that does not match <paramref name="schema"/>.</exception>
+    public async Task<FixtureRun> RunOnFixtureAsync(
+        string script,
+        FixtureReplay fixture,
+        JsonElement schema,
+        ScriptInputs? inputs = null,
+        TimeSpan? timeout = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(script);
+        ArgumentNullException.ThrowIfNull(fixture);
+        fixture.Validate();
+        inputs?.Validate();
+        var limit = timeout ?? DefaultTimeout;
+        var request = CreateFixtureRequest(script, fixture, inputs, limit);
+
+        var response = await ScriptProcess.RunAsync(request, new ScriptHttpBroker(null, null), limit, cancellationToken).ConfigureAwait(false);
+        return ToFixtureRun(response, schema);
+    }
+
+    internal static FixtureRun ToFixtureRun(ScriptResponse response, JsonElement schema)
+    {
+        if (response.OfflineBlocked)
+        {
+            throw new ScriptBrokenException(
+                ScriptFailure.FixtureNetworkBlocked,
+                $"{ScriptBrokenException.FixtureNetworkBlockedMessage}: the script navigated away from the fixture or made an Http call, which needs the network.",
+                abortedRequests: response.AbortedRequests);
+        }
+
+        if (response.Failure is { } failure)
+        {
+            throw new ScriptBrokenException(failure switch
+            {
+                HostFailure.Compilation => ScriptFailure.Compilation,
+                HostFailure.Timeout => ScriptFailure.Timeout,
+                _ => ScriptFailure.Runtime,
+            }, response.Message ?? "The script failed.", abortedRequests: response.AbortedRequests);
+        }
+
+        try
+        {
+            return new FixtureRun(Validate(response.Output, schema), response.AbortedRequests);
+        }
+        catch (ScriptBrokenException exception)
+        {
+            throw new ScriptBrokenException(exception.Failure, exception.Message, exception.InnerException, abortedRequests: response.AbortedRequests);
+        }
+    }
+
     internal static JsonElement Validate(string? output, JsonElement schema)
     {
         JsonElement result;
@@ -189,11 +270,10 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
 
     private async Task<ScriptRequest> CreateRequestAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        JsonElement? values = inputs is { IsEmpty: false } ? inputs.Values : null;
-        IReadOnlyList<ScriptFilePayload>? files = inputs is { Files.Count: > 0 }
-            ? [.. inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new ScriptFilePayload(pair.Key, pair.Value.FileName, pair.Value.MimeType, pair.Value.Content))]
-            : null;
-        var milliseconds = (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue);
+        var shared = CreateRequest(script, url, inputs, timeout);
+        var values = shared.Inputs;
+        var files = shared.Files;
+        var milliseconds = shared.TimeoutMilliseconds;
         switch (browser)
         {
             case CamoufoxBrowserSession camoufox:
@@ -215,6 +295,33 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");
         }
+    }
+
+    private ScriptRequest CreateFixtureRequest(string script, FixtureReplay fixture, ScriptInputs? inputs, TimeSpan timeout)
+    {
+        if (browser is CamoufoxBrowserSession or LightpandaBrowserSession || browser.Protocol != BrowserProtocol.Cdp)
+        {
+            throw new NotSupportedException(
+                $"Fixture replay needs a Chromium over CDP; {browser.GetType().Name} ({browser.Protocol}) cannot replay a fixture in isolation. Use CloakBrowser, Scrapling or an external Chromium.");
+        }
+
+        var live = CreateRequest(script, fixture.Url, inputs, timeout);
+        var payload = new FixturePayload(
+            fixture.Url.AbsoluteUri,
+            fixture.Html,
+            fixture.Responses is { Count: > 0 } responses
+                ? [.. responses.Select(response => new FixtureResponsePayload(response.Url.AbsoluteUri, response.ContentType, response.Status, response.Body))]
+                : null);
+        return new ScriptRequest(browser.Endpoint.ToString(), fixture.Url.AbsoluteUri, script, live.TimeoutMilliseconds, Inputs: live.Inputs, Files: live.Files, Fixture: payload);
+    }
+
+    private static ScriptRequest CreateRequest(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout)
+    {
+        JsonElement? values = inputs is { IsEmpty: false } ? inputs.Values : null;
+        IReadOnlyList<ScriptFilePayload>? files = inputs is { Files.Count: > 0 }
+            ? [.. inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => new ScriptFilePayload(pair.Key, pair.Value.FileName, pair.Value.MimeType, pair.Value.Content))]
+            : null;
+        return new ScriptRequest(null, url.AbsoluteUri, script, (int)Math.Min(timeout.TotalMilliseconds, int.MaxValue), Inputs: values, Files: files);
     }
 
     private bool InspectNavigation => ChallengeDetector is not null || RateLimiter is not null;
