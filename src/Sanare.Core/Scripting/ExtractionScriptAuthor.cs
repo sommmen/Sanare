@@ -133,11 +133,7 @@ public sealed class ExtractionScriptAuthor
         ScriptInputs? inputs = null)
     {
         ArgumentNullException.ThrowIfNull(url);
-        inputs?.Validate();
-        if (inputs is { IsEmpty: true })
-        {
-            inputs = null;
-        }
+        inputs = ValidatedInputs(inputs);
 
         var transcript = (Sessions ?? fallbackSessions ?? SessionLog.None).Start(url, schema, _agents.Model, previousFailure, inputs);
         var log = new AuthorLog(LoggerFactory?.CreateLogger(AuthorLog.Category), transcript.Id);
@@ -148,20 +144,8 @@ public sealed class ExtractionScriptAuthor
         BrowserLease? lease = null;
         try
         {
-            IBrowserSession browser;
-            IScriptRunner runner;
-            if (_pool is null)
-            {
-                browser = _browser!;
-                runner = _runner!;
-            }
-            else
-            {
-                lease = await _pool.LeaseAsync(cancellationToken).ConfigureAwait(false);
-                browser = lease.Session;
-                runner = RunnerFactory?.Invoke(browser) ?? new PlaywrightScriptRunner(browser, _challengeDetector, _pool.RateLimiter);
-            }
-
+            lease = _pool is null ? null : await _pool.LeaseAsync(cancellationToken).ConfigureAwait(false);
+            var (browser, runner) = BrowserAndRunner(lease);
             var authored = await AuthorCoreAsync(transcript, log, browser, runner, lease, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
             outcome = SessionTranscript.OutcomeAccepted;
             return authored;
@@ -179,28 +163,43 @@ public sealed class ExtractionScriptAuthor
         }
         finally
         {
-            try
-            {
-                if (lease is not null)
-                {
-                    await lease.DisposeAsync().ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                try
-                {
-                    log.Ended(outcome, transcript.ElapsedMs(startedAt));
-                    transcript.End(outcome, error);
-                }
-                finally
-                {
-                    transcript.Dispose();
-                }
-            }
+            await EndSessionAsync(lease, log, transcript, startedAt, outcome, error).ConfigureAwait(false);
         }
     }
 
+    private static ScriptInputs? ValidatedInputs(ScriptInputs? inputs)
+    {
+        inputs?.Validate();
+        return inputs is { IsEmpty: true } ? null : inputs;
+    }
+
+    private (IBrowserSession Browser, IScriptRunner Runner) BrowserAndRunner(BrowserLease? lease) =>
+        lease is null
+            ? (_browser!, _runner!)
+            : (lease.Session, RunnerFactory?.Invoke(lease.Session) ?? new PlaywrightScriptRunner(lease.Session, _challengeDetector, _pool!.RateLimiter));
+
+    private static async Task EndSessionAsync(BrowserLease? lease, AuthorLog log, SessionTranscript transcript, long startedAt, string outcome, string? error)
+    {
+        try
+        {
+            if (lease is not null)
+            {
+                await lease.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            try
+            {
+                log.Ended(outcome, transcript.ElapsedMs(startedAt));
+                transcript.End(outcome, error);
+            }
+            finally
+            {
+                transcript.Dispose();
+            }
+        }
+    }
     private async Task<AuthoredScript> AuthorCoreAsync(
         SessionTranscript transcript,
         AuthorLog log,

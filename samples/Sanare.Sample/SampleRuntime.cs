@@ -17,35 +17,47 @@ internal sealed class SampleRuntime : IAsyncDisposable
     private readonly CommandLine _command;
 
     private SampleRuntime(IBrowserSession browser, CommandLine command, HostRateLimiter? limiter)
+        : this(
+            command,
+            browser,
+            pool: null,
+            BrowserChoice.IsExplicit(command)
+                ? new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter)
+                : EscalatingScriptRunner.For(browser, BrowserChoice.Order(command), !command.Flag("--headed"), limiter, TextChallengeDetector.Default),
+            (agents, runner) => new ExtractionScriptAuthor(agents, browser, runner))
     {
-        _browser = browser;
-        Options = OmniRouteOptions.FromEnvironment();
-        _agents = new CopilotAgentFactory(Options);
-        _runner = BrowserChoice.IsExplicit(command)
-            ? new PlaywrightScriptRunner(browser, TextChallengeDetector.Default, limiter)
-            : EscalatingScriptRunner.For(browser, BrowserChoice.Order(command), !command.Flag("--headed"), limiter, TextChallengeDetector.Default);
-        _command = command;
-        _author = new ExtractionScriptAuthor(_agents, browser, _runner);
-        Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
-        SessionDirectory = Store.DefaultSessionDirectory;
-        Extractor = CreateExtractor(repair: !command.Flag("--no-repair"));
     }
 
     private SampleRuntime(BrowserPool pool, CommandLine command)
+        : this(
+            command,
+            browser: null,
+            pool,
+            BrowserChoice.IsExplicit(command)
+                ? new PinnedPoolRunner(pool, TextChallengeDetector.Default)
+                : pool.CreateRunner(TextChallengeDetector.Default),
+            (agents, _) => new ExtractionScriptAuthor(agents, pool, sessions: null, TextChallengeDetector.Default))
     {
+    }
+
+    private SampleRuntime(
+        CommandLine command,
+        IBrowserSession? browser,
+        BrowserPool? pool,
+        IScriptRunner runner,
+        Func<CopilotAgentFactory, IScriptRunner, ExtractionScriptAuthor> createAuthor)
+    {
+        _browser = browser;
         _pool = pool;
         Options = OmniRouteOptions.FromEnvironment();
         _agents = new CopilotAgentFactory(Options);
-        _runner = BrowserChoice.IsExplicit(command)
-            ? new PinnedPoolRunner(pool, TextChallengeDetector.Default)
-            : pool.CreateRunner(TextChallengeDetector.Default);
+        _runner = runner;
         _command = command;
-        _author = new ExtractionScriptAuthor(_agents, pool, sessions: null, TextChallengeDetector.Default);
+        _author = createAuthor(_agents, runner);
         Store = new ScriptStore(command.Value("--store") ?? ScriptStore.DefaultDirectory, command.Value("--remote"));
         SessionDirectory = Store.DefaultSessionDirectory;
         Extractor = CreateExtractor(repair: !command.Flag("--no-repair"));
     }
-
     /// <summary>Creates another extractor over the same browser, agent and store, with the command's rewrite budget.</summary>
     public ScriptedExtractor CreateExtractor(bool repair)
     {

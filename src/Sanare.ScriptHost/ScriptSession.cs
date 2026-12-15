@@ -146,17 +146,8 @@ internal static class ScriptSession
         NavigationPacing? pacing = null;
         try
         {
-            if (router is not null)
-            {
-                await context.RouteAsync(static _ => true, router.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
-                await context.RouteWebSocketAsync(static _ => true, route => _ = router.RouteWebSocketAsync(route)).WaitAsync(deadline).ConfigureAwait(false);
-            }
-            else if (request.PaceNavigations)
-            {
-                pacing = new NavigationPacing(gate, deadline);
-                await context.RouteAsync("**/*", pacing.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
-                context.Response += (_, response) => pacing.Report(response);
-            }
+            pacing = router is null && request.PaceNavigations ? new NavigationPacing(gate, deadline) : null;
+            await RouteContextAsync(context, router, pacing, deadline).ConfigureAwait(false);
 
             page = await context.NewPageAsync().WaitAsync(deadline).ConfigureAwait(false);
             if (request.Firefox is { } firefox)
@@ -195,6 +186,19 @@ internal static class ScriptSession
         }
     }
 
+    private static async Task RouteContextAsync(IBrowserContext context, FixtureRouter? router, NavigationPacing? pacing, CancellationToken deadline)
+    {
+        if (router is not null)
+        {
+            await context.RouteAsync(static _ => true, router.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
+            await context.RouteWebSocketAsync(static _ => true, route => _ = router.RouteWebSocketAsync(route)).WaitAsync(deadline).ConfigureAwait(false);
+        }
+        else if (pacing is not null)
+        {
+            await context.RouteAsync("**/*", pacing.RouteAsync).WaitAsync(deadline).ConfigureAwait(false);
+            context.Response += (_, response) => pacing.Report(response);
+        }
+    }
     private static JsonElement EmptyInputs()
     {
         using var document = JsonDocument.Parse("{}");

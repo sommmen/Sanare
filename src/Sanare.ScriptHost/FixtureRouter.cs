@@ -47,22 +47,14 @@ internal sealed class FixtureRouter
 
     public FixtureDecision Decide(string url, string method, bool isNavigation, bool isMainFrame)
     {
-        var normalized = Normalize(url);
-        if (normalized is not null && string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+        var isMainFrameNavigation = isNavigation && isMainFrame;
+        if (TryAnswer(url, method, isNavigation, isMainFrameNavigation, out var answer))
         {
-            if (isNavigation && normalized == _page)
-            {
-                return new FixtureDecision(true, 200, HtmlContentType, Encoding.UTF8.GetBytes(_html));
-            }
-
-            if (!(isNavigation && isMainFrame) && _responses.TryGetValue(normalized, out var response))
-            {
-                return new FixtureDecision(true, response.Status, response.ContentType, response.Body);
-            }
+            return answer;
         }
 
         Interlocked.Increment(ref _aborted);
-        if (isNavigation && isMainFrame)
+        if (isMainFrameNavigation)
         {
             _blocked = true;
         }
@@ -70,6 +62,28 @@ internal sealed class FixtureRouter
         return FixtureDecision.Abort;
     }
 
+    private bool TryAnswer(string url, string method, bool isNavigation, bool isMainFrameNavigation, out FixtureDecision answer)
+    {
+        answer = default;
+        if (Normalize(url) is not { } normalized || !string.Equals(method, "GET", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (isNavigation && normalized == _page)
+        {
+            answer = new FixtureDecision(true, 200, HtmlContentType, Encoding.UTF8.GetBytes(_html));
+            return true;
+        }
+
+        if (!isMainFrameNavigation && _responses.TryGetValue(normalized, out var response))
+        {
+            answer = new FixtureDecision(true, response.Status, response.ContentType, response.Body);
+            return true;
+        }
+
+        return false;
+    }
     public void Block() => _blocked = true;
 
     public void CountAbort() => Interlocked.Increment(ref _aborted);
@@ -102,27 +116,22 @@ internal sealed class FixtureRouter
     public async Task RouteWebSocketAsync(IWebSocketRoute route)
     {
         CountAbort();
-        try
-        {
-            await route.CloseAsync().ConfigureAwait(false);
-        }
-        catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
-        {
-        }
+        await IgnoreFailureAsync(() => route.CloseAsync()).ConfigureAwait(false);
     }
 
     // The page may be closing; a request must never be left held or continued to the network.
-    private static async Task AbortQuietlyAsync(IRoute route)
+    private static Task AbortQuietlyAsync(IRoute route) => IgnoreFailureAsync(() => route.AbortAsync());
+
+    private static async Task IgnoreFailureAsync(Func<Task> action)
     {
         try
         {
-            await route.AbortAsync().ConfigureAwait(false);
+            await action().ConfigureAwait(false);
         }
         catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException or AccessViolationException))
         {
         }
     }
-
     private static string? Normalize(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https"
             ? uri.GetComponents(UriComponents.AbsoluteUri & ~UriComponents.Fragment, UriFormat.UriEscaped)

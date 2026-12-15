@@ -88,33 +88,48 @@ internal static class ScriptGuard
 
             foreach (var node in root.DescendantNodes())
             {
-                if (node is UnsafeStatementSyntax or FixedStatementSyntax or PointerTypeSyntax or FunctionPointerTypeSyntax)
+                if (Problem(node, model, offline) is { } problem)
                 {
-                    problems.Add(Describe(node, "unsafe code is not allowed."));
-                }
-                else if (node is SimpleNameSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax)
-                {
-                    if (model.GetTypeInfo(node).Type is { TypeKind: TypeKind.Dynamic })
-                    {
-                        problems.Add(Describe(node, "'dynamic' is not allowed."));
-                    }
-                    else if (model.GetSymbolInfo(node).Symbol is { } symbol)
-                    {
-                        if (TypeOf(symbol) is { } type && !IsAllowed(type))
-                        {
-                            problems.Add(Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts."));
-                        }
-                        else if (IsDeniedPlaywrightMember(symbol) || offline && IsOfflineDeniedMember(symbol))
-                        {
-                            problems.Add(Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts."));
-                        }
-                    }
+                    problems.Add(problem);
                 }
             }
         }
 
         return [.. problems.Distinct(StringComparer.Ordinal)];
     }
+
+    private static string? Problem(SyntaxNode node, SemanticModel model, bool offline)
+    {
+        if (node is UnsafeStatementSyntax or FixedStatementSyntax or PointerTypeSyntax or FunctionPointerTypeSyntax)
+        {
+            return Describe(node, "unsafe code is not allowed.");
+        }
+
+        if (node is not (SimpleNameSyntax or ObjectCreationExpressionSyntax or ImplicitObjectCreationExpressionSyntax))
+        {
+            return null;
+        }
+
+        if (model.GetTypeInfo(node).Type is { TypeKind: TypeKind.Dynamic })
+        {
+            return Describe(node, "'dynamic' is not allowed.");
+        }
+
+        if (model.GetSymbolInfo(node).Symbol is not { } symbol)
+        {
+            return null;
+        }
+
+        if (TypeOf(symbol) is { } type && !IsAllowed(type))
+        {
+            return Describe(node, $"'{type.ToDisplayString()}' is not allowed in extraction scripts.");
+        }
+
+        return IsDeniedMember(symbol, offline) ? Describe(node, $"'{symbol.ToDisplayString()}' is not allowed in extraction scripts.") : null;
+    }
+
+    private static bool IsDeniedMember(ISymbol symbol, bool offline) =>
+        IsDeniedPlaywrightMember(symbol) || (offline && IsOfflineDeniedMember(symbol));
 
     private static ITypeSymbol? TypeOf(ISymbol symbol) => symbol switch
     {
