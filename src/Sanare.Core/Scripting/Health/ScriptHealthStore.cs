@@ -170,6 +170,24 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
     // Observations are de-duplicated by timestamp and page; a state recorded before stamps existed keeps its values as the oldest.
     private PathState Union(List<PathState> states)
     {
+        var window = UnionObservations(states).OrderBy(entry => entry.At).TakeLast(_options.WindowSize).ToList();
+        return new PathState
+        {
+            Seen = states.Sum(state => state.Seen),
+            Fill = [.. window.Select(entry => entry.Fill)],
+            Valid = [.. window.Select(entry => entry.Valid)],
+            Stamps = [.. window.Select(entry => new Stamp { At = entry.At, Page = entry.Page })],
+            BaselineFill = states.Select(state => state.BaselineFill).FirstOrDefault(value => value is not null),
+            BaselineValid = states.Select(state => state.BaselineValid).FirstOrDefault(value => value is not null),
+            BaselineVariety = states.Select(state => state.BaselineVariety).FirstOrDefault(value => value is not null),
+            Fingerprints = [.. states.SelectMany(state => state.Fingerprints).Distinct(StringComparer.Ordinal).TakeLast(MaxFingerprints)],
+            ReferenceUrls = [.. states.SelectMany(state => state.ReferenceUrls).Distinct(StringComparer.Ordinal).TakeLast(MaxReferenceUrls)],
+            Pages = [.. UnionPages(states).TakeLast(_options.WindowSize)],
+        };
+    }
+
+    private static List<Observation> UnionObservations(List<PathState> states)
+    {
         var entries = new List<Observation>();
         var seen = new HashSet<(DateTimeOffset At, string? Page)>();
         foreach (var state in states.Where(state => state.Valid.Count > 0))
@@ -185,7 +203,11 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             }
         }
 
-        var window = entries.OrderBy(entry => entry.At).TakeLast(_options.WindowSize).ToList();
+        return entries;
+    }
+
+    private static List<PageValue> UnionPages(List<PathState> states)
+    {
         var pages = new List<PageValue>();
         foreach (var page in states.SelectMany(state => state.Pages).OrderBy(page => page.At ?? DateTimeOffset.MinValue))
         {
@@ -193,19 +215,7 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
             pages.Add(page);
         }
 
-        return new PathState
-        {
-            Seen = states.Sum(state => state.Seen),
-            Fill = [.. window.Select(entry => entry.Fill)],
-            Valid = [.. window.Select(entry => entry.Valid)],
-            Stamps = [.. window.Select(entry => new Stamp { At = entry.At, Page = entry.Page })],
-            BaselineFill = states.Select(state => state.BaselineFill).FirstOrDefault(value => value is not null),
-            BaselineValid = states.Select(state => state.BaselineValid).FirstOrDefault(value => value is not null),
-            BaselineVariety = states.Select(state => state.BaselineVariety).FirstOrDefault(value => value is not null),
-            Fingerprints = [.. states.SelectMany(state => state.Fingerprints).Distinct(StringComparer.Ordinal).TakeLast(MaxFingerprints)],
-            ReferenceUrls = [.. states.SelectMany(state => state.ReferenceUrls).Distinct(StringComparer.Ordinal).TakeLast(MaxReferenceUrls)],
-            Pages = [.. pages.TakeLast(_options.WindowSize)],
-        };
+        return pages;
     }
 
     private readonly record struct Observation(DateTimeOffset At, string? Page, double Fill, double Valid);
@@ -385,23 +395,31 @@ public sealed class ScriptHealthStore(string directory, ExtractionHealthOptions?
         Push(state.Fill, fill);
         Push(state.Valid, valid);
         Push(state.Stamps, new Stamp { At = _time.GetUtcNow(), Page = url is null ? null : Hash(url.AbsoluteUri) });
+        NoteFingerprint(state, fingerprint);
+        NoteReference(state, reference);
+        if (state.BaselineFill is null && state.Seen >= _options.MinSamples)
+        {
+            state.BaselineFill = state.Fill.Average();
+            state.BaselineValid = state.Valid.Average();
+        }
+    }
+
+    private static void NoteFingerprint(PathState state, string? fingerprint)
+    {
         if (fingerprint is not null && (state.Fingerprints.Count == 0 || state.Fingerprints[^1] != fingerprint))
         {
             state.Fingerprints.Add(fingerprint);
             Trim(state.Fingerprints, MaxFingerprints);
         }
+    }
 
+    private static void NoteReference(PathState state, string? reference)
+    {
         if (reference is not null)
         {
             state.ReferenceUrls.Remove(reference);
             state.ReferenceUrls.Add(reference);
             Trim(state.ReferenceUrls, MaxReferenceUrls);
-        }
-
-        if (state.BaselineFill is null && state.Seen >= _options.MinSamples)
-        {
-            state.BaselineFill = state.Fill.Average();
-            state.BaselineValid = state.Valid.Average();
         }
     }
 

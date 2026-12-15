@@ -34,9 +34,7 @@ internal static class StoreCommand
         switch (action)
         {
             case "sync":
-                store.Sync(HealthStore(command, store));
-                Console.WriteLine(store.LastSyncError is { } error ? $"Sync failed: {error}" : store.SyncHealth && command.Value("--remote") is not null ? "Synced scripts and health." : "Synced.");
-                return Task.FromResult(store.LastSyncError is null ? 0 : 1);
+                return Task.FromResult(Sync(command, store));
             case "prune":
                 var days = command.Positionals.Count > 1 && double.TryParse(command.Positionals[1], System.Globalization.CultureInfo.InvariantCulture, out var parsed) && parsed >= 0
                     ? parsed
@@ -55,6 +53,19 @@ internal static class StoreCommand
             default:
                 throw new UsageException($"Unknown store action '{action}'; use sync, prune or health.");
         }
+    }
+
+    private static int Sync(CommandLine command, ScriptStore store)
+    {
+        store.Sync(HealthStore(command, store));
+        if (store.LastSyncError is { } error)
+        {
+            Console.WriteLine($"Sync failed: {error}");
+            return 1;
+        }
+
+        Console.WriteLine(store.SyncHealth && command.Value("--remote") is not null ? "Synced scripts and health." : "Synced.");
+        return 0;
     }
 
     private static ScriptHealthStore HealthStore(CommandLine command, ScriptStore store) =>
