@@ -55,21 +55,20 @@ public sealed partial class ScriptStore
             return;
         }
 
-        foreach (var machine in machines.Where(entry => entry.Target is Tree && entry.Name != ownMachine))
-        {
-            foreach (var entry in (Tree)machine.Target)
-            {
-                if (entry.Target is Blob blob && entry.Name.EndsWith(HealthSuffix, StringComparison.Ordinal))
-                {
-                    var script = entry.Name[..^HealthSuffix.Length];
-                    if (!peers.TryGetValue(script, out var texts))
-                    {
-                        peers[script] = texts = [];
-                    }
+        var healthFiles = machines
+            .Where(machine => machine.Target is Tree && machine.Name != ownMachine)
+            .SelectMany(machine => (Tree)machine.Target)
+            .Where(entry => entry.Target is Blob && entry.Name.EndsWith(HealthSuffix, StringComparison.Ordinal));
 
-                    texts.Add(blob.GetContentText());
-                }
+        foreach (var entry in healthFiles)
+        {
+            var script = entry.Name[..^HealthSuffix.Length];
+            if (!peers.TryGetValue(script, out var texts))
+            {
+                peers[script] = texts = [];
             }
+
+            texts.Add(((Blob)entry.Target).GetContentText());
         }
     }
 
@@ -83,34 +82,8 @@ public sealed partial class ScriptStore
             var remoteTip = repository.Branches[$"{RemoteName}/{HealthBranch}"]?.Tip;
             var baseline = remoteTip ?? repository.Branches[HealthBranch]?.Tip;
 
-            // Replacing this machine's whole folder drops the files of pruned scripts; other machines' folders are carried over untouched.
-            var definition = baseline is null ? new TreeDefinition() : TreeDefinition.From(baseline);
-            var folder = $"{HealthFolder}/{machine}";
-            definition.Remove(folder);
-            foreach (var script in ReadMetadata(repository).Select(entry => entry.ScriptName))
-            {
-                var path = health.PathFor(script);
-                if (File.Exists(path))
-                {
-                    using var stream = File.OpenRead(path);
-                    definition.Add($"{folder}/{script}{HealthSuffix}", repository.ObjectDatabase.CreateBlob(stream), Mode.NonExecutableFile);
-                }
-            }
-
-            var tree = repository.ObjectDatabase.CreateTree(definition);
-            var tip = baseline;
-            if (baseline is null ? tree.Count > 0 : tree.Sha != baseline.Tree.Sha)
-            {
-                var signature = Signature();
-                tip = repository.ObjectDatabase.CreateCommit(
-                    signature,
-                    signature,
-                    $"Sync health of machine {machine}",
-                    tree,
-                    baseline is null ? [] : [baseline],
-                    prettifyMessage: false);
-            }
-
+            var tree = BuildHealthTree(repository, health, baseline, machine);
+            var tip = CommitHealthTree(repository, tree, baseline, machine);
             if (tip is null)
             {
                 return;
@@ -119,8 +92,7 @@ public sealed partial class ScriptStore
             repository.Refs.Add($"refs/heads/{HealthBranch}", tip.Id, allowOverwrite: true);
             if (remoteTip?.Sha != tip.Sha)
             {
-                var options = new PushOptions { OnPushStatusError = error => LastSyncError = error.Message };
-                repository.Network.Push(repository.Network.Remotes[RemoteName], $"refs/heads/{HealthBranch}:refs/heads/{HealthBranch}", options);
+                PushHealthBranch(repository);
             }
         }
         catch (Exception exception) when (exception is LibGit2SharpException or IOException or UnauthorizedAccessException)
@@ -129,6 +101,47 @@ public sealed partial class ScriptStore
         }
     }
 
+    // Replacing this machine's whole folder drops the files of pruned scripts; other machines' folders are carried over untouched.
+    private Tree BuildHealthTree(Repository repository, ScriptHealthStore health, Commit? baseline, string machine)
+    {
+        var definition = baseline is null ? new TreeDefinition() : TreeDefinition.From(baseline);
+        var folder = $"{HealthFolder}/{machine}";
+        definition.Remove(folder);
+        var healthPaths = ReadMetadata(repository)
+            .Select(entry => (entry.ScriptName, Path: health.PathFor(entry.ScriptName)))
+            .Where(script => File.Exists(script.Path));
+
+        foreach (var (script, path) in healthPaths)
+        {
+            using var stream = File.OpenRead(path);
+            definition.Add($"{folder}/{script}{HealthSuffix}", repository.ObjectDatabase.CreateBlob(stream), Mode.NonExecutableFile);
+        }
+
+        return repository.ObjectDatabase.CreateTree(definition);
+    }
+
+    private Commit? CommitHealthTree(Repository repository, Tree tree, Commit? baseline, string machine)
+    {
+        if (baseline is null ? tree.Count == 0 : tree.Sha == baseline.Tree.Sha)
+        {
+            return baseline;
+        }
+
+        var signature = Signature();
+        return repository.ObjectDatabase.CreateCommit(
+            signature,
+            signature,
+            $"Sync health of machine {machine}",
+            tree,
+            baseline is null ? [] : [baseline],
+            prettifyMessage: false);
+    }
+
+    private void PushHealthBranch(Repository repository)
+    {
+        var options = new PushOptions { OnPushStatusError = error => LastSyncError = error.Message };
+        repository.Network.Push(repository.Network.Remotes[RemoteName], $"refs/heads/{HealthBranch}:refs/heads/{HealthBranch}", options);
+    }
     private string? ReadMachineId() =>
         File.Exists(DefaultMachineIdFile) && Guid.TryParse(File.ReadAllText(DefaultMachineIdFile).Trim(), out var id) ? id.ToString("D") : null;
 
