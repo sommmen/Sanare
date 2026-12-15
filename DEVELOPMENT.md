@@ -164,7 +164,11 @@ script, with no model tokens spent.
    `ScriptStore.List` enumerates the scripts and `ScriptHealthStore.GetReport` joins them with their health per
    host; `dotnet run --project samples/Sanare.Sample -- store health [--fail-on-decay]` prints it (see
    [docs/extraction-health.md](docs/extraction-health.md#reporting-on-a-whole-store)). `ScriptStore.Prune` also deletes
-   the health file of each script it removes.
+   the health file of each script it removes. With a remote, `ScriptStore.Sync` merges and pushes the script
+   branch; with `ScriptStore.SyncHealth` (sample `store sync --sync-health`, off by default) it also shares
+   health through the orphan `sanare-health` branch, one `health/<machine-id>/<script-file>.health.json` per
+   machine (id in `.sanare/machine-id`), and `GetReport` unions the machines (see
+   [docs/extraction-health.md](docs/extraction-health.md#sharing-health-between-machines)).
 
 The schema is generic: a C# type (`ExtractAsync<T>`) or any JSON Schema
 document (`ExtractAsync(url, JsonElement)`). Fields are always nullable, and a
