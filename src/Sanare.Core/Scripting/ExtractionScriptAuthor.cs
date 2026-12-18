@@ -261,13 +261,12 @@ public sealed class ExtractionScriptAuthor
                 return "rejected: live run budget used";
             }
 
-            string? fixtureNote = null;
             try
             {
                 var run = await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false);
                 var data = run.Data;
                 blocked = null;
-                fixtureNote = fixtures?.CapturedNote(fixtures.Capture(run.PageHtml));
+                var fixtureNote = fixtures?.CapturedNote(fixtures.Capture(run.PageHtml));
                 return await CheckDecayedAsync(runner, script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
                     ? $"failed: {stillEmpty}{fixtureNote}"
                     : $"ok: the script returned {data.GetRawText()}{fixtureNote}";
@@ -292,13 +291,13 @@ public sealed class ExtractionScriptAuthor
                 return "rejected: pass the script as the 'script' argument.";
             }
 
-            return await fixtures!.RunAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
+            return await fixtures.RunAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
                 ?? "failed: offline runs are not available with this browser; use run_script or submit_script.";
         }
 
         async Task<string> DiffAsync(JsonElement arguments, CancellationToken ct) =>
             TryGetScript(arguments, out var script)
-                ? await fixtures!.DiffAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
+                ? await fixtures.DiffAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
                 : "rejected: pass the script as the 'script' argument.";
 
         async Task<string> CaptureAsync(JsonElement arguments, CancellationToken ct)
@@ -310,7 +309,7 @@ public sealed class ExtractionScriptAuthor
 
             try
             {
-                return await fixtures!.CaptureLiveAsync(ct).ConfigureAwait(false);
+                return await fixtures.CaptureLiveAsync(ct).ConfigureAwait(false);
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
             {

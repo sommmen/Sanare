@@ -249,7 +249,8 @@ internal static class ScriptSession
         }
 
         using var limit = new CancellationTokenSource(InspectLimit);
-        var html = await TryAsync(async () => await page.ContentAsync().WaitAsync(limit.Token).ConfigureAwait(false)).ConfigureAwait(false);
+        var token = limit.Token;
+        var html = await TryAsync(async () => await page.ContentAsync().WaitAsync(token).ConfigureAwait(false)).ConfigureAwait(false);
         return html is { Length: <= ScriptProtocol.PageHtmlLimit } ? response with { PageHtml = html } : response;
     }
 

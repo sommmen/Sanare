@@ -38,7 +38,7 @@ public sealed class ExtractionScriptAuthorFixtureTests : IDisposable
     {
         var runner = new PageRunner(
             live: script => script == Old ? throw new ScriptBrokenException(ScriptFailure.NoData, "no data") { PageHtml = BrokenPage } : new("""{"name":"New layout"}""", BrokenPage),
-            offline: (script, html) => script == Old ? throw new ScriptBrokenException(ScriptFailure.NoData, "no data") : """{"name":"New layout"}""");
+            offline: (script, _) => script == Old ? throw new ScriptBrokenException(ScriptFailure.NoData, "no data") : """{"name":"New layout"}""");
         var store = new ScriptStore(Path.Combine(_root, "scripts"));
         store.Save(Url, Schema, Old);
         var model = new ScriptedChatClient(
