@@ -74,6 +74,19 @@ public sealed class ExtractionScriptAuthor
         }
         """);
 
+    private static readonly JsonElement FixtureScriptParameters = SchemaJson.Parse("""
+        {
+          "type": "object",
+          "properties": {
+            "script": { "type": "string", "description": "The complete C# script body." },
+            "fixture": { "type": "string", "description": "Optional fixture id (or its first characters) to run on; every fixture when omitted." }
+          },
+          "required": ["script"]
+        }
+        """);
+
+    private static readonly JsonElement NoParameters = SchemaJson.Parse("""{ "type": "object", "properties": {} }""");
+
     private static readonly JsonElement SubmitParameters = SchemaJson.Parse("""
         {
           "type": "object",
@@ -97,6 +110,13 @@ public sealed class ExtractionScriptAuthor
     /// adds <c>.AddSource("Sanare")</c> to its tracer provider and owns the exporter. Off by default, and sensitive data is never recorded.
     /// </summary>
     public bool EnableOpenTelemetry { get; init; }
+
+    /// <summary>Gets the maximum number of live executions per authoring call, including reference and input checks.</summary>
+    public int MaxLiveRuns
+    {
+        get;
+        init => field = value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(value));
+    } = 3;
 
     internal Func<IBrowserSession, IScriptRunner>? RunnerFactory { get; init; }
 
@@ -130,7 +150,8 @@ public sealed class ExtractionScriptAuthor
         CancellationToken cancellationToken,
         QualityRules? qualityRules = null,
         SessionLog? fallbackSessions = null,
-        ScriptInputs? inputs = null)
+        ScriptInputs? inputs = null,
+        FixtureContext? fixtures = null)
     {
         ArgumentNullException.ThrowIfNull(url);
         inputs = ValidatedInputs(inputs);
@@ -146,7 +167,7 @@ public sealed class ExtractionScriptAuthor
         {
             lease = _pool is null ? null : await _pool.LeaseAsync(cancellationToken).ConfigureAwait(false);
             var (browser, runner) = BrowserAndRunner(lease);
-            var authored = await AuthorCoreAsync(transcript, log, browser, runner, lease, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, cancellationToken).ConfigureAwait(false);
+            var authored = await AuthorCoreAsync(transcript, log, browser, runner, lease, url, schema, inputs, previousFailure, previousScript, decayedPaths, qualityRules, fixtures, cancellationToken).ConfigureAwait(false);
             outcome = SessionTranscript.OutcomeAccepted;
             return authored;
         }
@@ -213,8 +234,11 @@ public sealed class ExtractionScriptAuthor
         string? previousScript,
         IReadOnlyList<DecayedPath>? decayedPaths,
         QualityRules? qualityRules,
+        FixtureContext? fixtureContext,
         CancellationToken cancellationToken)
     {
+        var budget = new LiveRunBudget(MaxLiveRuns);
+        var fixtures = fixtureContext is null ? null : new AuthorFixtures(fixtureContext, runner, url, schema, inputs);
         AuthoredScript? accepted = null;
         string? lastRejection = null;
         ScriptBrokenException? blocked = null;
@@ -226,13 +250,27 @@ public sealed class ExtractionScriptAuthor
                 return "rejected: pass the script as the 'script' argument.";
             }
 
+            if (fixtures is { CanRunOffline: true } && await fixtures.RunAsync(script, GetFixture(arguments), ct).ConfigureAwait(false) is { } offline)
+            {
+                return offline;
+            }
+
+            // Without offline replay the agent can only iterate live, so those drafts stay unmetered.
+            if (fixtures is { OfflineUnsupported: false } && !budget.TryCharge())
+            {
+                return "rejected: live run budget used";
+            }
+
+            string? fixtureNote = null;
             try
             {
-                var data = (await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false)).Data;
+                var run = await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false);
+                var data = run.Data;
                 blocked = null;
+                fixtureNote = fixtures?.CapturedNote(fixtures.Capture(run.PageHtml));
                 return await CheckDecayedAsync(runner, script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty
-                    ? $"failed: {stillEmpty}"
-                    : $"ok: the script returned {data.GetRawText()}";
+                    ? $"failed: {stillEmpty}{fixtureNote}"
+                    : $"ok: the script returned {data.GetRawText()}{fixtureNote}";
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
             {
@@ -242,6 +280,45 @@ public sealed class ExtractionScriptAuthor
             catch (ScriptBrokenException exception)
             {
                 blocked = null;
+                DiscardIfBrowserDied(exception);
+                return $"failed ({exception.Failure}): {exception.Message}{fixtures?.CapturedNote(fixtures.Capture(exception.PageHtml))}";
+            }
+        }
+
+        async Task<string> RunOnFixtureAsync(JsonElement arguments, CancellationToken ct)
+        {
+            if (!TryGetScript(arguments, out var script))
+            {
+                return "rejected: pass the script as the 'script' argument.";
+            }
+
+            return await fixtures!.RunAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
+                ?? "failed: offline runs are not available with this browser; use run_script or submit_script.";
+        }
+
+        async Task<string> DiffAsync(JsonElement arguments, CancellationToken ct) =>
+            TryGetScript(arguments, out var script)
+                ? await fixtures!.DiffAsync(script, GetFixture(arguments), ct).ConfigureAwait(false)
+                : "rejected: pass the script as the 'script' argument.";
+
+        async Task<string> CaptureAsync(JsonElement arguments, CancellationToken ct)
+        {
+            if (!budget.TryCharge())
+            {
+                return "rejected: live run budget used";
+            }
+
+            try
+            {
+                return await fixtures!.CaptureLiveAsync(ct).ConfigureAwait(false);
+            }
+            catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
+            {
+                blocked = exception;
+                return BlockedMessage(exception);
+            }
+            catch (ScriptBrokenException exception)
+            {
                 DiscardIfBrowserDied(exception);
                 return $"failed ({exception.Failure}): {exception.Message}";
             }
@@ -264,22 +341,31 @@ public sealed class ExtractionScriptAuthor
                 return lastRejection = $"rejected: {unread} Fix the script and submit again.";
             }
 
+            if (!budget.TryCharge())
+            {
+                return lastRejection = "rejected: live run budget used";
+            }
+
+            string? fixtureNote = null;
             try
             {
                 var run = await runner.RunScriptAsync(script, url, schema, inputs, timeout: null, ct).ConfigureAwait(false);
                 var data = run.Data;
                 blocked = null;
+                var pageFixture = fixtures?.Capture(run.PageHtml);
+                fixtureNote = fixtures?.CapturedNote(pageFixture);
                 if (await CheckDecayedAsync(runner, script, url, schema, inputs, data, decayedPaths, qualityRules, ct).ConfigureAwait(false) is { } stillEmpty)
                 {
-                    return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.";
+                    return lastRejection = $"rejected: {stillEmpty} Fix the script and submit again.{fixtureNote}";
                 }
 
                 if (inputs is { HasValues: true } && await CheckSecondSampleAsync(runner, script, url, schema, inputs, data, AlternateInputs(arguments), ct).ConfigureAwait(false) is { } unchanged)
                 {
-                    return lastRejection = $"rejected: {unchanged} Fix the script and submit again.";
+                    return lastRejection = $"rejected: {unchanged} Fix the script and submit again.{fixtureNote}";
                 }
 
                 accepted = new AuthoredScript(script, data, Backend: run.Backend);
+                fixtures?.Accepted(script, pageFixture, data);
                 return "accepted";
             }
             catch (ScriptBrokenException exception) when (exception.Failure == ScriptFailure.Throttled)
@@ -291,7 +377,7 @@ public sealed class ExtractionScriptAuthor
             {
                 blocked = null;
                 DiscardIfBrowserDied(exception);
-                return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.";
+                return lastRejection = $"rejected ({exception.Failure}): {exception.Message} Fix the script and submit again.{fixtureNote ?? fixtures?.CapturedNote(fixtures.Capture(exception.PageHtml))}";
             }
         }
 
@@ -311,24 +397,36 @@ public sealed class ExtractionScriptAuthor
                 .ConfigureAwait(false);
         }
 
-        var agent = await _agents.CreateAsync(
-            Instructions,
-            mcpServers,
-            [
-                new HostTool(RunToolName, "Run a draft script against the page and see its output or error.", ScriptParameters, Recorded(transcript, log, RunToolName, RunDraftAsync)),
-                new HostTool(SubmitToolName, "Submit the final script. It is run once more and accepted only if it works.", SubmitParameters, Recorded(transcript, log, SubmitToolName, SubmitAsync)),
-            ],
-            cancellationToken).ConfigureAwait(false);
+        List<HostTool> tools =
+        [
+            new HostTool(
+                RunToolName,
+                fixtures is null
+                    ? "Run a draft script against the page and see its output or error."
+                    : "Run a draft script on the captured fixtures offline, or against the live page when there are none (that costs a live run).",
+                fixtures is null ? ScriptParameters : FixtureScriptParameters,
+                Recorded(transcript, log, RunToolName, RunDraftAsync)),
+            new HostTool(SubmitToolName, "Submit the final script. It is run live and accepted only if it works.", SubmitParameters, Recorded(transcript, log, SubmitToolName, SubmitAsync)),
+        ];
+        if (fixtures is not null)
+        {
+            tools.Add(new HostTool(AuthorFixtures.RunOnFixtureToolName, "Run a draft script offline on the captured pages, all of them or one fixture id. No network, no live run.", FixtureScriptParameters, Recorded(transcript, log, AuthorFixtures.RunOnFixtureToolName, RunOnFixtureAsync)));
+            tools.Add(new HostTool(AuthorFixtures.CaptureToolName, "Load the live page once and keep it as a fixture. Costs one live run.", NoParameters, Recorded(transcript, log, AuthorFixtures.CaptureToolName, CaptureAsync)));
+            tools.Add(new HostTool(AuthorFixtures.DiffToolName, "Run a draft offline on a fixture and compare its output with the baseline of the working script, field by field.", FixtureScriptParameters, Recorded(transcript, log, AuthorFixtures.DiffToolName, DiffAsync)));
+        }
+
+        var hostTools = tools.Select(tool => tool.Name).ToList();
+        var agent = await _agents.CreateAsync(Instructions, mcpServers, tools, cancellationToken).ConfigureAwait(false);
         if (EnableOpenTelemetry)
         {
             agent = agent.AsBuilder().UseOpenTelemetry("Sanare").Build();
         }
 
-        var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths, inputs);
+        var prompt = BuildPrompt(url, schema, previousFailure, previousScript, decayedPaths, inputs) + fixtures?.PromptSection(MaxLiveRuns);
         transcript.Prompt(prompt);
         var response = await agent.RunAsync(prompt, cancellationToken: cancellationToken).ConfigureAwait(false);
-        log.Response(response, [RunToolName, SubmitToolName]);
-        transcript.RecordResponse(response, [RunToolName, SubmitToolName]);
+        log.Response(response, hostTools);
+        transcript.RecordResponse(response, hostTools);
 
         if (accepted is null && blocked is not null)
         {
@@ -567,6 +665,13 @@ public sealed class ExtractionScriptAuthor
               "Files the caller provided, attached by name with Files.AttachAsync(locator, name):\n" +
               string.Join('\n', inputs.Files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => $"- {pair.Key}: {pair.Value.FileName}, {pair.Value.MimeType}, {pair.Value.Content.Length} bytes")) + "\n";
     }
+
+    private static string? GetFixture(JsonElement arguments) =>
+        arguments.ValueKind == JsonValueKind.Object
+        && arguments.TryGetProperty("fixture", out var value)
+        && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 
     private static bool TryGetScript(JsonElement arguments, out string script)
     {

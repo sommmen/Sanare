@@ -242,6 +242,19 @@ internal static class ScriptSession
     // A challenge page is judged by what the page showed when the script ended, so the script's failure or output is kept and the page is read on top of it.
     private static async Task<ScriptResponse> WithNavigationAsync(ScriptResponse response, ScriptRequest request, IPage? page, IResponse? navigation)
     {
+        response = await WithNavigationCoreAsync(response, request, page, navigation).ConfigureAwait(false);
+        if (!request.CaptureHtml || request.Fixture is not null || page is null)
+        {
+            return response;
+        }
+
+        using var limit = new CancellationTokenSource(InspectLimit);
+        var html = await TryAsync(async () => await page.ContentAsync().WaitAsync(limit.Token).ConfigureAwait(false)).ConfigureAwait(false);
+        return html is { Length: <= ScriptProtocol.PageHtmlLimit } ? response with { PageHtml = html } : response;
+    }
+
+    private static async Task<ScriptResponse> WithNavigationCoreAsync(ScriptResponse response, ScriptRequest request, IPage? page, IResponse? navigation)
+    {
         if (navigation is null)
         {
             return response;

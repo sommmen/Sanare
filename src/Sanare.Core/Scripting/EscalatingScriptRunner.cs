@@ -208,6 +208,34 @@ public sealed class EscalatingScriptRunner : IScriptRunner
         throw new AggregateException($"No browser backend could run the script (tried {string.Join(", ", _order)}).", failures);
     }
 
+    /// <summary>Runs the script on the first backend that can replay a fixture, which needs a Chromium over CDP; nothing escalates, because a replay meets no challenge.</summary>
+    /// <inheritdoc cref="IScriptRunner.RunOnFixtureAsync"/>
+    public async Task<FixtureRun> RunOnFixtureAsync(
+        string script,
+        FixtureReplay fixture,
+        JsonElement schema,
+        ScriptInputs? inputs,
+        TimeSpan? timeout,
+        CancellationToken cancellationToken)
+    {
+        var skipped = new List<string>();
+        foreach (var backend in _order)
+        {
+            IScriptRunner runner;
+            try
+            {
+                runner = await RunnerAsync(backend, cancellationToken).ConfigureAwait(false);
+                return await runner.RunOnFixtureAsync(script, fixture, schema, inputs, timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (exception is NotSupportedException or PooledScriptRunner.BackendUnavailableException || (exception is not OperationCanceledException and not ScriptBrokenException and not ArgumentException and not ObjectDisposedException && !cancellationToken.IsCancellationRequested))
+            {
+                skipped.Add($"{backend}: {exception.Message}");
+            }
+        }
+
+        throw new NotSupportedException($"No browser backend could replay a fixture ({string.Join("; ", skipped)}).");
+    }
+
     /// <summary>Disposes the runners this one started.</summary>
     public async ValueTask DisposeAsync()
     {
@@ -287,6 +315,9 @@ public sealed class EscalatingScriptRunner : IScriptRunner
 
         public Task<ScriptRun> RunScriptAsync(string script, Uri url, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken) =>
             runner.RunScriptAsync(script, url, schema, inputs, timeout, cancellationToken);
+
+        public Task<FixtureRun> RunOnFixtureAsync(string script, FixtureReplay fixture, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken) =>
+            runner.RunOnFixtureAsync(script, fixture, schema, inputs, timeout, cancellationToken);
 
         public async ValueTask DisposeAsync()
         {
