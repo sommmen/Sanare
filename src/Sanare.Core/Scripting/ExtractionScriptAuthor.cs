@@ -255,8 +255,8 @@ public sealed class ExtractionScriptAuthor
                 return offline;
             }
 
-            // Without offline replay the agent can only iterate live, so those drafts stay unmetered.
-            if (fixtures is { OfflineUnsupported: false } && !budget.TryCharge())
+            // Only a browser known to lack offline replay leaves live drafts unmetered; without fixture context they are charged.
+            if (fixtures is not { OfflineUnsupported: true } && !budget.TryCharge())
             {
                 return "rejected: live run budget used";
             }
