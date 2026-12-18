@@ -484,7 +484,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         {
             FixtureStore.Capture(Path.GetFileName(script.Path), url, html, baseline);
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception exception) when (        exception is IOException or UnauthorizedAccessException or ArgumentException or UriFormatException)
         {
             // Best effort: the next run keeps its page.
         }

@@ -219,6 +219,7 @@ public sealed class EscalatingScriptRunner : IScriptRunner
         CancellationToken cancellationToken)
     {
         var skipped = new List<string>();
+        var failures = new List<Exception>();
         foreach (var backend in _order)
         {
             IScriptRunner runner;
@@ -230,10 +231,13 @@ public sealed class EscalatingScriptRunner : IScriptRunner
             catch (Exception exception) when (exception is NotSupportedException or PooledScriptRunner.BackendUnavailableException || (exception is not OperationCanceledException and not ScriptBrokenException and not ArgumentException and not ObjectDisposedException && !cancellationToken.IsCancellationRequested))
             {
                 skipped.Add($"{backend}: {exception.Message}");
+                failures.Add(exception);
             }
         }
 
-        throw new NotSupportedException($"No browser backend could replay a fixture ({string.Join("; ", skipped)}).");
+        throw new NotSupportedException(
+            $"No browser backend could replay a fixture ({string.Join("; ", skipped)}).",
+            failures.Count == 0 ? null : new AggregateException(failures));
     }
 
     /// <summary>Disposes the runners this one started.</summary>
