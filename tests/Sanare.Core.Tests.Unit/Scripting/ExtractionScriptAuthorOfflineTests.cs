@@ -224,6 +224,24 @@ public class ExtractionScriptAuthorOfflineTests
         Assert.Equal([9, 8], runner.Runs.Select(run => run.GetProperty("qty").GetInt32()));
     }
 
+    [Fact]
+    public async Task AuthorAsync_RefusesAFourthLiveRun()
+    {
+        var model = new ScriptedChatClient(
+            ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, "draft"),
+            ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, "draft"),
+            ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, "draft"),
+            ScriptedChatClient.CallsTool(ExtractionScriptAuthor.SubmitToolName, "draft"),
+            ScriptedChatClient.Says("Giving up."));
+        var runner = new FakeRunner((_, _) => "{}");
+        var schema = SchemaJson.Parse("""{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}""");
+
+        var exception = await Assert.ThrowsAsync<ScriptAuthoringException>(() => Author(model, runner).AuthorAsync(Url, schema, cancellationToken: TestContext.Current.CancellationToken));
+
+        Assert.Equal(3, runner.Runs.Count);
+        Assert.Contains("live run budget used", exception.LastRejection, StringComparison.Ordinal);
+    }
+
     private static ExtractionScriptAuthor Author(ScriptedChatClient model, IScriptRunner runner)
     {
         var browser = new ExternalBrowserSession(new Uri("http://127.0.0.1:1"));
