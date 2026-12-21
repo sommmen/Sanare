@@ -52,6 +52,26 @@ public class PlaywrightScriptRunnerTests
     }
 
     [Fact]
+    public async Task RunScriptAsync_ReturnsThePageTheScriptEndedOnWhetherItWorkedOrBroke()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await TestBrowser.SkipUnlessAvailableAsync(ct);
+        var schema = SchemaJson.Create<Product>();
+        var product = ProductFixture.Random();
+        await using var site = StaticPageServer.Start(product.Html);
+        await using var browser = await TestBrowser.LaunchAsync(ct);
+        await using var runner = new PlaywrightScriptRunner(browser);
+
+        var run = await runner.RunScriptAsync(Script, site.Url, schema, null, ct);
+        Assert.Contains(product.Name, run.PageHtml, StringComparison.Ordinal);
+
+        site.Html = product.RedesignedHtml;
+        var broken = await Assert.ThrowsAsync<ScriptBrokenException>(() => runner.RunScriptAsync(Script, site.Url, schema, null, ct));
+        Assert.NotNull(broken.PageHtml);
+        Assert.DoesNotContain("id=\"product-name\"", broken.PageHtml, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task RunScriptAsync_PassesInputsToTheScriptSoTwoValuesGiveTwoPricesFromOneScript()
     {
         var ct = TestContext.Current.CancellationToken;

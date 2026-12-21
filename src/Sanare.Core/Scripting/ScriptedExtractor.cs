@@ -45,6 +45,8 @@ public sealed record ScriptedExtraction<T>(T Data, ExtractionSource Source, Stor
 
     /// <summary>Gets the inputs this extraction ran with; <see langword="null"/> when none were passed.</summary>
     public ScriptInputs? Inputs { get; init; }
+
+    internal string? PageHtml { get; init; }
 }
 
 /// <summary>
@@ -63,6 +65,7 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     private const int MaxRejectionReasonLength = 1000;
 
     private readonly SessionLog _sessions = new(store.DefaultSessionDirectory);
+    private readonly Lazy<FixtureStore> _fixtures = new(() => new FixtureStore(store.DefaultFixtureDirectory));
     private readonly ConcurrentDictionary<string, DateTimeOffset> _failedDecayRepairs = [];
     private readonly ConcurrentDictionary<string, byte> _decayRepairsInFlight = [];
 
@@ -71,6 +74,12 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     /// reuses it from pass to pass while the interval is shorter than <see cref="BrowserPool.IdleTimeout"/>. The extractor does not own the pool.
     /// </summary>
     public BrowserPool? Pool { get; init; }
+
+    /// <summary>
+    /// Gets where the pages scripts ran on are kept, so a repair can replay them offline; <see langword="null"/> for the folder next to the script store, see <see cref="ScriptStore.DefaultFixtureDirectory"/>.
+    /// A successful run keeps its page with the script's output as baseline, and a break keeps the broken page.
+    /// </summary>
+    public FixtureStore? Fixtures { get; init; }
 
     /// <summary>Gets or sets whether a broken or decayed script is replaced by a newly authored one. When off, a breakage is thrown and a decay is only reported in <see cref="ScriptedExtraction{T}.Health"/>.</summary>
     public bool RepairBrokenScripts { get; set; } = true;
@@ -252,8 +261,8 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
             var rejected = run.Health.RejectedReason;
             var decayedPaths = rejected is null ? decayed.Select(path => new DecayedPath(path.Path, path.ReferenceUrls.LastOrDefault())).ToList() : null;
             var breakage = rejected is null
-                ? new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons)))
-                : new ScriptBrokenException(ScriptFailure.Rejected, ScriptHealth.RejectionPrefix + rejected);
+                ? new ScriptBrokenException(ScriptFailure.Decayed, string.Join("; ", decayed.SelectMany(path => path.Reasons))) { PageHtml = run.PageHtml }
+                : new ScriptBrokenException(ScriptFailure.Rejected, ScriptHealth.RejectionPrefix + rejected) { PageHtml = run.PageHtml };
             var repaired = await AuthorAsync(url, schema, inputs, template, ExtractionSource.Repaired, breakage, stored.Script, decayedPaths, cancellationToken).ConfigureAwait(false);
             _failedDecayRepairs.TryRemove(key, out _);
             return repaired;
@@ -437,6 +446,8 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
 
     private IAsyncDisposable? Hold() => Pool?.Hold();
 
+    private FixtureStore FixtureStore => Fixtures ?? _fixtures.Value;
+
     private bool RewriteBudgetSpent(Uri url, JsonElement schema, ScriptInputs? inputs, string? template) =>
         RepairPolicy.MaxRewrites is { } limit
         && store.CountRewrites(url, schema, inputs, RepairPolicy.RewriteWindow, template) >= limit;
@@ -456,7 +467,27 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
         }
 
         var quality = JsonSchemaChecker.Observe(run.Data, schema, _health.Rules);
-        return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = RecordHealth(stored, quality, url), Backend = run.Backend, Inputs = inputs };
+        var health = RecordHealth(stored, quality, url);
+        KeepPage(stored, url, run.PageHtml, health.Status == ScriptHealthStatus.Decayed || IsRejected(stored) ? null : run.Data.GetRawText());
+        return new ScriptedExtraction<JsonElement>(run.Data, ExtractionSource.StoredScript, stored) { Quality = quality, Health = health, Backend = run.Backend, Inputs = inputs, PageHtml = run.PageHtml };
+    }
+
+    // The run already has its data; failing to keep its page must not fail the extraction.
+    private void KeepPage(StoredScript script, Uri url, string? html, string? baseline)
+    {
+        if (string.IsNullOrEmpty(html))
+        {
+            return;
+        }
+
+        try
+        {
+            FixtureStore.Capture(Path.GetFileName(script.Path), url, html, baseline);
+        }
+        catch (Exception exception) when (        exception is IOException or UnauthorizedAccessException or ArgumentException or UriFormatException)
+        {
+            // Best effort: the next run keeps its page.
+        }
     }
 
     // A rejected script must not be counted as verified on the page again until it is rewritten.
@@ -536,7 +567,11 @@ public sealed class ScriptedExtractor(ExtractionScriptAuthor author, IScriptRunn
     {
         var decayed = breakage?.Failure is ScriptFailure.Decayed or ScriptFailure.Rejected;
         var failure = breakage is null ? null : decayed ? breakage.Message : $"{breakage.Failure}: {breakage.Message}";
-        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions, inputs: inputs).ConfigureAwait(false);
+        var scriptFile = ScriptStore.FileName(url, schema, ScriptTemplate.KeyFor(url, template), ScriptInputSignature.For(inputs));
+        var fixtures = breakage is not null && brokenScript is not null
+            ? await AuthorFixtures.PrepareRepairAsync(FixtureStore, scriptFile, url, breakage.PageHtml, brokenScript, replay: !decayed, runner, schema, inputs, cancellationToken).ConfigureAwait(false)
+            : new FixtureContext(FixtureStore, scriptFile);
+        var authored = await author.AuthorAsync(url, schema, failure, brokenScript, decayedPaths, cancellationToken, fallbackSessions: _sessions, inputs: inputs, fixtures: fixtures).ConfigureAwait(false);
         var saved = store.Save(
             url,
             schema,
