@@ -1,8 +1,8 @@
 {
   "assets": {
-    "x86_64-linux": { "version": "1.0.11", "sha256": "8734662871929c56651670a4ce382d5a08e8aa701db5cff333fff8296a1ec120" },
-    "aarch64-linux": { "version": "1.0.11", "sha256": "8b0f4797f8a9f90bcfa8e76b7bf05603395df282cd9fd171df0d522a792de43e" },
-    "x86_64-macos": { "version": "1.0.11", "sha256": "3e7f8263e25054db26b8c666ea1c6628aa077190686737d2474baaa47c33d340" },
-    "aarch64-macos": { "version": "1.0.11", "sha256": "0abcfce928daa82d7ff7235351abc5b3f4fe906f5ce7a87d3765cced1e01ca53" }
+    "x86_64-linux": { "version": "1.0.12", "sha256": "a7b96c2317f02e88c268587a1907834b88dcb89705d402bdd8928620202cb060" },
+    "aarch64-linux": { "version": "1.0.12", "sha256": "5f2032e915e9793f12a0c197d60e78853784061b4fd1913f0ea212ad4c07b274" },
+    "x86_64-macos": { "version": "1.0.12", "sha256": "e10a8b5ce7ed77fb02b0061bdda01a614752b8ac3c79b486b7883c6529a0f610" },
+    "aarch64-macos": { "version": "1.0.12", "sha256": "4d7687c0ef47dc4e3c14dec19c205551056e89fdd947908d7e1445c4c3f409ec" }
   }
 }
