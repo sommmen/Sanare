@@ -38,6 +38,34 @@ internal sealed class PooledScriptRunner(BrowserPool pool, BrowserBackend backen
         }
     }
 
+    public async Task<FixtureRun> RunOnFixtureAsync(string script, FixtureReplay fixture, JsonElement schema, ScriptInputs? inputs, TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        BrowserLease lease;
+        try
+        {
+            lease = await pool.LeaseAsync(backend, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception exception) when (exception is not (OperationCanceledException or ObjectDisposedException))
+        {
+            throw new BackendUnavailableException(exception);
+        }
+
+        try
+        {
+            return await new PlaywrightScriptRunner(lease.Session, challengeDetector, pool.RateLimiter)
+                .RunOnFixtureAsync(script, fixture, schema, inputs, timeout, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ScriptBrokenException exception) when (BrowserUnavailable(exception))
+        {
+            lease.Discard();
+            throw;
+        }
+        finally
+        {
+            await lease.DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     // Lets the escalating runner skip a backend whose browser cannot be started, as it does for a runner that cannot be created.

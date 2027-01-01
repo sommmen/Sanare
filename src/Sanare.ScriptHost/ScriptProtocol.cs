@@ -13,6 +13,7 @@ namespace Sanare.ScriptHost;
 /// <param name="PaceNavigations">Whether the host paces every page navigation through the application's gate, for a browser that cannot be throttled from outside.</param>
 /// <param name="Inputs">The values the script reads from <see cref="ScriptGlobals.Inputs"/>, a JSON object.</param>
 /// <param name="Files">The files the script may attach to file inputs by name; bytes only, never a host path.</param>
+/// <param name="CaptureHtml">Whether to return the page's DOM once the run ends, so the application can keep it as a fixture; ignored for a fixture run.</param>
 /// <param name="Fixture">A recorded page to replay offline: the host answers it from memory and aborts every other request, and never paces or calls the application's gate.</param>
 internal sealed record ScriptRequest(
     string? Endpoint,
@@ -24,7 +25,8 @@ internal sealed record ScriptRequest(
     bool PaceNavigations = false,
     JsonElement? Inputs = null,
     IReadOnlyList<ScriptFilePayload>? Files = null,
-    FixturePayload? Fixture = null);
+    FixturePayload? Fixture = null,
+    bool CaptureHtml = false);
 
 /// <summary>A file handed to the script, held in memory.</summary>
 /// <param name="Name">The name the script attaches it by.</param>
@@ -83,6 +85,7 @@ internal enum HostFailure
 /// <param name="PageTitle">The page's title when the run ended, when the request asked to inspect the navigation.</param>
 /// <param name="PageText">The first <see cref="ScriptProtocol.PageTextLimit"/> characters of the page's visible text when the run ended, when the request asked to inspect the navigation.</param>
 /// <param name="AbortedRequests">How many browser requests a fixture run refused; zero for a live run.</param>
+/// <param name="PageHtml">The page's DOM when the run ended, when the request asked for it and it is within <see cref="ScriptProtocol.PageHtmlLimit"/> characters.</param>
 /// <param name="OfflineBlocked">Whether a fixture run tried to leave the fixture: a navigation elsewhere or an <c>Http</c> call, even one the script caught.</param>
 internal sealed record ScriptResponse(
     string? Output,
@@ -94,7 +97,8 @@ internal sealed record ScriptResponse(
     string? PageTitle = null,
     string? PageText = null,
     int AbortedRequests = 0,
-    bool OfflineBlocked = false);
+    bool OfflineBlocked = false,
+    string? PageHtml = null);
 
 /// <summary>
 /// A script's HTTP call asking the host application for a decision, written as one JSON line after
@@ -131,6 +135,8 @@ internal static class ScriptProtocol
     public const string HttpMarker = "SANARE-HTTP:";
 
     public const int PageTextLimit = 4000;
+
+    public const int PageHtmlLimit = 8 * 1024 * 1024;
 
     public const string OfflineMessage = "blocked: no network in fixture mode";
 }

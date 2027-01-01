@@ -114,8 +114,16 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         ArgumentNullException.ThrowIfNull(url);
         inputs?.Validate();
 
-        var output = await ExecuteAsync(script, url, inputs, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
-        return new ScriptRun(Validate(output, schema), BrowserLauncher.BackendOf(browser));
+        var (output, html) = await ExecuteAsync(script, url, inputs, timeout ?? DefaultTimeout, cancellationToken).ConfigureAwait(false);
+        try
+        {
+            return new ScriptRun(Validate(output, schema), BrowserLauncher.BackendOf(browser)) { PageHtml = html };
+        }
+        catch (ScriptBrokenException exception)
+        {
+            exception.PageHtml = html;
+            throw;
+        }
     }
 
     /// <summary>
@@ -237,7 +245,7 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
         return result;
     }
 
-    private async Task<string?> ExecuteAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
+    private async Task<(string? Output, string? Html)> ExecuteAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
     {
         var request = await CreateRequestAsync(script, url, inputs, timeout, cancellationToken).ConfigureAwait(false);
         var throttleResponsesBefore = RateLimiter?.GetAllStatistics();
@@ -261,11 +269,11 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                 HostFailure.Compilation => ScriptFailure.Compilation,
                 HostFailure.Timeout => ScriptFailure.Timeout,
                 _ => ScriptFailure.Runtime,
-            }, response.Message ?? "The script failed.");
+            }, response.Message ?? "The script failed.") { PageHtml = response.PageHtml };
         }
 
         ThrowIfBlocked(Snapshot(response), ChallengeDetector, RateLimiter, reportThrottleStatus);
-        return response.Output;
+        return (response.Output, response.PageHtml);
     }
 
     private async Task<ScriptRequest> CreateRequestAsync(string script, Uri url, ScriptInputs? inputs, TimeSpan timeout, CancellationToken cancellationToken)
@@ -286,11 +294,12 @@ public sealed class PlaywrightScriptRunner(IBrowserSession browser, IChallengeDe
                     new FirefoxLaunch(launch.ExecutablePath, launch.Headless, launch.Env, launch.Prefs, camoufox.GateUri.ToString()),
                     InspectNavigation,
                     Inputs: values,
-                    Files: files);
+                    Files: files,
+                    CaptureHtml: true);
             case { Protocol: BrowserProtocol.Cdp }:
                 // The script host paces a Lightpanda page itself, so it attaches past the proxy that paces agent-browser.
                 var endpoint = browser is LightpandaBrowserSession lightpanda ? lightpanda.DirectEndpoint : browser.Endpoint;
-                return new ScriptRequest(endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession, Inputs: values, Files: files);
+                return new ScriptRequest(endpoint.ToString(), url.ToString(), script, milliseconds, InspectNavigation: InspectNavigation, PaceNavigations: browser is LightpandaBrowserSession, Inputs: values, Files: files, CaptureHtml: true);
             default:
                 throw new NotSupportedException(
                     $"Extraction scripts need a CDP browser or CamoufoxBrowserSession; {browser.GetType().Name} speaks {browser.Protocol}, which Playwright cannot attach to. Use CloakBrowser, Scrapling, Camoufox or an external Chromium.");

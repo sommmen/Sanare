@@ -22,6 +22,10 @@ internal sealed class ScriptedChatClient(params Func<IReadOnlyList<ChatMessage>,
             Usage = usage,
         };
 
+    /// <summary>A reply that calls <paramref name="tool"/> with exactly <paramref name="arguments"/>.</summary>
+    public static Func<IReadOnlyList<ChatMessage>, ChatResponse> CallsToolWith(string tool, Dictionary<string, object?> arguments) =>
+        _ => new ChatResponse(new ChatMessage(ChatRole.Assistant, [new FunctionCallContent($"call-{Guid.NewGuid():N}", tool, arguments)]));
+
     private static Dictionary<string, object?> ToolArguments(string script, object? alternateInputs)
     {
         var arguments = new Dictionary<string, object?> { ["script"] = script };

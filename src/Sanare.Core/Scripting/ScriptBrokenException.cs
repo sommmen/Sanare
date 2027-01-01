@@ -78,6 +78,8 @@ public sealed class ScriptBrokenException : Exception
     /// <summary>Gets how many browser requests a run on a <see cref="FixtureReplay"/> refused before it failed; <see langword="null"/> for a live run.</summary>
     public int? AbortedRequests { get; }
 
+    internal string? PageHtml { get; set; }
+
     /// <summary>Gets a value indicating whether the failure was a challenge page; see <see cref="ChallengeUrl"/>.</summary>
     public bool Challenged => ChallengeUrl is not null;
 }
